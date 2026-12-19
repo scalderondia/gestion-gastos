@@ -2331,3 +2331,51 @@ select.input {
     text-align: center;
   }
 }
+
+/* Credit Cards */
+.card-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card-color, #4338ca) 12%, #ffffff);
+  color: var(--card-color, #4338ca);
+  border: 1px solid color-mix(in srgb, var(--card-color, #4338ca) 32%, transparent);
+  white-space: nowrap;
+}
+
+.card-badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--card-color, #4338ca);
+  flex-shrink: 0;
+}
+
+.cc-color-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cc-color-swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.18);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s ease;
+}
+
+.cc-color-swatch:hover {
+  transform: scale(1.12);
+}
+
+.cc-row-archived {
+  opacity: 0.62;
+}

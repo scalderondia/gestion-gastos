@@ -70,6 +70,12 @@
                 <button class="seg-btn" data-val="Adicional">Adicional</button>
               </div>
             </div>
+            <div class="filter-group">
+              <label>Tarjeta Crédito</label>
+              <select id="dashCreditCardSelect" class="input">
+                <option value="all">Todas las tarjetas</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -315,6 +321,12 @@
               <option value="all">Todas</option>
               <option value="Titular">Titular</option>
               <option value="Adicional">Adicional</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label>Tarjeta Crédito</label>
+            <select id="txCreditCardSelect" class="input">
+              <option value="all">Todas</option>
             </select>
           </div>
           <div class="filter-group">
@@ -672,8 +684,11 @@
               <p class="dropzone-sub" id="settingsDropzoneSub">Detección automática: Tarjeta CMR (Crédito) o Cuenta
                 Corriente (Débito)</p>
             </div>
-            <div class="password-row">
-              <input type="password" id="pdfPasswordInput" class="input"
+            <div class="password-row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <select id="uploadCreditCardSelect" class="input" style="flex:1;min-width:210px;" title="Tarjeta de crédito destino para cartolas CMR">
+                <option value="">Detección automática (por últimos 4 dígitos)</option>
+              </select>
+              <input type="password" id="pdfPasswordInput" class="input" style="flex:1;min-width:200px;"
                 placeholder="Contraseña del PDF (opcional, si tiene)" />
             </div>
             <div id="uploadResultBox" class="upload-result hidden"></div>
@@ -728,8 +743,105 @@
             <div id="categoriesManagerList" class="cat-manager-list"></div>
           </div>
         </div>
+
+        <div class="card" style="margin-top:18px;">
+          <div class="card-header">
+            <div>
+              <h3>Tarjetas de Crédito</h3>
+              <p class="card-sub">Administra tus tarjetas para separar cartolas, movimientos y filtros por tarjeta</p>
+            </div>
+            <button type="button" id="openCreditCardModalBtn" class="btn btn-primary">+ Nueva Tarjeta de Crédito</button>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table compact">
+              <thead>
+                <tr>
+                  <th>Tarjeta</th>
+                  <th>Banco</th>
+                  <th>Últimos 4</th>
+                  <th class="num">Cupo</th>
+                  <th>Estado</th>
+                  <th style="text-align:right;">Acciones</th>
+                </tr>
+              </thead>
+              <tbody id="creditCardsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
       </section>
     </main>
+  </div>
+
+  <!-- MODAL: CREDIT CARD -->
+  <div id="creditCardModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="creditCardModalTitle">Nueva Tarjeta de Crédito</h3>
+        <button type="button" class="icon-btn" id="closeCreditCardModal">✕</button>
+      </div>
+      <form id="creditCardForm" class="modal-body">
+        <input type="hidden" id="ccId" />
+        <label for="ccName">Nombre / Alias de la tarjeta</label>
+        <input type="text" id="ccName" class="input" placeholder="Ej. CMR Visa Principal, Scotiabank Platinum" required maxlength="100" />
+
+        <div class="grid-2-tight">
+          <div>
+            <label for="ccBank">Banco / Emisor</label>
+            <select id="ccBank" class="input" required>
+              <option value="Falabella">Falabella</option>
+              <option value="Scotiabank">Scotiabank</option>
+              <option value="Itaú">Itaú</option>
+              <option value="Santander">Santander</option>
+              <option value="Bci">Bci</option>
+              <option value="Banco de Chile">Banco de Chile</option>
+              <option value="Mercado Pago">Mercado Pago</option>
+              <option value="Otra">Otra</option>
+            </select>
+          </div>
+          <div>
+            <label for="ccLast4">Últimos 4 dígitos (opcional)</label>
+            <input type="text" id="ccLast4" class="input" placeholder="Ej. 4321" maxlength="4" pattern="\d{4}" inputmode="numeric" />
+          </div>
+        </div>
+
+        <div class="grid-2-tight">
+          <div>
+            <label for="ccColor">Color identificador</label>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <input type="color" id="ccColor" class="input-color" value="#ef4444" />
+              <div class="cc-color-presets" id="ccColorPresets">
+                <button type="button" class="cc-color-swatch" data-color="#ef4444" style="background:#ef4444;" title="Rojo"></button>
+                <button type="button" class="cc-color-swatch" data-color="#3b82f6" style="background:#3b82f6;" title="Azul"></button>
+                <button type="button" class="cc-color-swatch" data-color="#10b981" style="background:#10b981;" title="Verde"></button>
+                <button type="button" class="cc-color-swatch" data-color="#f59e0b" style="background:#f59e0b;" title="Ámbar"></button>
+                <button type="button" class="cc-color-swatch" data-color="#8b5cf6" style="background:#8b5cf6;" title="Morado"></button>
+                <button type="button" class="cc-color-swatch" data-color="#0f172a" style="background:#0f172a;" title="Oscuro"></button>
+              </div>
+            </div>
+          </div>
+          <div>
+            <label for="ccLimit">Cupo ($ CLP, opcional)</label>
+            <input type="number" id="ccLimit" class="input" placeholder="Ej. 3000000" min="0" step="50000" />
+          </div>
+        </div>
+
+        <div class="grid-2-tight">
+          <div>
+            <label for="ccBillingDay">Día de facturación (1-31, opc.)</label>
+            <input type="number" id="ccBillingDay" class="input" min="1" max="31" placeholder="Ej. 20" />
+          </div>
+          <div>
+            <label for="ccDueDay">Día de vencimiento (1-31, opc.)</label>
+            <input type="number" id="ccDueDay" class="input" min="1" max="31" placeholder="Ej. 5" />
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="cancelCreditCardModal">Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="saveCreditCardBtn">Guardar tarjeta</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <!-- MODAL: SAVE RULE FROM TRANSACTION -->
@@ -927,6 +1039,10 @@
               <option value="Adicional">Adicional</option>
             </select>
           </div>
+        </div>
+        <div id="manCreditCardWrap">
+          <label for="manCreditCard">Tarjeta de Crédito</label>
+          <select id="manCreditCard" class="input"></select>
         </div>
         <label for="manDesc">Descripción</label>
         <input type="text" id="manDesc" class="input" placeholder="Ej. Arriendo, La Vega, etc." required />

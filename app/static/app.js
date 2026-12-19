@@ -1,12 +1,14 @@
 const state = {
   tab: "dashboard",
   categories: [],
+  creditCards: [],
   dash: {
     month: "latest",
     monthMode: "billing_cycle",
     amountMode: "valor_cuota",
     titular: "all",
     accountType: "all",
+    creditCardId: "all",
     data: null,
     matrix: null,
     expandedCat: null,
@@ -27,6 +29,7 @@ const state = {
   txFilters: {
     month: "all",
     accountType: "all",
+    creditCardId: "all",
     txType: "all",
     titular: "all",
     categoryId: "",
@@ -116,6 +119,7 @@ function buildHistorySnapshot(modal = null) {
       amountMode: state.dash.amountMode || "valor_cuota",
       titular: state.dash.titular || "all",
       accountType: state.dash.accountType || "all",
+      creditCardId: state.dash.creditCardId || "all",
       historyCategory: state.dash.historyCategory || "all",
       matrixView: state.dash.matrixView || "total",
       avgMode: state.dash.avgMode || "total",
@@ -123,6 +127,7 @@ function buildHistorySnapshot(modal = null) {
     txFilters: {
       month: state.txFilters.month || "all",
       accountType: state.txFilters.accountType || "all",
+      creditCardId: state.txFilters.creditCardId || "all",
       txType: state.txFilters.txType || "all",
       titular: state.txFilters.titular || "all",
       categoryId: state.txFilters.categoryId || "",
@@ -141,10 +146,12 @@ function buildHashFromSnapshot(snap) {
   if (tab === "dashboard") {
     if (snap.dash.month && snap.dash.month !== "latest") p.set("month", snap.dash.month);
     if (snap.dash.accountType && snap.dash.accountType !== "all") p.set("acct", snap.dash.accountType);
+    if (snap.dash.creditCardId && snap.dash.creditCardId !== "all") p.set("cc", snap.dash.creditCardId);
     if (snap.dash.titular && snap.dash.titular !== "all") p.set("titular", snap.dash.titular);
   } else if (tab === "history") {
     if (snap.dash.amountMode && snap.dash.amountMode !== "valor_cuota") p.set("amt", snap.dash.amountMode);
     if (snap.dash.accountType && snap.dash.accountType !== "all") p.set("acct", snap.dash.accountType);
+    if (snap.dash.creditCardId && snap.dash.creditCardId !== "all") p.set("cc", snap.dash.creditCardId);
     if (snap.dash.titular && snap.dash.titular !== "all") p.set("titular", snap.dash.titular);
     if (snap.dash.historyCategory && snap.dash.historyCategory !== "all") p.set("hcat", snap.dash.historyCategory);
     if (snap.dash.matrixView && snap.dash.matrixView !== "total") p.set("mview", snap.dash.matrixView);
@@ -153,6 +160,7 @@ function buildHashFromSnapshot(snap) {
     const f = snap.txFilters || {};
     if (f.month && f.month !== "all") p.set("month", f.month);
     if (f.accountType && f.accountType !== "all") p.set("acct", f.accountType);
+    if (f.creditCardId && f.creditCardId !== "all") p.set("cc", f.creditCardId);
     if (f.txType && f.txType !== "all") p.set("type", f.txType);
     if (f.titular && f.titular !== "all") p.set("titular", f.titular);
     if (f.categoryId) p.set("cat", String(f.categoryId));
@@ -185,10 +193,12 @@ function parseHashToSnapshot(hashStr) {
   if (tab === "dashboard") {
     snap.dash.month = p.get("month") || state.dash.month || "latest";
     snap.dash.accountType = p.get("acct") || "all";
+    snap.dash.creditCardId = p.get("cc") || "all";
     snap.dash.titular = p.get("titular") || "all";
   } else if (tab === "history") {
     snap.dash.amountMode = p.get("amt") || "valor_cuota";
     snap.dash.accountType = p.get("acct") || "all";
+    snap.dash.creditCardId = p.get("cc") || "all";
     snap.dash.titular = p.get("titular") || "all";
     snap.dash.historyCategory = p.get("hcat") || "all";
     snap.dash.matrixView = p.get("mview") || "total";
@@ -197,6 +207,7 @@ function parseHashToSnapshot(hashStr) {
     snap.txFilters = {
       month: p.get("month") || "all",
       accountType: p.get("acct") || "all",
+      creditCardId: p.get("cc") || "all",
       txType: p.get("type") || "all",
       titular: p.get("titular") || "all",
       categoryId: p.get("cat") || "",
@@ -241,6 +252,7 @@ function applySnapshotToState(snap) {
     if (snap.dash.amountMode) state.dash.amountMode = snap.dash.amountMode;
     if (snap.dash.titular) state.dash.titular = snap.dash.titular;
     if (snap.dash.accountType) state.dash.accountType = snap.dash.accountType;
+    if (snap.dash.creditCardId) state.dash.creditCardId = snap.dash.creditCardId;
     if (snap.dash.historyCategory) state.dash.historyCategory = snap.dash.historyCategory;
     if (snap.dash.matrixView) state.dash.matrixView = snap.dash.matrixView;
     if (snap.dash.avgMode) state.dash.avgMode = snap.dash.avgMode;
@@ -249,6 +261,7 @@ function applySnapshotToState(snap) {
     state.txFilters = {
       month: snap.txFilters.month ?? "all",
       accountType: snap.txFilters.accountType ?? "all",
+      creditCardId: snap.txFilters.creditCardId ?? "all",
       txType: snap.txFilters.txType ?? "all",
       titular: snap.txFilters.titular ?? "all",
       categoryId: snap.txFilters.categoryId ?? "",
@@ -294,7 +307,9 @@ function syncFilterControlsFromState() {
     const el = document.getElementById(id);
     if (el) el.value = val;
   };
+  setVal("dashCreditCardSelect", state.dash.creditCardId || "all");
   setVal("txAccountSelect", state.txFilters.accountType || "all");
+  setVal("txCreditCardSelect", state.txFilters.creditCardId || "all");
   setVal("txTypeSelect", state.txFilters.txType || "all");
   setVal("txTitularSelect", state.txFilters.titular || "all");
   setVal("txCategorySelect", state.txFilters.categoryId || "");
@@ -421,6 +436,7 @@ function drillDownToTransactions({ month = null, txType = "gasto", categoryId = 
   state.returnTab = state.tab === "history" ? "history" : "dashboard";
   state.txFilters.month = month || state.dash.month || "all";
   state.txFilters.accountType = state.dash.accountType || "all";
+  state.txFilters.creditCardId = state.dash.creditCardId || "all";
   state.txFilters.titular = state.dash.titular || "all";
   state.txFilters.txType = txType;
   state.txFilters.categoryId = categoryId;
@@ -431,6 +447,8 @@ function drillDownToTransactions({ month = null, txType = "gasto", categoryId = 
 
   document.getElementById("txMonthSelect").value = state.txFilters.month;
   document.getElementById("txAccountSelect").value = state.txFilters.accountType;
+  const txCcEl = document.getElementById("txCreditCardSelect");
+  if (txCcEl) txCcEl.value = state.txFilters.creditCardId;
   document.getElementById("txTitularSelect").value = state.txFilters.titular;
   document.getElementById("txTypeSelect").value = state.txFilters.txType;
   document.getElementById("txCategorySelect").value = state.txFilters.categoryId;
@@ -474,6 +492,67 @@ function hideTooltip() {
 async function loadCategories() {
   state.categories = await api("/api/categories");
   populateCategorySelects();
+}
+
+async function loadCreditCards() {
+  try {
+    state.creditCards = await api("/api/credit-cards");
+  } catch (err) {
+    state.creditCards = [];
+  }
+  populateCreditCardSelects();
+}
+
+function formatCreditCardLabel(card) {
+  return card.last4 ? `${card.name} (#${card.last4})` : card.name;
+}
+
+function populateCreditCardSelects() {
+  const cards = state.creditCards || [];
+  const activeCards = cards.filter((c) => Number(c.is_active) === 1);
+
+  const filterOpts = `<option value="all">Todas las tarjetas</option>` +
+    cards.map((c) => `<option value="${c.id}">${esc(formatCreditCardLabel(c))}${Number(c.is_active) ? "" : " (Archivada)"}</option>`).join("");
+
+  const dashCc = document.getElementById("dashCreditCardSelect");
+  if (dashCc) {
+    dashCc.innerHTML = filterOpts;
+    dashCc.value = [...dashCc.options].some((o) => o.value === String(state.dash.creditCardId))
+      ? String(state.dash.creditCardId)
+      : "all";
+  }
+
+  const txCc = document.getElementById("txCreditCardSelect");
+  if (txCc) {
+    txCc.innerHTML = `<option value="all">Todas</option>` +
+      cards.map((c) => `<option value="${c.id}">${esc(formatCreditCardLabel(c))}${Number(c.is_active) ? "" : " (Archivada)"}</option>`).join("");
+    txCc.value = [...txCc.options].some((o) => o.value === String(state.txFilters.creditCardId))
+      ? String(state.txFilters.creditCardId)
+      : "all";
+  }
+
+  const uploadCc = document.getElementById("uploadCreditCardSelect");
+  if (uploadCc) {
+    const prev = uploadCc.value;
+    uploadCc.innerHTML = `<option value="">Detección automática (por últimos 4 dígitos)</option>` +
+      activeCards.map((c) => `<option value="${c.id}">${esc(formatCreditCardLabel(c))} · ${esc(c.bank)}</option>`).join("");
+    if (prev && [...uploadCc.options].some((o) => o.value === prev)) {
+      uploadCc.value = prev;
+    } else if (activeCards.length > 0) {
+      uploadCc.value = String(activeCards[0].id);
+    }
+  }
+
+  const manCc = document.getElementById("manCreditCard");
+  if (manCc) {
+    const prev = manCc.value;
+    manCc.innerHTML = activeCards.length > 0
+      ? activeCards.map((c) => `<option value="${c.id}">${esc(formatCreditCardLabel(c))}</option>`).join("")
+      : `<option value="">Sin tarjetas activas</option>`;
+    if (prev && [...manCc.options].some((o) => o.value === prev)) {
+      manCc.value = prev;
+    }
+  }
 }
 
 function populateCategorySelects() {
@@ -584,7 +663,7 @@ function syncMonthSelects(months, selectedMonth, { preserveTxMonth = false } = {
 
 async function loadDashboard() {
   syncSharedFilterButtons();
-  const { month, monthMode, titular, accountType } = state.dash;
+  const { month, monthMode, titular, accountType, creditCardId } = state.dash;
   const qs = new URLSearchParams({
     month: month || "latest",
     month_mode: monthMode,
@@ -592,6 +671,7 @@ async function loadDashboard() {
     titular,
     account_type: accountType || "all",
   });
+  if (creditCardId && creditCardId !== "all") qs.set("credit_card_id", creditCardId);
   let data, nw;
   try {
     [data, nw] = await Promise.all([
@@ -644,7 +724,7 @@ async function loadDashboard() {
 
 async function loadHistory() {
   syncSharedFilterButtons();
-  const { month, monthMode, amountMode, titular, accountType } = state.dash;
+  const { month, monthMode, amountMode, titular, accountType, creditCardId } = state.dash;
   const qs = new URLSearchParams({
     month: month || "latest",
     month_mode: monthMode,
@@ -658,6 +738,10 @@ async function loadHistory() {
     titular,
     account_type: accountType || "all",
   });
+  if (creditCardId && creditCardId !== "all") {
+    qs.set("credit_card_id", creditCardId);
+    mqs.set("credit_card_id", creditCardId);
+  }
   let data, matrix;
   try {
     [data, matrix] = await Promise.all([
@@ -2735,6 +2819,7 @@ async function loadTransactions() {
   });
   if (f.categoryId) qs.set("category_id", f.categoryId);
   if (f.subcategoryId) qs.set("subcategory_id", f.subcategoryId);
+  if (f.creditCardId && f.creditCardId !== "all") qs.set("credit_card_id", f.creditCardId);
   if (f.search) qs.set("search", f.search);
 
   const scrollBox = document.querySelector("#tab-transactions .table-scroll");
@@ -3022,7 +3107,13 @@ function renderTxRowHtml(tx) {
   const amtPrefix = isIncome ? "+" : isDebit ? "-" : "";
   const dispMonto = (!isDebit && Number(tx.valor_cuota) < 0 && Number(tx.monto) > 0) ? -Number(tx.monto) : Number(tx.monto);
   let acctPill = `<span class="pill pill-info">CMR</span>`;
-  if (tx.account_type === "debit_checking") {
+  if (tx.account_type === "credit_cmr" && tx.credit_card_name) {
+    const ccColor = tx.credit_card_color || "#4338ca";
+    const ccLabel = tx.credit_card_last4
+      ? `${tx.credit_card_name} #${tx.credit_card_last4}`
+      : tx.credit_card_name;
+    acctPill = `<span class="card-badge" style="--card-color:${esc(ccColor)}"><span class="card-badge-dot"></span>${esc(ccLabel)}</span>`;
+  } else if (tx.account_type === "debit_checking") {
     acctPill = `<span class="pill ${isIncome ? "pill-ok" : "pill-over"}">${isIncome ? "Débito · Abono" : "Débito · Cargo"}</span>`;
   } else if (tx.account_type === "mercado_pago") {
     acctPill = `<span class="pill ${isIncome ? "pill-ok" : "pill-info"}" style="${isIncome ? "" : "background:#e0f2fe;color:#0369a1;"}">Mercado Pago</span>`;
@@ -3436,7 +3527,7 @@ function renderFixedItems(list, activeTotal, listElId, subElId) {
           body: JSON.stringify({ monthly_budget: val }),
         });
         toast("Presupuesto base actualizado (Resumen y Proyección)");
-        await loadCategories();
+        await Promise.all([loadCategories(), loadCreditCards()]);
         loadProjections();
       });
     });
@@ -4410,7 +4501,112 @@ async function loadSettings() {
         )
         .join("");
 
+  await loadCreditCards();
+  renderCreditCardsManager();
   renderCategoriesManager();
+}
+
+function renderCreditCardsManager() {
+  const tbody = document.getElementById("creditCardsTableBody");
+  if (!tbody) return;
+  const cards = state.creditCards || [];
+  if (cards.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#64748b;padding:16px;">No hay tarjetas de crédito registradas.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = cards
+    .map((c) => {
+      const isActive = Number(c.is_active) === 1;
+      const color = c.color || "#ef4444";
+      return `
+        <tr data-card-id="${c.id}" class="${isActive ? "" : "cc-row-archived"}">
+          <td>
+            <span class="card-badge" style="--card-color:${esc(color)}">
+              <span class="card-badge-dot"></span>${esc(c.name)}
+            </span>
+          </td>
+          <td>${esc(c.bank || "Falabella")}</td>
+          <td>${c.last4 ? `•••• ${esc(c.last4)}` : "<span style='color:#94a3b8'>--</span>"}</td>
+          <td class="num">${c.credit_limit > 0 ? fmtCLP(c.credit_limit) : "<span style='color:#94a3b8'>--</span>"}</td>
+          <td>
+            <span class="pill ${isActive ? "pill-ok" : "pill-warn"}">${isActive ? "Activa" : "Archivada"}</span>
+          </td>
+          <td style="text-align:right;white-space:nowrap;">
+            <button type="button" class="btn btn-secondary btn-sm btn-edit-cc">Editar</button>
+            <button type="button" class="btn btn-secondary btn-sm btn-toggle-cc">${isActive ? "Archivar" : "Activar"}</button>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  tbody.querySelectorAll("tr[data-card-id]").forEach((tr) => {
+    const cardId = Number(tr.dataset.cardId);
+    const card = cards.find((c) => c.id === cardId);
+    if (!card) return;
+
+    tr.querySelector(".btn-edit-cc").addEventListener("click", () => {
+      openCreditCardModal(card);
+    });
+
+    tr.querySelector(".btn-toggle-cc").addEventListener("click", async () => {
+      const nextActive = Number(card.is_active) === 1 ? 0 : 1;
+      try {
+        await api(`/api/credit-cards/${cardId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_active: nextActive }),
+        });
+        toast(nextActive ? "Tarjeta activada" : "Tarjeta archivada");
+        await loadCreditCards();
+        renderCreditCardsManager();
+      } catch (err) {
+        toast(err.message || "Error al actualizar tarjeta", true);
+      }
+    });
+  });
+}
+
+function openCreditCardModal(card = null) {
+  const titleEl = document.getElementById("creditCardModalTitle");
+  const idEl = document.getElementById("ccId");
+  const nameEl = document.getElementById("ccName");
+  const bankEl = document.getElementById("ccBank");
+  const last4El = document.getElementById("ccLast4");
+  const colorEl = document.getElementById("ccColor");
+  const limitEl = document.getElementById("ccLimit");
+  const billEl = document.getElementById("ccBillingDay");
+  const dueEl = document.getElementById("ccDueDay");
+
+  if (card) {
+    titleEl.textContent = "Editar Tarjeta de Crédito";
+    idEl.value = String(card.id);
+    nameEl.value = card.name || "";
+    if (![...bankEl.options].some((o) => o.value === card.bank)) {
+      const opt = document.createElement("option");
+      opt.value = card.bank;
+      opt.textContent = card.bank;
+      bankEl.appendChild(opt);
+    }
+    bankEl.value = card.bank || "Falabella";
+    last4El.value = card.last4 || "";
+    colorEl.value = card.color || "#ef4444";
+    limitEl.value = card.credit_limit > 0 ? card.credit_limit : "";
+    billEl.value = card.billing_day ?? "";
+    dueEl.value = card.due_day ?? "";
+  } else {
+    titleEl.textContent = "Nueva Tarjeta de Crédito";
+    idEl.value = "";
+    nameEl.value = "";
+    bankEl.value = "Falabella";
+    last4El.value = "";
+    colorEl.value = "#ef4444";
+    limitEl.value = "";
+    billEl.value = "";
+    dueEl.value = "";
+  }
+  openModal("creditCardModal");
 }
 
 function renderCategoriesManager() {
@@ -4450,7 +4646,7 @@ function renderCategoriesManager() {
         body: JSON.stringify({ monthly_budget: Number(e.target.value || 0) }),
       });
       toast("Presupuesto actualizado");
-      await loadCategories();
+      await Promise.all([loadCategories(), loadCreditCards()]);
     });
 
     el.querySelector(".add-sub-input").addEventListener("keydown", async (e) => {
@@ -4465,7 +4661,7 @@ function renderCategoriesManager() {
           body: JSON.stringify({ name }),
         });
         toast("Subcategoría agregada");
-        await loadCategories();
+        await Promise.all([loadCategories(), loadCreditCards()]);
         renderCategoriesManager();
       } catch (err) {
         toast(err.message, true);
@@ -4476,14 +4672,14 @@ function renderCategoriesManager() {
       if (!confirm("¿Eliminar esta categoría?")) return;
       await api(`/api/categories/${cid}`, { method: "DELETE" });
       toast("Categoría eliminada");
-      await loadCategories();
+      await Promise.all([loadCategories(), loadCreditCards()]);
       renderCategoriesManager();
     });
 
     el.querySelectorAll(".btn-del-sub").forEach((b) => {
       b.addEventListener("click", async () => {
         await api(`/api/subcategories/${b.dataset.subId}`, { method: "DELETE" });
-        await loadCategories();
+        await Promise.all([loadCategories(), loadCreditCards()]);
         renderCategoriesManager();
       });
     });
@@ -4496,6 +4692,8 @@ async function handlePdfUpload(file) {
   formData.append("file", file);
   const pwd = document.getElementById("pdfPasswordInput")?.value;
   if (pwd) formData.append("password", pwd);
+  const cardId = document.getElementById("uploadCreditCardSelect")?.value;
+  if (cardId) formData.append("credit_card_id", cardId);
 
   try {
     toast(`Procesando ${file.name}...`);
@@ -4650,6 +4848,12 @@ async function init() {
     });
   });
 
+  document.getElementById("dashCreditCardSelect")?.addEventListener("change", (e) => {
+    state.dash.creditCardId = e.target.value || "all";
+    replaceHistoryState();
+    loadDashboard();
+  });
+
   // Transactions filters
   document.getElementById("txMonthSelect").addEventListener("change", (e) => {
     state.txFilters.month = e.target.value;
@@ -4658,6 +4862,11 @@ async function init() {
   });
   document.getElementById("txAccountSelect").addEventListener("change", (e) => {
     state.txFilters.accountType = e.target.value;
+    replaceHistoryState();
+    loadTransactions();
+  });
+  document.getElementById("txCreditCardSelect")?.addEventListener("change", (e) => {
+    state.txFilters.creditCardId = e.target.value || "all";
     replaceHistoryState();
     loadTransactions();
   });
@@ -4789,6 +4998,7 @@ async function init() {
     });
     if (f.categoryId) qs.set("category_id", f.categoryId);
     if (f.subcategoryId) qs.set("subcategory_id", f.subcategoryId);
+    if (f.creditCardId && f.creditCardId !== "all") qs.set("credit_card_id", f.creditCardId);
     if (f.search) qs.set("search", f.search);
     window.location.href = `/api/export/transactions.csv?${qs}`;
   });
@@ -4938,12 +5148,16 @@ async function init() {
     document.getElementById("manAccount").value = activeAcct;
     document.getElementById("manCuotas").disabled = activeAcct !== "credit_cmr";
     document.getElementById("manTitular").disabled = activeAcct !== "credit_cmr";
+    const manCcWrap = document.getElementById("manCreditCardWrap");
+    if (manCcWrap) manCcWrap.classList.toggle("hidden", activeAcct !== "credit_cmr");
     openModal("manualModal");
   });
   document.getElementById("manAccount").addEventListener("change", (e) => {
     const isCmr = e.target.value === "credit_cmr";
     document.getElementById("manCuotas").disabled = !isCmr;
     document.getElementById("manTitular").disabled = !isCmr;
+    const manCcWrap = document.getElementById("manCreditCardWrap");
+    if (manCcWrap) manCcWrap.classList.toggle("hidden", !isCmr);
     if (!isCmr) {
       document.getElementById("manCuotas").value = 0;
       document.getElementById("manTitular").value = "Titular";
@@ -4963,12 +5177,14 @@ async function init() {
     const rawType = document.getElementById("manTxType").value;
     const txType = rawType === "transferencia_in" ? "transferencia" : rawType;
     const isIncome = rawType === "ingreso" || rawType === "transferencia_in";
+    const manCcVal = document.getElementById("manCreditCard")?.value;
     try {
       await api("/api/transactions/manual", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           account_type: acct,
+          credit_card_id: acct === "credit_cmr" && manCcVal ? Number(manCcVal) : null,
           tx_type: txType,
           is_income: isIncome,
           purchase_date: document.getElementById("manDate").value,
@@ -5114,7 +5330,7 @@ async function init() {
       });
       e.target.reset();
       toast("Categoría creada");
-      await loadCategories();
+      await Promise.all([loadCategories(), loadCreditCards()]);
       renderCategoriesManager();
     } catch (err) {
       toast(err.message, true);
@@ -5123,6 +5339,61 @@ async function init() {
 
   wireDropzone("dashDropzone", "dashFileInput");
   wireDropzone("settingsDropzone", "settingsFileInput");
+
+  // Credit Cards management modal
+  document.getElementById("openCreditCardModalBtn")?.addEventListener("click", () => openCreditCardModal(null));
+  document.getElementById("closeCreditCardModal")?.addEventListener("click", () => closeModal("creditCardModal"));
+  document.getElementById("cancelCreditCardModal")?.addEventListener("click", () => closeModal("creditCardModal"));
+  document.getElementById("creditCardModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "creditCardModal") closeModal("creditCardModal");
+  });
+  document.getElementById("ccColorPresets")?.querySelectorAll(".cc-color-swatch").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const colorInp = document.getElementById("ccColor");
+      if (colorInp) colorInp.value = btn.dataset.color;
+    });
+  });
+  document.getElementById("creditCardForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const cardId = document.getElementById("ccId").value;
+    const last4 = document.getElementById("ccLast4").value.trim();
+    const limitVal = document.getElementById("ccLimit").value.trim();
+    const billVal = document.getElementById("ccBillingDay").value.trim();
+    const dueVal = document.getElementById("ccDueDay").value.trim();
+    const payload = {
+      name: document.getElementById("ccName").value.trim(),
+      bank: document.getElementById("ccBank").value,
+      last4: last4 || null,
+      color: document.getElementById("ccColor").value || "#ef4444",
+      credit_limit: limitVal !== "" ? Number(limitVal) : 0,
+      billing_day: billVal !== "" ? Number(billVal) : null,
+      due_day: dueVal !== "" ? Number(dueVal) : null,
+    };
+    try {
+      if (cardId) {
+        await api(`/api/credit-cards/${cardId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        toast("Tarjeta actualizada");
+      } else {
+        await api("/api/credit-cards", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        toast("Tarjeta creada");
+      }
+      closeModal("creditCardModal");
+      await loadCreditCards();
+      renderCreditCardsManager();
+      if (state.tab === "transactions") loadTransactions();
+      if (state.tab === "dashboard") loadDashboard();
+    } catch (err) {
+      toast(err.message || "Error al guardar tarjeta", true);
+    }
+  });
 
   const mobileMql = window.matchMedia("(max-width: 768px)");
   mobileMql.addEventListener("change", () => {
@@ -5138,7 +5409,7 @@ async function init() {
     }
   });
 
-  await loadCategories();
+  await Promise.all([loadCategories(), loadCreditCards()]);
 
   const initialSnap = parseHashToSnapshot(window.location.hash);
   if (initialSnap) {

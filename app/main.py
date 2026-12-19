@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import date
 import hashlib
 from pathlib import Path
+import sqlite3
 from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
@@ -86,6 +87,7 @@ class ManualTransactionCreate(BaseModel):
     purchase_date: str
     description: str
     account_type: AccountType = "credit_cmr"
+    credit_card_id: int | None = None
     titular_adicional: Literal["Titular", "Adicional"] = "Titular"
     monto: int
     cuotas_pendientes: int = 0
@@ -170,6 +172,28 @@ class FixedExpensePatch(BaseModel):
     is_active: bool | None = None
     active_months: str | None = None
     notes: str | None = None
+
+
+class CreditCardCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    bank: str = Field(default="Falabella", min_length=1, max_length=50)
+    last4: str | None = Field(default=None, pattern=r"^\d{4}$")
+    credit_limit: int = Field(default=0, ge=0)
+    billing_day: int | None = Field(default=None, ge=1, le=31)
+    due_day: int | None = Field(default=None, ge=1, le=31)
+    color: str = Field(default="#ef4444", pattern=r"^#[0-9a-fA-F]{6}$")
+    is_active: int = Field(default=1, ge=0, le=1)
+
+
+class CreditCardUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    bank: str | None = Field(default=None, min_length=1, max_length=50)
+    last4: str | None = Field(default=None, pattern=r"^\d{4}$")
+    credit_limit: int | None = Field(default=None, ge=0)
+    billing_day: int | None = Field(default=None, ge=1, le=31)
+    due_day: int | None = Field(default=None, ge=1, le=31)
+    color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+    is_active: int | None = Field(default=None, ge=0, le=1)
 
 
 # ---------------------------------------------------------------------------
@@ -442,10 +466,115 @@ def _is_fuzzy_amount_compatible(existing_monto: int, incoming_monto: int, base_d
     return False
 
 
+def _resolve_credit_card_id(
+    conn,
+    explicit_card_id: int | None = None,
+    card_last4: str | None = None,
+) -> int | None:
+    if explicit_card_id is not None:
+        row = conn.execute(
+            "SELECT id FROM credit_cards WHERE id = ?",
+            (explicit_card_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Tarjeta de crédito no encontrada.")
+        return row["id"]
+
+    if card_last4:
+        row = conn.execute(
+            "SELECT id FROM credit_cards WHERE last4 = ? ORDER BY is_active DESC, id ASC LIMIT 1",
+            (card_last4,),
+        ).fetchone()
+        if row:
+            return row["id"]
+
+    row = conn.execute(
+        "SELECT id FROM credit_cards ORDER BY is_active DESC, id ASC LIMIT 1"
+    ).fetchone()
+    return row["id"] if row else None
+
+
+@app.get("/api/credit-cards")
+def list_credit_cards(active_only: bool = Query(default=False)):
+    with get_conn() as conn:
+        if active_only:
+            rows = conn.execute(
+                "SELECT * FROM credit_cards WHERE is_active = 1 ORDER BY id ASC"
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM credit_cards ORDER BY id ASC").fetchall()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/credit-cards", status_code=201)
+def create_credit_card(payload: CreditCardCreate):
+    with get_conn() as conn:
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO credit_cards (name, bank, last4, credit_limit, billing_day, due_day, color, is_active)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    payload.name.strip(),
+                    payload.bank.strip(),
+                    payload.last4,
+                    payload.credit_limit,
+                    payload.billing_day,
+                    payload.due_day,
+                    payload.color,
+                    payload.is_active,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=400, detail="Ya existe una tarjeta con ese nombre.") from exc
+        row = conn.execute("SELECT * FROM credit_cards WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(row)
+
+
+@app.patch("/api/credit-cards/{card_id}")
+@app.put("/api/credit-cards/{card_id}")
+def update_credit_card(card_id: int, payload: CreditCardUpdate):
+    updates = payload.model_dump(exclude_unset=True)
+    with get_conn() as conn:
+        existing = conn.execute("SELECT * FROM credit_cards WHERE id = ?", (card_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Tarjeta de crédito no encontrada.")
+        if updates:
+            fields: list[str] = []
+            vals: list = []
+            for key, val in updates.items():
+                if key in ("name", "bank") and isinstance(val, str):
+                    val = val.strip()
+                fields.append(f"{key} = ?")
+                vals.append(val)
+            vals.append(card_id)
+            try:
+                conn.execute(
+                    f"UPDATE credit_cards SET {', '.join(fields)} WHERE id = ?",
+                    vals,
+                )
+            except sqlite3.IntegrityError as exc:
+                raise HTTPException(status_code=400, detail="Ya existe una tarjeta con ese nombre.") from exc
+        row = conn.execute("SELECT * FROM credit_cards WHERE id = ?", (card_id,)).fetchone()
+    return dict(row)
+
+
+@app.delete("/api/credit-cards/{card_id}")
+def delete_credit_card(card_id: int):
+    with get_conn() as conn:
+        existing = conn.execute("SELECT id FROM credit_cards WHERE id = ?", (card_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Tarjeta de crédito no encontrada.")
+        conn.execute("DELETE FROM credit_cards WHERE id = ?", (card_id,))
+    return {"status": "success", "deleted_id": card_id}
+
+
 @app.post("/api/uploads/pdf")
 async def upload_pdf(
     file: UploadFile = File(...),
     password: str | None = Form(default=None),
+    credit_card_id: int | None = Form(default=None),
 ):
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="El archivo debe ser un PDF (.pdf).")
@@ -492,10 +621,15 @@ async def upload_pdf(
 
     backup_database(reason="pre_upload")
     with get_conn() as conn:
+        resolved_card_id = _resolve_credit_card_id(
+            conn,
+            explicit_card_id=credit_card_id,
+            card_last4=statement.card_last4,
+        )
         upload_cur = conn.execute(
             """
-            INSERT INTO uploads (filename, statement_date, next_billing_date, billing_cycle, card_last4, total_rows)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO uploads (filename, statement_date, next_billing_date, billing_cycle, card_last4, credit_card_id, total_rows)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 file.filename,
@@ -503,6 +637,7 @@ async def upload_pdf(
                 statement.next_billing_date,
                 statement.billing_cycle,
                 statement.card_last4,
+                resolved_card_id,
                 len(statement.transactions),
             ),
         )
@@ -891,8 +1026,8 @@ async def upload_pdf(
                     dedup_key, occurrence_index, purchase_date, purchase_month, billing_cycle,
                     description_raw, description_clean, titular_adicional, monto, cuotas_pendientes,
                     valor_cuota, tx_type, category_id, subcategory_id, third_party_name,
-                    categorized_by, rule_id, exclude_from_summary, notes, upload_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    categorized_by, rule_id, exclude_from_summary, notes, upload_id, credit_card_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     store_dedup_key,
@@ -915,6 +1050,7 @@ async def upload_pdf(
                     excl_sum_val,
                     notes_val,
                     upload_id,
+                    resolved_card_id,
                 ),
             )
             consumed_db_ids.add(cur.lastrowid)
@@ -950,6 +1086,7 @@ async def upload_pdf(
         "next_billing_date": statement.next_billing_date,
         "billing_cycle": statement.billing_cycle,
         "card_last4": statement.card_last4,
+        "credit_card_id": resolved_card_id,
         "total_rows": len(statement.transactions),
         "inserted_rows": inserted_rows,
         "updated_rows": updated_rows,
@@ -1079,6 +1216,7 @@ def list_transactions(
     month: str | None = None,
     month_mode: Literal["billing_cycle", "purchase_month"] = "billing_cycle",
     account_type: AccountFilter = "all",
+    credit_card_id: int | None = None,
     tx_type: Literal[
         "all",
         "gasto",
@@ -1107,6 +1245,9 @@ def list_transactions(
     if account_type != "all":
         clauses.append("t.account_type = ?")
         params.append(account_type)
+    if credit_card_id is not None:
+        clauses.append("t.credit_card_id = ?")
+        params.append(credit_card_id)
     if tx_type != "all":
         clauses.append("t.tx_type = ?")
         params.append(tx_type)
@@ -1143,10 +1284,14 @@ def list_transactions(
                 t.*,
                 c.name AS category_name,
                 c.color AS category_color,
-                s.name AS subcategory_name
+                s.name AS subcategory_name,
+                cc.name AS credit_card_name,
+                cc.color AS credit_card_color,
+                cc.last4 AS credit_card_last4
             FROM transactions t
             LEFT JOIN categories c ON c.id = t.category_id
             LEFT JOIN subcategories s ON s.id = t.subcategory_id
+            LEFT JOIN credit_cards cc ON cc.id = t.credit_card_id
             WHERE {where_sql}
             ORDER BY t.purchase_date DESC, t.id DESC
             """,
@@ -1380,6 +1525,13 @@ def create_manual_transaction(payload: ManualTransactionCreate):
     )
 
     with get_conn() as conn:
+        if payload.account_type == "credit_cmr":
+            resolved_card_id = _resolve_credit_card_id(conn, explicit_card_id=payload.credit_card_id)
+        elif payload.credit_card_id is not None:
+            resolved_card_id = _resolve_credit_card_id(conn, explicit_card_id=payload.credit_card_id)
+        else:
+            resolved_card_id = None
+
         existing_cnt = conn.execute(
             """
             SELECT COUNT(*) FROM transactions
@@ -1400,15 +1552,16 @@ def create_manual_transaction(payload: ManualTransactionCreate):
         cur = conn.execute(
             """
             INSERT INTO transactions (
-                dedup_key, occurrence_index, account_type, purchase_date, purchase_month, billing_cycle,
+                dedup_key, occurrence_index, account_type, credit_card_id, purchase_date, purchase_month, billing_cycle,
                 description_raw, description_clean, titular_adicional, monto, is_income, cuotas_pendientes,
                 valor_cuota, tx_type, category_id, subcategory_id, third_party_name, notes, categorized_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 dedup_key,
                 occ,
                 payload.account_type,
+                resolved_card_id,
                 payload.purchase_date,
                 purchase_month,
                 billing_cycle,
@@ -1752,6 +1905,7 @@ def analytics_summary(
     amount_mode: Literal["valor_cuota", "monto"] = "valor_cuota",
     titular: Literal["all", "Titular", "Adicional"] = "all",
     account_type: AccountFilter = "all",
+    credit_card_id: int | None = None,
 ):
     month_col = "t.billing_cycle" if month_mode == "billing_cycle" else "t.purchase_month"
     amount_col = (
@@ -1761,6 +1915,9 @@ def analytics_summary(
     )
     acct_sql = "" if account_type == "all" else " AND t.account_type = ?"
     acct_params: list = [] if account_type == "all" else [account_type]
+    if credit_card_id is not None:
+        acct_sql += " AND t.credit_card_id = ?"
+        acct_params.append(credit_card_id)
 
     with get_conn() as conn:
         months_rows = conn.execute(
@@ -2520,6 +2677,7 @@ def analytics_category_matrix(
     amount_mode: Literal["valor_cuota", "monto"] = "valor_cuota",
     titular: Literal["all", "Titular", "Adicional"] = "all",
     account_type: AccountFilter = "all",
+    credit_card_id: int | None = None,
 ):
     month_col = "t.billing_cycle" if month_mode == "billing_cycle" else "t.purchase_month"
     amount_col = (
@@ -2536,6 +2694,9 @@ def analytics_category_matrix(
     if account_type != "all":
         acct_sql = " AND t.account_type = ?"
         params.append(account_type)
+    if credit_card_id is not None:
+        acct_sql += " AND t.credit_card_id = ?"
+        params.append(credit_card_id)
 
     with get_conn() as conn:
         categories = conn.execute(

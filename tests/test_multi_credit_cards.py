@@ -1,0 +1,370 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.db import get_conn, init_db
+from app.migrations import migrate
+from app.pdf_parser import parse_falabella_lines
+
+
+CARD_A_LINES = [
+    "28 de noviembre de",
+    "2026",
+    "Detalle de Movimientos",
+    "Tarjeta CMR",
+    "Número de tarjeta ******1111",
+    "Próxima Facturación 29/11/2026",
+    "Próximo Vencimiento 15/12/2026",
+    "Listado de movimientos no facturados",
+    "FECHA DESCRIPCIÓN TITULAR/ADICIONAL MONTO CUOTAS PENDIENTES VALOR CUOTA",
+    "27/11/2026 COMPRA UBER* Titular $5.000 0 $5.000",
+    "26/11/2026 COMPRA JUMBO* Titular $15.000 0 $15.000",
+]
+
+CARD_B_LINES = [
+    "28 de noviembre de",
+    "2026",
+    "Detalle de Movimientos",
+    "Tarjeta CMR",
+    "Número de tarjeta ******2222",
+    "Próxima Facturación 29/11/2026",
+    "Próximo Vencimiento 15/12/2026",
+    "Listado de movimientos no facturados",
+    "FECHA DESCRIPCIÓN TITULAR/ADICIONAL MONTO CUOTAS PENDIENTES VALOR CUOTA",
+    "25/11/2026 COMPRA STARBUCKS* Titular $4.500 0 $4.500",
+]
+
+
+@pytest.fixture()
+def client(tmp_path: Path):
+    db_file = tmp_path / "test_multi_cards.db"
+    os.environ["GASTOS_DB_PATH"] = str(db_file)
+    from app.main import app
+
+    with TestClient(app) as tc:
+        yield tc
+    os.environ.pop("GASTOS_DB_PATH", None)
+
+
+def _create_v5_db(db_file: Path) -> None:
+    """Create a v5 database without credit_cards table or credit_card_id columns."""
+    with get_conn(db_file) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE categories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                color TEXT NOT NULL DEFAULT '#64748b',
+                monthly_budget INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE subcategories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                UNIQUE(category_id, name)
+            );
+            CREATE TABLE rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pattern TEXT NOT NULL,
+                match_type TEXT NOT NULL DEFAULT 'contains',
+                titular_filter TEXT NOT NULL DEFAULT 'all',
+                tx_type TEXT NOT NULL DEFAULT 'gasto',
+                category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+                subcategory_id INTEGER REFERENCES subcategories(id) ON DELETE SET NULL,
+                third_party_name TEXT,
+                min_amount INTEGER,
+                max_amount INTEGER,
+                priority INTEGER NOT NULL DEFAULT 10,
+                exclude_from_summary INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE TABLE uploads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                filename TEXT NOT NULL,
+                account_type TEXT NOT NULL DEFAULT 'credit_cmr',
+                statement_date TEXT,
+                next_billing_date TEXT,
+                billing_cycle TEXT,
+                card_last4 TEXT,
+                account_number TEXT,
+                saldo_disponible INTEGER,
+                total_rows INTEGER NOT NULL DEFAULT 0,
+                inserted_rows INTEGER NOT NULL DEFAULT 0,
+                updated_rows INTEGER NOT NULL DEFAULT 0,
+                skipped_rows INTEGER NOT NULL DEFAULT 0,
+                uploaded_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE TABLE transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dedup_key TEXT NOT NULL UNIQUE,
+                occurrence_index INTEGER NOT NULL DEFAULT 1,
+                account_type TEXT NOT NULL DEFAULT 'credit_cmr',
+                purchase_date TEXT NOT NULL,
+                purchase_month TEXT NOT NULL,
+                billing_cycle TEXT NOT NULL,
+                description_raw TEXT NOT NULL,
+                description_clean TEXT NOT NULL,
+                titular_adicional TEXT NOT NULL DEFAULT 'Titular',
+                monto INTEGER NOT NULL,
+                saldo INTEGER,
+                is_income INTEGER NOT NULL DEFAULT 0,
+                cuotas_pendientes INTEGER NOT NULL DEFAULT 0,
+                valor_cuota INTEGER NOT NULL,
+                tx_type TEXT NOT NULL DEFAULT 'gasto',
+                category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+                subcategory_id INTEGER REFERENCES subcategories(id) ON DELETE SET NULL,
+                third_party_name TEXT,
+                notes TEXT,
+                exclude_from_summary INTEGER NOT NULL DEFAULT 0,
+                categorized_by TEXT NOT NULL DEFAULT 'uncategorized',
+                rule_id INTEGER REFERENCES rules(id) ON DELETE SET NULL,
+                upload_id INTEGER REFERENCES uploads(id) ON DELETE SET NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE TABLE app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            INSERT INTO app_settings (key, value) VALUES ('cmr_credit_limit', '3500000');
+            INSERT INTO uploads (id, filename, account_type, billing_cycle, card_last4, total_rows, inserted_rows)
+            VALUES (1, 'cmr_nov.pdf', 'credit_cmr', '2026-11', '9876', 1, 1);
+            INSERT INTO uploads (id, filename, account_type, billing_cycle, account_number, total_rows, inserted_rows)
+            VALUES (2, 'debit_nov.pdf', 'debit_checking', '2026-11', '10000000001', 1, 1);
+            INSERT INTO transactions (
+                dedup_key, account_type, purchase_date, purchase_month, billing_cycle,
+                description_raw, description_clean, monto, valor_cuota, upload_id
+            ) VALUES (
+                'k_credit_1', 'credit_cmr', '2026-11-20', '2026-11', '2026-11',
+                'COMPRA LIDER', 'LIDER', 25000, 25000, 1
+            );
+            INSERT INTO transactions (
+                dedup_key, account_type, purchase_date, purchase_month, billing_cycle,
+                description_raw, description_clean, monto, valor_cuota, upload_id
+            ) VALUES (
+                'k_debit_1', 'debit_checking', '2026-11-20', '2026-11', '2026-11',
+                'PAGO SERVIPAG', 'PAGO SERVIPAG', 12000, 12000, 2
+            );
+            PRAGMA user_version = 5;
+            """
+        )
+
+
+# ---------------------------------------------------------------------------
+# 1. Schema & Migration v5 -> v6 Unit Tests
+# ---------------------------------------------------------------------------
+
+
+def test_init_db_includes_credit_cards_schema(tmp_path: Path):
+    db_file = tmp_path / "fresh.db"
+    init_db(db_file)
+
+    with get_conn(db_file) as conn:
+        tables = {
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        assert "credit_cards" in tables
+
+        tx_cols = {r[1] for r in conn.execute("PRAGMA table_info(transactions)").fetchall()}
+        up_cols = {r[1] for r in conn.execute("PRAGMA table_info(uploads)").fetchall()}
+        assert "credit_card_id" in tx_cols
+        assert "credit_card_id" in up_cols
+
+
+def test_migration_v5_to_v6_creates_table_seeds_default_and_backfills(tmp_path: Path):
+    db_file = tmp_path / "v5_upgrade.db"
+    _create_v5_db(db_file)
+
+    migrate(db_file)
+
+    with get_conn(db_file) as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        assert version >= 6
+
+        cards = conn.execute("SELECT * FROM credit_cards").fetchall()
+        assert len(cards) >= 1
+        default_card = dict(cards[0])
+        assert default_card["credit_limit"] == 3500000
+
+        credit_up = conn.execute("SELECT credit_card_id FROM uploads WHERE id = 1").fetchone()
+        debit_up = conn.execute("SELECT credit_card_id FROM uploads WHERE id = 2").fetchone()
+        assert credit_up["credit_card_id"] == default_card["id"]
+        assert debit_up["credit_card_id"] is None
+
+        credit_tx = conn.execute(
+            "SELECT credit_card_id FROM transactions WHERE dedup_key = 'k_credit_1'"
+        ).fetchone()
+        debit_tx = conn.execute(
+            "SELECT credit_card_id FROM transactions WHERE dedup_key = 'k_debit_1'"
+        ).fetchone()
+        assert credit_tx["credit_card_id"] == default_card["id"]
+        assert debit_tx["credit_card_id"] is None
+
+    # Idempotency: running migrate again should not duplicate the seeded card
+    migrate(db_file)
+    with get_conn(db_file) as conn:
+        cards_after = conn.execute("SELECT * FROM credit_cards").fetchall()
+        assert len(cards_after) == len(cards)
+
+
+# ---------------------------------------------------------------------------
+# 2. Credit Cards CRUD API Tests
+# ---------------------------------------------------------------------------
+
+
+def test_credit_cards_crud_lifecycle(client: TestClient):
+    # List initial cards (should include seeded default card)
+    res_list = client.get("/api/credit-cards")
+    assert res_list.status_code == 200
+    initial_cards = res_list.json()
+    assert isinstance(initial_cards, list)
+    assert len(initial_cards) >= 1
+
+    # Create a new credit card
+    payload = {
+        "name": "Visa Santander",
+        "bank": "Santander",
+        "last4": "4321",
+        "credit_limit": 2000000,
+        "billing_day": 25,
+        "due_day": 10,
+        "color": "#ef4444",
+    }
+    res_create = client.post("/api/credit-cards", json=payload)
+    assert res_create.status_code in (200, 201)
+    created = res_create.json()
+    assert created["name"] == "Visa Santander"
+    assert created["bank"] == "Santander"
+    assert created["last4"] == "4321"
+    assert created["credit_limit"] == 2000000
+    assert "id" in created
+    card_id = created["id"]
+
+    # Update the credit card
+    res_patch = client.patch(
+        f"/api/credit-cards/{card_id}",
+        json={"name": "Visa Platinum", "credit_limit": 2500000},
+    )
+    assert res_patch.status_code == 200
+    updated = res_patch.json()
+    assert updated["name"] == "Visa Platinum"
+    assert updated["credit_limit"] == 2500000
+
+    # Verify in list
+    all_cards = client.get("/api/credit-cards").json()
+    assert any(c["id"] == card_id and c["name"] == "Visa Platinum" for c in all_cards)
+
+    # Delete the unused card
+    res_del = client.delete(f"/api/credit-cards/{card_id}")
+    assert res_del.status_code == 200
+
+    # Confirm removal
+    after_del = client.get("/api/credit-cards").json()
+    assert all(c["id"] != card_id for c in after_del)
+
+
+def test_credit_cards_validation_and_not_found(client: TestClient):
+    # Invalid last4 (not 4 digits)
+    bad_res = client.post(
+        "/api/credit-cards",
+        json={"name": "Bad Card", "last4": "12", "credit_limit": 100000},
+    )
+    assert bad_res.status_code == 422
+
+    # Non-existent card PATCH & DELETE
+    assert client.patch("/api/credit-cards/99999", json={"name": "Ghost"}).status_code == 404
+    assert client.delete("/api/credit-cards/99999").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 3. Card Linkage on Uploads, Transactions, and Analytics
+# ---------------------------------------------------------------------------
+
+
+def test_pdf_upload_explicit_and_auto_matched_credit_card_linkage(client: TestClient):
+    card_a = client.post(
+        "/api/credit-cards",
+        json={"name": "CMR Titular", "bank": "Falabella", "last4": "1111", "credit_limit": 3000000},
+    ).json()
+    card_b = client.post(
+        "/api/credit-cards",
+        json={"name": "CMR Adicional / Segunda", "bank": "Falabella", "last4": "2222", "credit_limit": 1500000},
+    ).json()
+
+    stmt_a = parse_falabella_lines(CARD_A_LINES)
+    stmt_b = parse_falabella_lines(CARD_B_LINES)
+
+    # Explicit credit_card_id on upload
+    with patch("app.main.parse_falabella_pdf", return_value=stmt_a):
+        r_a = client.post(
+            "/api/uploads/pdf",
+            data={"credit_card_id": str(card_a["id"])},
+            files={"file": ("card_a.pdf", b"%PDF-1.4", "application/pdf")},
+        )
+    assert r_a.status_code == 200
+    assert r_a.json()["inserted_rows"] == 2
+
+    # Auto-match by card_last4 ("2222") when credit_card_id is omitted
+    with patch("app.main.parse_falabella_pdf", return_value=stmt_b):
+        r_b = client.post(
+            "/api/uploads/pdf",
+            files={"file": ("card_b.pdf", b"%PDF-1.4", "application/pdf")},
+        )
+    assert r_b.status_code == 200
+    assert r_b.json()["inserted_rows"] == 1
+
+    # Verify uploads table linkage
+    uploads = client.get("/api/uploads").json()
+    up_a = next(u for u in uploads if u["filename"] == "card_a.pdf")
+    up_b = next(u for u in uploads if u["filename"] == "card_b.pdf")
+    assert up_a["credit_card_id"] == card_a["id"]
+    assert up_b["credit_card_id"] == card_b["id"]
+
+    # Verify transactions filtering by credit_card_id
+    txs_a = client.get(f"/api/transactions?month=2026-11&credit_card_id={card_a['id']}").json()
+    txs_b = client.get(f"/api/transactions?month=2026-11&credit_card_id={card_b['id']}").json()
+    assert len(txs_a) == 2
+    assert all(t["credit_card_id"] == card_a["id"] for t in txs_a)
+    assert len(txs_b) == 1
+    assert txs_b[0]["credit_card_id"] == card_b["id"]
+    assert "STARBUCKS" in txs_b[0]["description_raw"]
+
+    # Verify analytics summary filtering by credit_card_id
+    sum_a = client.get(f"/api/analytics/summary?month=2026-11&credit_card_id={card_a['id']}").json()
+    sum_b = client.get(f"/api/analytics/summary?month=2026-11&credit_card_id={card_b['id']}").json()
+    assert sum_a["kpis"]["own_spent"] == 20000
+    assert sum_b["kpis"]["own_spent"] == 4500
+
+
+def test_manual_transaction_links_to_credit_card(client: TestClient):
+    card = client.post(
+        "/api/credit-cards",
+        json={"name": "Mastercard Black", "bank": "Banco de Chile", "last4": "7788", "credit_limit": 4000000},
+    ).json()
+
+    res = client.post(
+        "/api/transactions/manual",
+        json={
+            "purchase_date": "2026-11-28",
+            "description": "COMPRA FARMACIA AHUMADA",
+            "account_type": "credit_cmr",
+            "credit_card_id": card["id"],
+            "monto": 18500,
+        },
+    )
+    assert res.status_code == 200
+    tx = res.json()
+    assert tx["credit_card_id"] == card["id"]
+
+    filtered = client.get(f"/api/transactions?month=2026-11&credit_card_id={card['id']}").json()
+    assert len(filtered) == 1
+    assert filtered[0]["id"] == tx["id"]
