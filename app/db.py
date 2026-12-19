@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+import os
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "gastos.db"
+
+
+def get_db_path() -> Path:
+    env_path = os.environ.get("GASTOS_DB_PATH")
+    return Path(env_path) if env_path else DEFAULT_DB_PATH
+
+
+@contextmanager
+def get_conn(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
+    path = db_path or get_db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=5.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 5000;")
+    conn.execute("PRAGMA journal_mode = WAL;")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS categories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    color TEXT NOT NULL DEFAULT '#64748b',
+    monthly_budget INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS subcategories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    UNIQUE(category_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pattern TEXT NOT NULL,
+    match_type TEXT NOT NULL DEFAULT 'contains', -- contains | exact | regex
+    titular_filter TEXT NOT NULL DEFAULT 'all',  -- all | Titular | Adicional
+    tx_type TEXT NOT NULL DEFAULT 'gasto',       -- gasto | terceros | pago_tarjeta
+    category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+    subcategory_id INTEGER REFERENCES subcategories(id) ON DELETE SET NULL,
+    third_party_name TEXT,
+    min_amount INTEGER,
+    max_amount INTEGER,
+    priority INTEGER NOT NULL DEFAULT 10,
+    exclude_from_summary INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS uploads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename TEXT NOT NULL,
+    account_type TEXT NOT NULL DEFAULT 'credit_cmr', -- credit_cmr | debit_checking
+    statement_date TEXT,
+    next_billing_date TEXT,
+    billing_cycle TEXT,
+    card_last4 TEXT,
+    account_number TEXT,
+    saldo_disponible INTEGER,
+    total_rows INTEGER NOT NULL DEFAULT 0,
+    inserted_rows INTEGER NOT NULL DEFAULT 0,
+    updated_rows INTEGER NOT NULL DEFAULT 0,
+    skipped_rows INTEGER NOT NULL DEFAULT 0,
+    uploaded_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_key TEXT NOT NULL UNIQUE,
+    occurrence_index INTEGER NOT NULL DEFAULT 1,
+    account_type TEXT NOT NULL DEFAULT 'credit_cmr', -- credit_cmr | debit_checking
+    purchase_date TEXT NOT NULL,                 -- YYYY-MM-DD
+    purchase_month TEXT NOT NULL,                -- YYYY-MM
+    billing_cycle TEXT NOT NULL,                 -- YYYY-MM
+    description_raw TEXT NOT NULL,
+    description_clean TEXT NOT NULL,
+    titular_adicional TEXT NOT NULL DEFAULT 'Titular',
+    monto INTEGER NOT NULL,                      -- monto total / cargo / abono
+    saldo INTEGER,                               -- saldo después del movimiento (solo débito)
+    is_income INTEGER NOT NULL DEFAULT 0,        -- 1 = abono/ingreso (solo débito)
+    cuotas_pendientes INTEGER NOT NULL DEFAULT 0,
+    valor_cuota INTEGER NOT NULL,
+    tx_type TEXT NOT NULL DEFAULT 'gasto',       -- gasto | terceros | pago_tarjeta | ingreso | transferencia
+    category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+    subcategory_id INTEGER REFERENCES subcategories(id) ON DELETE SET NULL,
+    third_party_name TEXT,
+    notes TEXT,
+    exclude_from_summary INTEGER NOT NULL DEFAULT 0,
+    categorized_by TEXT NOT NULL DEFAULT 'uncategorized',
+    rule_id INTEGER REFERENCES rules(id) ON DELETE SET NULL,
+    upload_id INTEGER REFERENCES uploads(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fixed_expenses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    amount INTEGER NOT NULL DEFAULT 0,
+    entry_type TEXT NOT NULL DEFAULT 'expense', -- expense | income | variable
+    is_active INTEGER NOT NULL DEFAULT 1,
+    active_months TEXT,                         -- NULL = todos los meses, o "7,8,9"
+    notes TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pending_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    month TEXT NOT NULL,                        -- YYYY-MM
+    name TEXT NOT NULL,
+    amount INTEGER NOT NULL DEFAULT 0,
+    direction TEXT NOT NULL DEFAULT 'payable',  -- payable | receivable
+    is_done INTEGER NOT NULL DEFAULT 0,
+    settled_month TEXT,                         -- YYYY-MM en que se pagó/cobró (congela meses pasados)
+    notes TEXT
+);
+
+CREATE TABLE IF NOT EXISTS projection_partner_incomes (
+    month TEXT PRIMARY KEY,                     -- YYYY-MM
+    amount INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS monthly_category_budgets (
+    month TEXT NOT NULL,
+    category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    budget INTEGER NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (month, category_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tx_purchase_month ON transactions(purchase_month);
+CREATE INDEX IF NOT EXISTS idx_tx_billing_cycle ON transactions(billing_cycle);
+CREATE INDEX IF NOT EXISTS idx_tx_type ON transactions(tx_type);
+CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
+"""
+
+
+def init_db(db_path: Path | None = None) -> None:
+    with get_conn(db_path) as conn:
+        conn.executescript(SCHEMA_SQL)
+
+
+def backup_database(db_path: Path | None = None, reason: str = "auto", keep: int = 10) -> Path | None:
+    """Crea un respaldo seguro usando sqlite3.backup() en data/backups/ con rotación."""
+    from datetime import datetime
+
+    src_path = db_path or get_db_path()
+    if not src_path.exists() or src_path.stat().st_size == 0:
+        return None
+    backups_dir = src_path.parent / "backups"
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    safe_reason = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in reason)[:24] or "auto"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    dst_path = backups_dir / f"{src_path.stem}_{stamp}_{safe_reason}.db"
+
+    src_conn = sqlite3.connect(str(src_path))
+    dst_conn = sqlite3.connect(str(dst_path))
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+    existing = sorted(backups_dir.glob(f"{src_path.stem}_*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in existing[keep:]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return dst_path

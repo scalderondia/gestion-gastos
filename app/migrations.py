@@ -1,0 +1,216 @@
+"""Script de migración para agregar soporte de cuenta débito a la BD existente."""
+from __future__ import annotations
+from pathlib import Path
+from app.db import get_conn
+
+
+CURRENT_SCHEMA_VERSION = 5
+
+
+def migrate(db_path: Path | None = None) -> None:
+    with get_conn(db_path) as conn:
+        user_ver = conn.execute("PRAGMA user_version").fetchone()[0]
+        if user_ver >= CURRENT_SCHEMA_VERSION:
+            return
+
+        # Agregar account_type a uploads si no existe
+        cols_up = {r[1] for r in conn.execute("PRAGMA table_info(uploads)").fetchall()}
+        if "account_type" not in cols_up:
+            conn.execute("ALTER TABLE uploads ADD COLUMN account_type TEXT NOT NULL DEFAULT 'credit_cmr'")
+        if "account_number" not in cols_up:
+            conn.execute("ALTER TABLE uploads ADD COLUMN account_number TEXT")
+        if "saldo_disponible" not in cols_up:
+            conn.execute("ALTER TABLE uploads ADD COLUMN saldo_disponible INTEGER")
+
+        # Agregar min_amount / max_amount a rules si no existen
+        cols_rules = {r[1] for r in conn.execute("PRAGMA table_info(rules)").fetchall()}
+        if "min_amount" not in cols_rules:
+            conn.execute("ALTER TABLE rules ADD COLUMN min_amount INTEGER")
+        if "max_amount" not in cols_rules:
+            conn.execute("ALTER TABLE rules ADD COLUMN max_amount INTEGER")
+        if "exclude_from_summary" not in cols_rules:
+            conn.execute("ALTER TABLE rules ADD COLUMN exclude_from_summary INTEGER NOT NULL DEFAULT 0")
+
+        # Agregar columnas a transactions si no existen
+        cols_tx = {r[1] for r in conn.execute("PRAGMA table_info(transactions)").fetchall()}
+        if "account_type" not in cols_tx:
+            conn.execute("ALTER TABLE transactions ADD COLUMN account_type TEXT NOT NULL DEFAULT 'credit_cmr'")
+        if "is_income" not in cols_tx:
+            conn.execute("ALTER TABLE transactions ADD COLUMN is_income INTEGER NOT NULL DEFAULT 0")
+        if "saldo" not in cols_tx:
+            conn.execute("ALTER TABLE transactions ADD COLUMN saldo INTEGER")
+        if "exclude_from_summary" not in cols_tx:
+            conn.execute("ALTER TABLE transactions ADD COLUMN exclude_from_summary INTEGER NOT NULL DEFAULT 0")
+
+        # Actualizar transacciones existentes que son CMR si aún no tienen el valor correcto
+        conn.execute("UPDATE transactions SET account_type='credit_cmr' WHERE account_type IS NULL OR account_type=''")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_account_type ON transactions(account_type)")
+
+        # Sueldos / remuneraciones recibidas desde el día 24 corresponden al mes siguiente
+        from app.projections import resolve_salary_billing_cycle
+        sal_rows = conn.execute(
+            """
+            SELECT id, purchase_date, purchase_month, billing_cycle, description_clean, tx_type, is_income
+            FROM transactions
+            WHERE (is_income = 1 OR tx_type = 'ingreso')
+              AND billing_cycle = purchase_month
+              AND (LOWER(description_clean) LIKE '%remuneracion%'
+                   OR LOWER(description_clean) LIKE '%remuneración%'
+                   OR LOWER(description_clean) LIKE '%sueldo%')
+            """
+        ).fetchall()
+        for sr in sal_rows:
+            new_cycle = resolve_salary_billing_cycle(
+                sr["purchase_date"], sr["description_clean"], sr["tx_type"], sr["is_income"], sr["billing_cycle"]
+            )
+            if new_cycle != sr["billing_cycle"]:
+                conn.execute("UPDATE transactions SET billing_cycle = ? WHERE id = ?", (new_cycle, sr["id"]))
+        conn.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS monthly_category_budgets (
+                month TEXT NOT NULL,
+                category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+                budget INTEGER NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (month, category_id)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS fixed_expenses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                amount INTEGER NOT NULL DEFAULT 0,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                notes TEXT
+            )
+            """
+        )
+        cols_fx = {r[1] for r in conn.execute("PRAGMA table_info(fixed_expenses)").fetchall()}
+        if "entry_type" not in cols_fx:
+            conn.execute("ALTER TABLE fixed_expenses ADD COLUMN entry_type TEXT NOT NULL DEFAULT 'expense'")
+
+        fx_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(fixed_expenses)").fetchall()
+        }
+        added_active_months = False
+        if "active_months" not in fx_cols:
+            conn.execute("ALTER TABLE fixed_expenses ADD COLUMN active_months TEXT")
+            added_active_months = True
+
+        cnt_fixed = conn.execute("SELECT COUNT(*) FROM fixed_expenses").fetchone()[0]
+        if cnt_fixed == 0:
+            defaults = [
+                ("Arriendo", 550000, "expense", 1, "Vivienda"),
+                ("Crédito / CAE", 200000, "expense", 1, "Cuota mensual"),
+                ("Seguro Auto", 50000, "expense", 1, "Mensual"),
+            ]
+            conn.executemany(
+                "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, notes) VALUES (?, ?, ?, ?, ?)",
+                defaults,
+            )
+
+        cnt_inc = conn.execute("SELECT COUNT(*) FROM fixed_expenses WHERE entry_type='income'").fetchone()[0]
+        if cnt_inc == 0:
+            conn.execute(
+                "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, notes) VALUES (?, ?, 'income', 1, ?)",
+                ("Sueldo", 1500000, "Ingreso base"),
+            )
+
+        has_aguinaldo = conn.execute(
+            "SELECT 1 FROM fixed_expenses WHERE entry_type='income' AND LOWER(name) LIKE '%aguinaldo%'"
+        ).fetchone()
+        if not has_aguinaldo:
+            conn.execute(
+                "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, active_months, notes) VALUES (?, ?, 'income', 1, ?, ?)",
+                ("Aguinaldo", 150000, "9,12", "Septiembre y Diciembre"),
+            )
+
+        # Los presupuestos variables base ahora viven en categories.monthly_budget;
+        # fixed_expenses (entry_type='variable') queda solo para estacionales/extras.
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS pending_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                month TEXT NOT NULL,
+                name TEXT NOT NULL,
+                amount INTEGER NOT NULL DEFAULT 0,
+                direction TEXT NOT NULL DEFAULT 'payable',
+                is_done INTEGER NOT NULL DEFAULT 0,
+                settled_month TEXT,
+                notes TEXT
+            )
+            """
+        )
+        cols_pend = {r[1] for r in conn.execute("PRAGMA table_info(pending_items)").fetchall()}
+        if "settled_month" not in cols_pend:
+            conn.execute("ALTER TABLE pending_items ADD COLUMN settled_month TEXT")
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS projection_partner_incomes (
+                month TEXT PRIMARY KEY,
+                amount INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+
+        # Migración v2: Integridad contable (Ahorro/Inversión y categoría Arriendo)
+        mig_v2 = conn.execute(
+            "SELECT value FROM app_settings WHERE key = 'migration_v2_accounting_integrity_done'"
+        ).fetchone()
+        if not mig_v2:
+            tx_cnt = conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
+            if tx_cnt > 0:
+                from app.db import backup_database
+                backup_database(db_path, reason="pre_migration_v2")
+
+            # 1. Categoría dedicada Arriendo (excluida de variables en Proyecciones)
+            arr_row = conn.execute("SELECT id FROM categories WHERE name = 'Arriendo'").fetchone()
+            if not arr_row:
+                max_order = conn.execute("SELECT COALESCE(MAX(sort_order), 0) FROM categories").fetchone()[0]
+                conn.execute(
+                    "INSERT INTO categories (name, color, monthly_budget, sort_order) VALUES (?, ?, ?, ?)",
+                    ("Arriendo", "#0284c7", 0, max_order + 1),
+                )
+
+            # 2. Reclasificar movimientos de ahorro/inversión conocidos (Fintual)
+            conn.execute(
+                """
+                UPDATE transactions
+                SET tx_type = 'ahorro_inversion', category_id = NULL, subcategory_id = NULL,
+                    updated_at = datetime('now')
+                WHERE LOWER(description_clean) LIKE '%fintual%'
+                """
+            )
+
+            # 3. Asegurar regla automática para aportes a Fintual
+            ex = conn.execute(
+                "SELECT id FROM rules WHERE UPPER(pattern) = UPPER(?) AND COALESCE(min_amount, -1) = -1",
+                ("FINTUAL AGF",),
+            ).fetchone()
+            if ex:
+                conn.execute(
+                    "UPDATE rules SET tx_type = 'ahorro_inversion', category_id = NULL, subcategory_id = NULL, priority = 95 WHERE id = ?",
+                    (ex["id"],),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO rules (pattern, match_type, titular_filter, tx_type, category_id, subcategory_id, min_amount, priority)
+                    VALUES ('FINTUAL AGF', 'contains', 'all', 'ahorro_inversion', NULL, NULL, NULL, 95)
+                    """
+                )
+
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('migration_v2_accounting_integrity_done', '1')"
+            )
+
+        conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
+
+
+if __name__ == "__main__":
+    migrate()

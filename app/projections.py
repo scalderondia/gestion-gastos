@@ -1,0 +1,712 @@
+from __future__ import annotations
+
+import calendar
+import sqlite3
+from collections import defaultdict
+from datetime import datetime
+
+
+def add_months(ym: str, offset: int) -> str:
+    year, month = map(int, ym.split("-"))
+    total = year * 12 + (month - 1) + offset
+    new_year = total // 12
+    new_month = (total % 12) + 1
+    return f"{new_year:04d}-{new_month:02d}"
+
+
+def resolve_salary_billing_cycle(
+    purchase_date: str,
+    description: str,
+    tx_type: str,
+    is_income: int,
+    default_cycle: str,
+) -> str:
+    """Sueldo / remuneración recibida desde el día 24 corresponde al mes siguiente."""
+    if not (is_income == 1 or tx_type == "ingreso"):
+        return default_cycle
+    try:
+        day = int(purchase_date[8:10])
+    except (ValueError, IndexError):
+        return default_cycle
+    if day < 24:
+        return default_cycle
+    desc_low = (description or "").lower()
+    if "remuneracion" in desc_low or "remuneración" in desc_low or "sueldo" in desc_low:
+        return add_months(purchase_date[:7], 1)
+    return default_cycle
+
+
+def _applies_to_month(row: dict, ym: str) -> bool:
+    if not row.get("is_active"):
+        return False
+    am = (row.get("active_months") or "").strip()
+    if not am:
+        return True
+    cal_month = str(int(ym.split("-")[1]))
+    return cal_month in {p.strip() for p in am.split(",") if p.strip()}
+
+
+_MONTH_ABBR_ES = {
+    1: "Ene", 2: "Feb", 3: "Mar", 4: "Abr", 5: "May", 6: "Jun",
+    7: "Jul", 8: "Ago", 9: "Sep", 10: "Oct", 11: "Nov", 12: "Dic",
+}
+
+
+def _format_cycle_range(cycles: list[str]) -> str:
+    if not cycles:
+        return ""
+    first, last = cycles[0], cycles[-1]
+    y1, m1 = map(int, first.split("-"))
+    y2, m2 = map(int, last.split("-"))
+    if first == last:
+        return f"{_MONTH_ABBR_ES[m1]} {y1}"
+    if y1 == y2:
+        return f"{_MONTH_ABBR_ES[m1]}-{_MONTH_ABBR_ES[m2]}"
+    return f"{_MONTH_ABBR_ES[m1]} {y1}-{_MONTH_ABBR_ES[m2]} {y2}"
+
+
+def compute_variable_expenses_from_history(
+    conn: sqlite3.Connection,
+    reference_cycle: str | None = None,
+) -> list[dict]:
+    """
+    Calcula (sin modificar la BD) los gastos variables por categoría basados en el promedio de compras
+    en 1 cuota / débito de todos los meses históricos clasificados (hasta reference_cycle),
+    incluyendo estacionalidad histórica y excluyendo categorías fijas.
+    """
+    current_cal_month = datetime.now().strftime("%Y-%m")
+    if not reference_cycle:
+        latest = conn.execute(
+            "SELECT MAX(billing_cycle) FROM transactions WHERE account_type = 'credit_cmr'"
+        ).fetchone()[0]
+        reference_cycle = current_cal_month or latest or "2026-11"
+
+    hist_months_rows = conn.execute(
+        """
+        SELECT billing_cycle
+        FROM transactions
+        WHERE billing_cycle IS NOT NULL
+          AND billing_cycle <= ?
+          AND billing_cycle < ?
+          AND tx_type = 'gasto'
+          AND COALESCE(exclude_from_summary, 0) = 0
+        GROUP BY billing_cycle
+        HAVING COUNT(*) > 0
+           AND (SUM(CASE WHEN categorized_by = 'uncategorized' THEN 1 ELSE 0 END) * 1.0 / COUNT(*)) <= 0.15
+        ORDER BY billing_cycle
+        """,
+        (reference_cycle, current_cal_month),
+    ).fetchall()
+    if not hist_months_rows:
+        hist_months_rows = conn.execute(
+            """
+            SELECT billing_cycle
+            FROM transactions
+            WHERE billing_cycle IS NOT NULL
+              AND billing_cycle <= ?
+              AND tx_type = 'gasto'
+              AND COALESCE(exclude_from_summary, 0) = 0
+            GROUP BY billing_cycle
+            HAVING COUNT(*) > 0
+               AND (SUM(CASE WHEN categorized_by = 'uncategorized' THEN 1 ELSE 0 END) * 1.0 / COUNT(*)) <= 0.15
+            ORDER BY billing_cycle
+            """,
+            (reference_cycle,),
+        ).fetchall()
+    hist_cycles = [r[0] for r in hist_months_rows if r[0]]
+    if not hist_cycles:
+        return []
+
+    num_cycles = len(hist_cycles)
+    full_range_label = _format_cycle_range(hist_cycles)
+    placeholders = ",".join("?" for _ in hist_cycles)
+
+    has_fixed_psicologo = (
+        conn.execute(
+            """
+            SELECT 1 FROM fixed_expenses
+            WHERE entry_type = 'expense'
+              AND is_active = 1
+              AND (LOWER(name) LIKE '%psicolog%' OR LOWER(name) LIKE '%psicólog%')
+            LIMIT 1
+            """
+        ).fetchone()
+        is not None
+    )
+    psicologo_filter_sql = (
+        " AND NOT (c.name = 'Salud' AND (LOWER(COALESCE(s.name, '')) LIKE '%psicolog%' OR LOWER(COALESCE(s.name, '')) LIKE '%psicólog%'))"
+        if has_fixed_psicologo
+        else ""
+    )
+
+    rows = conn.execute(
+        f"""
+        SELECT
+            c.id AS cat_id,
+            c.name AS cat_name,
+            c.color AS cat_color,
+            t.billing_cycle,
+            SUM(t.valor_cuota) AS total
+        FROM transactions t
+        JOIN categories c ON c.id = t.category_id
+        LEFT JOIN subcategories s ON s.id = t.subcategory_id
+        WHERE t.tx_type = 'gasto'
+          AND COALESCE(t.exclude_from_summary, 0) = 0
+          AND t.cuotas_pendientes = 0
+          AND c.name NOT IN ('Arriendo', 'CAE / Créditos', 'Ingresos', 'Hijos', 'Familia', 'Mamá', 'Cuentas y Suscripciones')
+          AND (COALESCE(c.monthly_budget, 0) > 0 OR c.name = 'Viajes / Vacaciones')
+          AND t.billing_cycle IN ({placeholders})
+          {psicologo_filter_sql}
+        GROUP BY c.id, c.name, t.billing_cycle
+        ORDER BY c.name, t.billing_cycle
+        """,
+        hist_cycles,
+    ).fetchall()
+
+    cat_meta: dict[int, tuple[str, str]] = {}
+    cat_piv: dict[int, dict[str, int]] = defaultdict(dict)
+    for r in rows:
+        cid = r["cat_id"]
+        cat_meta[cid] = (r["cat_name"], r["cat_color"])
+        cat_piv[cid][r["billing_cycle"]] = int(r["total"] or 0)
+
+    new_items: list[dict] = []
+    for cid, (cname, color) in sorted(cat_meta.items(), key=lambda x: -sum(cat_piv[x[0]].values())):
+        m_vals = [cat_piv[cid].get(m, 0) for m in hist_cycles]
+        if cname == "Auto":
+            snow_vals = [cat_piv[cid].get(m, 0) for m in hist_cycles if m[5:] in ("07", "08", "09")]
+            regular_vals = [cat_piv[cid].get(m, 0) for m in hist_cycles if m[5:] not in ("07", "08", "09")]
+            reg_avg = round(sum(regular_vals) / len(regular_vals)) if regular_vals else round(sum(m_vals) / num_cycles)
+            snow_avg = round(sum(snow_vals) / len(snow_vals)) if snow_vals else reg_avg
+            diff = max(0, snow_avg - reg_avg)
+            new_items.append({
+                "id": None,
+                "name": "Auto (Bencina, Tag, Estac.)",
+                "amount": reg_avg,
+                "entry_type": "variable",
+                "is_active": 1,
+                "active_months": None,
+                "notes": f"Promedio histórico regular ({len(regular_vals)} meses: {full_range_label})",
+            })
+            if diff > 10000:
+                new_items.append({
+                    "id": None,
+                    "name": "Auto (Extra Nieve)",
+                    "amount": diff,
+                    "entry_type": "variable",
+                    "is_active": 1,
+                    "active_months": "7,8,9",
+                    "notes": "Estacional Jul-Sep (temporada nieve)",
+                })
+        elif cname == "Viajes / Vacaciones":
+            snow_vals = [cat_piv[cid].get(m, 0) for m in hist_cycles if m[5:] in ("07", "08")]
+            if snow_vals and sum(snow_vals) > 0:
+                v_avg = round(sum(snow_vals) / len(snow_vals))
+                new_items.append({
+                    "id": None,
+                    "name": "Vacaciones Invierno",
+                    "amount": v_avg,
+                    "entry_type": "variable",
+                    "is_active": 1,
+                    "active_months": "7,8",
+                    "notes": "Histórico vacaciones invierno (Jul-Ago)",
+                })
+        else:
+            first_idx = next((i for i, m in enumerate(hist_cycles) if cat_piv[cid].get(m, 0) > 0), 0)
+            active_cycles = hist_cycles[first_idx:]
+            active_vals = [cat_piv[cid].get(m, 0) for m in active_cycles]
+            nonzero_active = sum(1 for v in active_vals if v > 0)
+            if first_idx > 0 and len(active_cycles) >= 3 and nonzero_active >= len(active_cycles) / 2:
+                used_cycles = active_cycles
+                used_vals = active_vals
+            else:
+                used_cycles = hist_cycles
+                used_vals = m_vals
+
+            avg_amt = round(sum(used_vals) / len(used_cycles))
+            range_label = _format_cycle_range(used_cycles)
+            item_name = "Salud (sin Psicólogo)" if (cname == "Salud" and has_fixed_psicologo) else cname
+            item_notes = (
+                f"Promedio histórico sin Psicólogo ({len(used_cycles)} meses: {range_label})"
+                if (cname == "Salud" and has_fixed_psicologo)
+                else f"Promedio histórico ({len(used_cycles)} meses: {range_label})"
+            )
+            new_items.append({
+                "id": None,
+                "name": item_name,
+                "amount": avg_amt,
+                "entry_type": "variable",
+                "is_active": 1,
+                "active_months": None,
+                "notes": item_notes,
+            })
+
+    return new_items
+
+
+def sync_variable_expenses_from_history(
+    conn: sqlite3.Connection,
+    reference_cycle: str | None = None,
+) -> list[dict]:
+    """
+    Sincroniza los promedios históricos calculados en fixed_expenses con entry_type='variable'.
+    """
+    new_items = compute_variable_expenses_from_history(conn, reference_cycle=reference_cycle)
+    if not new_items:
+        return []
+
+    legacy_seeded_names = {
+        "Alimentación", "Comida rápida", "Bencina", "Bencina (extra nieve)",
+        "Tag y Estacionamiento", "Tag y Estac. (extra nieve)", "Salud / Farmacia",
+        "Restaurantes", "Mascotas", "Auto (Extra Nieve)", "Auto (Bencina, Tag, Estac.)",
+        "Vacaciones Invierno", "Entretenimiento", "Salud", "Salud (sin Psicólogo)",
+        "Transporte", "Hogar", "Otros", "Compras / Personal", "Regalos",
+    }
+    existing_rows = conn.execute(
+        "SELECT name, amount, is_active, active_months, notes FROM fixed_expenses WHERE entry_type = 'variable'"
+    ).fetchall()
+    custom_rows = [
+        r for r in existing_rows
+        if r["name"] not in legacy_seeded_names and "histórico" not in (r["notes"] or "").lower()
+    ]
+
+    conn.execute("DELETE FROM fixed_expenses WHERE entry_type = 'variable'")
+    for it in new_items:
+        conn.execute(
+            """
+            INSERT INTO fixed_expenses (name, amount, entry_type, is_active, active_months, notes)
+            VALUES (?, ?, 'variable', 1, ?, ?)
+            """,
+            (it["name"], it["amount"], it["active_months"], it["notes"]),
+        )
+    for cr in custom_rows:
+        conn.execute(
+            """
+            INSERT INTO fixed_expenses (name, amount, entry_type, is_active, active_months, notes)
+            VALUES (?, ?, 'variable', ?, ?, ?)
+            """,
+            (cr["name"], cr["amount"], cr["is_active"], cr["active_months"], cr["notes"]),
+        )
+    conn.commit()
+    return new_items
+
+
+def estimate_installment_financing(
+    monto: int,
+    valor_cuota: int,
+    cuotas_pendientes: int,
+    description_raw: str,
+    max_seen_cuotas: int | None = None,
+) -> dict:
+    """Estima el número original de cuotas, interés total y CAE anualizada de un plan en cuotas."""
+    import math
+
+    desc_up = (description_raw or "").upper()
+    if monto <= 0 or valor_cuota <= 0 or cuotas_pendientes <= 0:
+        return {
+            "total_installments": max(cuotas_pendientes, 0),
+            "interest_total": 0,
+            "estimated_cae_pct": 0.0,
+            "has_interest": False,
+        }
+
+    is_explicit_zero = "SIN INTERES" in desc_up or "SIN INTERÉS" in desc_up
+    ratio_n = monto / valor_cuota
+    ceil_n = math.ceil(ratio_n - 1e-6)
+    n_total = max(cuotas_pendientes, max_seen_cuotas or 0, ceil_n)
+
+    if is_explicit_zero:
+        return {
+            "total_installments": max(cuotas_pendientes, round(ratio_n)),
+            "interest_total": 0,
+            "estimated_cae_pct": 0.0,
+            "has_interest": False,
+        }
+
+    total_paid = valor_cuota * n_total
+    interest_total = max(0, total_paid - monto)
+    if interest_total <= max(500, round(monto * 0.015)):
+        return {
+            "total_installments": n_total,
+            "interest_total": 0,
+            "estimated_cae_pct": 0.0,
+            "has_interest": False,
+        }
+
+    # Resolver tasa mensual implícita r por bisección: valor_cuota = monto * r / (1 - (1 + r)^(-n))
+    lo, hi = 1e-6, 0.25
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        est_pmt = monto * mid / (1.0 - (1.0 + mid) ** (-n_total))
+        if est_pmt < valor_cuota:
+            lo = mid
+        else:
+            hi = mid
+    monthly_r = (lo + hi) / 2
+    cae_pct = round(((1.0 + monthly_r) ** 12 - 1.0) * 100.0, 1)
+    return {
+        "total_installments": n_total,
+        "interest_total": interest_total,
+        "estimated_cae_pct": cae_pct,
+        "has_interest": True,
+    }
+
+
+def get_plan_variable_expenses(conn: sqlite3.Connection) -> list[dict]:
+    """
+    Fuente única de verdad para gastos variables del Plan:
+    1) Presupuestos base mensuales configurados en categories (monthly_budget > 0)
+    2) Provisiones estacionales o extras en fixed_expenses (entry_type='variable')
+       que no dupliquen una categoría ya incluida.
+    """
+    cat_rows = conn.execute(
+        """
+        SELECT id, name, color, monthly_budget
+        FROM categories
+        WHERE COALESCE(monthly_budget, 0) > 0
+        ORDER BY monthly_budget DESC, name ASC
+        """
+    ).fetchall()
+
+    items: list[dict] = []
+    budgeted_names_low: set[str] = set()
+    for r in cat_rows:
+        cname = r["name"]
+        budgeted_names_low.add(cname.strip().lower())
+        items.append({
+            "id": None,
+            "category_id": r["id"],
+            "source": "category_budget",
+            "name": cname,
+            "color": r["color"],
+            "amount": int(r["monthly_budget"] or 0),
+            "entry_type": "variable",
+            "is_active": 1,
+            "active_months": None,
+            "notes": "Presupuesto base de categoría",
+        })
+
+    extra_rows = conn.execute(
+        """
+        SELECT id, name, amount, entry_type, is_active, active_months, notes
+        FROM fixed_expenses
+        WHERE entry_type = 'variable'
+        ORDER BY amount DESC, id ASC
+        """
+    ).fetchall()
+
+    def _is_duplicate_base_cat(name: str, active_months: str | None) -> bool:
+        if (active_months or "").strip():
+            return False
+        low = name.strip().lower()
+        if low in budgeted_names_low:
+            return True
+        if low.startswith("auto") and "auto" in budgeted_names_low:
+            return True
+        if low.startswith("salud") and "salud" in budgeted_names_low:
+            return True
+        if "mascota" in low and "mascotas" in budgeted_names_low:
+            return True
+        return False
+
+    for r in extra_rows:
+        rd = dict(r)
+        if _is_duplicate_base_cat(rd["name"], rd.get("active_months")):
+            continue
+        rd["category_id"] = None
+        rd["source"] = "seasonal_extra"
+        items.append(rd)
+
+    return items
+
+
+def build_installment_projections(
+    conn: sqlite3.Connection,
+    reference_cycle: str | None = None,
+    months_ahead: int = 12,
+    titular_filter: str = "all",
+    scenario: str = "plan",
+) -> dict:
+    """
+    Calcula la proyección de cuotas futuras mes a mes.
+    scenario:
+      - 'plan': usa los presupuestos base de categorías + estacionales/extras en fixed_expenses
+      - 'history': calcula en vivo desde el promedio histórico real sin sobrescribir la BD
+    """
+    params: list = []
+    titular_sql = ""
+    if titular_filter in ("Titular", "Adicional"):
+        titular_sql = " AND t.titular_adicional = ?"
+        params.append(titular_filter)
+
+    rows = conn.execute(
+        f"""
+        SELECT
+            t.id, t.purchase_date, t.billing_cycle, t.description_clean, t.description_raw,
+            t.titular_adicional, t.monto, t.cuotas_pendientes, t.valor_cuota,
+            t.tx_type, t.third_party_name, t.notes,
+            c.name AS category_name, c.color AS category_color,
+            s.name AS subcategory_name
+        FROM transactions t
+        LEFT JOIN categories c ON c.id = t.category_id
+        LEFT JOIN subcategories s ON s.id = t.subcategory_id
+        WHERE t.cuotas_pendientes >= 1
+          AND t.tx_type NOT IN ('pago_tarjeta', 'pago_anticipado', 'traspaso_propio', 'ahorro_inversion')
+          AND t.valor_cuota > 0
+          {titular_sql}
+        ORDER BY t.purchase_date DESC, t.id DESC
+        """,
+        params,
+    ).fetchall()
+
+    # Deduplicar planes repetidos entre PDFs de ciclos distintos, guardando max_seen_cuotas por plan
+    seen_plans: list[dict] = []
+    dedup_rows = []
+    from datetime import date as _date
+    for r in sorted(rows, key=lambda x: (x["billing_cycle"], x["id"]), reverse=True):
+        d_cur = _date.fromisoformat(r["purchase_date"])
+        matched_plan = None
+        for sp in seen_plans:
+            if (
+                sp["billing_cycle"] != r["billing_cycle"]
+                and sp["monto"] == r["monto"]
+                and abs(sp["valor_cuota"] - r["valor_cuota"]) <= 10
+                and sp["titular"] == r["titular_adicional"]
+                and abs((d_cur - sp["purchase_date"]).days) <= 35
+            ):
+                matched_plan = sp
+                break
+        if matched_plan is not None:
+            matched_plan["max_cuotas"] = max(matched_plan["max_cuotas"], int(r["cuotas_pendientes"]))
+        else:
+            sp_entry = {
+                "billing_cycle": r["billing_cycle"],
+                "purchase_date": d_cur,
+                "monto": r["monto"],
+                "valor_cuota": r["valor_cuota"],
+                "titular": r["titular_adicional"],
+                "max_cuotas": int(r["cuotas_pendientes"]),
+                "row": r,
+            }
+            seen_plans.append(sp_entry)
+            dedup_rows.append(sp_entry)
+
+    if not reference_cycle:
+        current_cal_month = datetime.now().strftime("%Y-%m")
+        latest = conn.execute(
+            "SELECT MAX(billing_cycle) FROM transactions WHERE account_type = 'credit_cmr'"
+        ).fetchone()[0]
+        if not latest:
+            latest = conn.execute("SELECT MAX(purchase_month) FROM transactions").fetchone()[0]
+
+        if latest and latest < current_cal_month and int(current_cal_month.split("-")[0]) - int(latest.split("-")[0]) > 1:
+            reference_cycle = latest
+        else:
+            reference_cycle = current_cal_month or latest or datetime.now().strftime("%Y-%m")
+
+    target_months = [add_months(reference_cycle, i) for i in range(1, months_ahead + 1)]
+    target_set = set(target_months)
+
+    fixed_rows = conn.execute(
+        "SELECT id, name, amount, entry_type, is_active, active_months, notes FROM fixed_expenses ORDER BY amount DESC, id ASC"
+    ).fetchall()
+    fixed_expenses = [dict(r) for r in fixed_rows if r["entry_type"] == "expense"]
+    fixed_incomes = [dict(r) for r in fixed_rows if r["entry_type"] == "income"]
+    plan_variable_expenses = get_plan_variable_expenses(conn)
+    hist_variable_expenses = compute_variable_expenses_from_history(conn, reference_cycle) or plan_variable_expenses
+
+    active_scenario = "history" if scenario == "history" else "plan"
+    variable_expenses = hist_variable_expenses if active_scenario == "history" else plan_variable_expenses
+
+    active_fixed_total = sum(int(f["amount"]) for f in fixed_expenses if f["is_active"] and not (f.get("active_months") or "").strip())
+    active_fixed_income_total = sum(int(f["amount"]) for f in fixed_incomes if f["is_active"] and not (f.get("active_months") or "").strip())
+    active_variable_total = sum(int(f["amount"]) for f in variable_expenses if f["is_active"] and not (f.get("active_months") or "").strip())
+    plan_monthly_var = sum(int(f["amount"]) for f in plan_variable_expenses if f["is_active"] and not (f.get("active_months") or "").strip())
+    history_monthly_var = sum(int(f["amount"]) for f in hist_variable_expenses if f["is_active"] and not (f.get("active_months") or "").strip())
+
+    # Cargar posibles topes mensuales específicos (monthly_category_budgets) para los meses proyectados
+    ov_rows = conn.execute(
+        "SELECT month, category_id, budget FROM monthly_category_budgets"
+    ).fetchall()
+    monthly_overrides: dict[tuple[str, int], int] = {
+        (r["month"], int(r["category_id"])): int(r["budget"]) for r in ov_rows
+    }
+
+    def _plan_var_amount_for_month(f: dict, ym: str) -> int:
+        if not _applies_to_month(f, ym):
+            return 0
+        cid = f.get("category_id")
+        if cid is not None and (ym, int(cid)) in monthly_overrides:
+            return monthly_overrides[(ym, int(cid))]
+        return int(f["amount"])
+
+    partner_rows = conn.execute(
+        "SELECT month, amount FROM projection_partner_incomes"
+    ).fetchall()
+    partner_map = {r["month"]: int(r["amount"] or 0) for r in partner_rows}
+
+    monthly_map: dict[str, dict] = {}
+    plan_var_sum_horizon = 0
+    hist_var_sum_horizon = 0
+    for m in target_months:
+        yr, mo = map(int, m.split("-"))
+        days_in_month = calendar.monthrange(yr, mo)[1]
+        m_fixed = sum(int(f["amount"]) for f in fixed_expenses if _applies_to_month(f, m))
+        m_var_plan = sum(_plan_var_amount_for_month(f, m) for f in plan_variable_expenses)
+        m_var_hist = sum(int(f["amount"]) for f in hist_variable_expenses if _applies_to_month(f, m))
+        m_var = m_var_hist if active_scenario == "history" else m_var_plan
+        plan_var_sum_horizon += m_var_plan
+        hist_var_sum_horizon += m_var_hist
+        m_inc = sum(int(f["amount"]) for f in fixed_incomes if _applies_to_month(f, m))
+        m_partner = partner_map.get(m, 300000)
+        bal_no_vars = (m_inc + m_partner) - m_fixed
+        monthly_map[m] = {
+            "month": m,
+            "days_in_month": days_in_month,
+            "is_current_cycle": (m == reference_cycle),
+            "own_total": 0,
+            "fixed_total": m_fixed,
+            "variable_total": m_var,
+            "fixed_income_total": m_inc,
+            "partner_income": m_partner,
+            "third_party_total": 0,
+            "total_income": m_inc + m_partner,
+            "cmr_total": 0,
+            "projected_total": m_fixed + m_var,
+            "projected_balance_no_vars": bal_no_vars,
+            "daily_balance_no_vars": round(bal_no_vars / days_in_month),
+            "projected_balance": bal_no_vars - m_var,
+            "items": [],
+        }
+
+    active_plans = []
+    total_active_interest = 0
+
+    for entry in dedup_rows:
+        r = entry["row"]
+        base_cycle = r["billing_cycle"]
+        k = int(r["cuotas_pendientes"])
+        amount = int(r["valor_cuota"])
+        is_third = r["tx_type"] == "terceros"
+
+        remaining_from_ref = 0
+        for offset in range(k):
+            ym = add_months(base_cycle, offset)
+            if ym >= reference_cycle:
+                remaining_from_ref += 1
+            if ym in target_set:
+                bucket = monthly_map[ym]
+                if is_third:
+                    # Pass-through CMR: se cobra y se paga el mismo monto; no infla ingresos propios
+                    bucket["third_party_total"] += amount
+                else:
+                    bucket["own_total"] += amount
+                    bucket["projected_total"] += amount
+                    bucket["projected_balance_no_vars"] -= amount
+                    bucket["daily_balance_no_vars"] = round(
+                        bucket["projected_balance_no_vars"] / bucket["days_in_month"]
+                    )
+                    bucket["projected_balance"] -= amount
+                bucket["cmr_total"] += amount
+                bucket["items"].append({
+                    "transaction_id": r["id"],
+                    "purchase_date": r["purchase_date"],
+                    "description": r["description_clean"],
+                    "notes": r["notes"],
+                    "titular_adicional": r["titular_adicional"],
+                    "tx_type": r["tx_type"],
+                    "third_party_name": r["third_party_name"],
+                    "category_name": r["category_name"],
+                    "subcategory_name": r["subcategory_name"],
+                    "cuota_actual_en_mes": offset + 1,
+                    "cuotas_pendientes_base": k,
+                    "valor_cuota": amount,
+                })
+
+        if remaining_from_ref > 0:
+            fin = estimate_installment_financing(
+                monto=int(r["monto"] or 0),
+                valor_cuota=amount,
+                cuotas_pendientes=k,
+                description_raw=r["description_raw"],
+                max_seen_cuotas=entry["max_cuotas"],
+            )
+            if not is_third:
+                total_active_interest += fin["interest_total"]
+            active_plans.append({
+                "id": r["id"],
+                "purchase_date": r["purchase_date"],
+                "billing_cycle": base_cycle,
+                "description": r["description_clean"],
+                "notes": r["notes"],
+                "titular_adicional": r["titular_adicional"],
+                "monto": r["monto"],
+                "valor_cuota": amount,
+                "cuotas_pendientes": k,
+                "tx_type": r["tx_type"],
+                "third_party_name": r["third_party_name"],
+                "category_name": r["category_name"],
+                "subcategory_name": r["subcategory_name"],
+                "end_month": add_months(base_cycle, k - 1),
+                "total_installments": fin["total_installments"],
+                "interest_total": fin["interest_total"],
+                "estimated_cae_pct": fin["estimated_cae_pct"],
+                "has_interest": fin["has_interest"],
+            })
+
+    third_party_summary: dict[str, dict] = {}
+    first_target_month = target_months[0] if target_months else reference_cycle
+    generic_tp_labels = {"", "avance por cobrar", "por cobrar"}
+    for p in active_plans:
+        if p["tx_type"] == "terceros":
+            raw_tp = (p["third_party_name"] or "").strip()
+            label = raw_tp or p["description"]
+            key = label.lower()
+            is_unassigned = raw_tp.lower() in generic_tp_labels
+            if key not in third_party_summary:
+                third_party_summary[key] = {
+                    "name": label,
+                    "current_cycle_amount": 0,
+                    "next_cycle_amount": 0,
+                    "total_remaining": 0,
+                    "count": 0,
+                    "end_month": p["end_month"],
+                    "is_unassigned": is_unassigned,
+                }
+            entry_tp = third_party_summary[key]
+            entry_tp["count"] += 1
+            entry_tp["total_remaining"] += p["valor_cuota"] * p["cuotas_pendientes"]
+            if p["end_month"] > entry_tp["end_month"]:
+                entry_tp["end_month"] = p["end_month"]
+            if p["billing_cycle"] <= reference_cycle <= p["end_month"]:
+                entry_tp["current_cycle_amount"] += p["valor_cuota"]
+            if p["billing_cycle"] <= first_target_month <= p["end_month"]:
+                entry_tp["next_cycle_amount"] += p["valor_cuota"]
+
+    no_vars_total_savings = sum(monthly_map[m]["projected_balance_no_vars"] for m in target_months)
+    plan_total_savings = no_vars_total_savings - plan_var_sum_horizon
+    history_total_savings = no_vars_total_savings - hist_var_sum_horizon
+
+    return {
+        "reference_cycle": reference_cycle,
+        "scenario": active_scenario,
+        "months": [monthly_map[m] for m in target_months],
+        "active_plans": active_plans,
+        "total_active_interest": total_active_interest,
+        "fixed_expenses": fixed_expenses,
+        "fixed_incomes": fixed_incomes,
+        "variable_expenses": variable_expenses,
+        "active_fixed_total": active_fixed_total,
+        "active_fixed_income_total": active_fixed_income_total,
+        "active_variable_total": active_variable_total,
+        "comparison": {
+            "plan_total_savings": plan_total_savings,
+            "history_total_savings": history_total_savings,
+            "delta_savings": plan_total_savings - history_total_savings,
+            "plan_monthly_var": plan_monthly_var,
+            "history_monthly_var": history_monthly_var,
+        },
+        "third_party_summary": sorted(
+            third_party_summary.values(), key=lambda x: x["total_remaining"], reverse=True
+        ),
+    }

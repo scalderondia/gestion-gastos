@@ -1,0 +1,965 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gestión Gastos — Finanzas Personales</title>
+  <link rel="stylesheet" href="/static/styles.css?v=23" />
+</head>
+
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-logo">GG</div>
+          <div>
+            <div class="brand-title">Gestión Gastos</div>
+            <div class="brand-subtitle">Finanzas Personales · Histórico &amp; Proyecciones</div>
+          </div>
+        </div>
+
+        <nav class="nav-tabs" id="navTabs">
+          <button class="nav-tab active" data-tab="dashboard">Resumen</button>
+          <button class="nav-tab" data-tab="history">Histórico</button>
+          <button class="nav-tab" data-tab="transactions">
+            Movimientos
+            <span class="badge-count hidden" id="uncategorizedBadge">0</span>
+          </button>
+          <button class="nav-tab" data-tab="projections">Proyección Gastos</button>
+          <button class="nav-tab" data-tab="rules">Diccionario</button>
+          <button class="nav-tab" data-tab="settings">Subir PDF &amp; Categorías</button>
+        </nav>
+
+        <div class="topbar-actions">
+          <button class="btn btn-primary" id="quickUploadBtn">+ Subir PDF</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <div id="toastContainer" class="toast-container"></div>
+
+      <!-- TAB: DASHBOARD -->
+      <section id="tab-dashboard" class="tab-panel active">
+        <div class="filter-bar dash-filter-bar card" id="dashFilterBar">
+          <div class="dash-filter-primary">
+            <div class="filter-group">
+              <label>Mes</label>
+              <select id="dashMonthSelect" class="input"></select>
+            </div>
+            <button type="button" id="toggleDashFiltersBtn" class="btn btn-secondary btn-sm dash-filters-toggle">⚙ Filtros ▾</button>
+          </div>
+          <div class="dash-secondary-filters" id="dashSecondaryFilters">
+            <div class="filter-group">
+              <label>Cuenta</label>
+              <div class="segmented" id="dashAccountType">
+                <button class="seg-btn active" data-val="all">Todas</button>
+                <button class="seg-btn" data-val="credit_cmr">CMR</button>
+                <button class="seg-btn" data-val="debit_checking">Débito</button>
+                <button class="seg-btn" data-val="mercado_pago">Mercado Pago</button>
+                <button class="seg-btn" data-val="cash">Efectivo</button>
+              </div>
+            </div>
+            <div class="filter-group">
+              <label>Tarjeta</label>
+              <div class="segmented" id="dashTitularFilter">
+                <button class="seg-btn active" data-val="all">Todas</button>
+                <button class="seg-btn" data-val="Titular">Titular</button>
+                <button class="seg-btn" data-val="Adicional">Adicional</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="dashEmptyState" class="card empty-hero hidden">
+          <div class="empty-icon">📄</div>
+          <h2>Sube tu primer PDF de Banco Falabella CMR</h2>
+          <p>
+            Arrastra aquí tu archivo <strong>Detalle de Movimientos Tarjeta CMR</strong>.
+            Tus categorías y diccionario inicial de tu planilla ya están precargados.
+          </p>
+          <div class="dropzone" id="dashDropzone">
+            <input type="file" id="dashFileInput" accept=".pdf" hidden />
+            <p class="dropzone-title">Haz clic o arrastra tu PDF aquí</p>
+            <p class="dropzone-sub">Podrás volver a subir PDFs actualizados durante el mes sin duplicar movimientos</p>
+          </div>
+        </div>
+
+        <div id="dashContent">
+          <div class="card" id="monthClosingCard">
+            <div class="card-header" style="margin-bottom:12px;">
+              <div>
+                <h3 id="monthClosingTitle">Estado del Mes — Saldo Total Neto</h3>
+                <p class="card-sub" id="monthClosingSub">Saldos (Débito + MP + Efectivo) + ingresos pendientes − facturación CMR − pagos pendientes</p>
+              </div>
+            </div>
+            <div id="monthClosingSummary" class="closing-summary-grid"></div>
+            <div id="monthForecastBand" class="forecast-band hidden"></div>
+            <div class="pending-accordion-bar">
+              <button type="button" id="togglePendingListsBtn" class="btn btn-secondary btn-sm pending-toggle-btn">
+                📋 Gestionar pendientes ▾
+              </button>
+            </div>
+            <div id="pendingListsWrap" class="grid-2 hidden" style="gap:16px;margin-top:14px;padding-top:14px;border-top:1px dashed #e2e8f0;">
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+                  <strong style="color:#be123c;font-size:13px;">Me falta pagar</strong>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <button type="button" id="importFixedPayableBtn" class="btn btn-secondary btn-sm" style="padding:2px 8px;font-size:11px;" title="Importar automáticamente los gastos fijos activos de este mes">+ Traer gastos fijos</button>
+                    <span id="pendingPayableTotal" style="font-weight:700;color:#be123c;font-size:13px;">$0</span>
+                  </div>
+                </div>
+                <form id="newPayableForm" class="inline-form" style="margin-bottom:8px;">
+                  <input type="text" id="newPayableName" class="input" placeholder="Ej. Pensión, Regalos..." required />
+                  <input type="number" id="newPayableAmount" class="input input-md" placeholder="Monto $" min="0" required />
+                  <button type="submit" class="btn btn-primary btn-sm">+</button>
+                </form>
+                <div id="pendingPayableList" class="top-list" style="max-height:220px;overflow-y:auto;"></div>
+              </div>
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+                  <strong style="color:#047857;font-size:13px;">Falta que me paguen</strong>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <button type="button" id="importThirdPartyPendingBtn" class="btn btn-secondary btn-sm" style="padding:2px 8px;font-size:11px;" title="Importar automáticamente las cuotas de terceros vigentes este mes">+ Traer terceros</button>
+                    <span id="pendingReceivableTotal" style="font-weight:700;color:#047857;font-size:13px;">$0</span>
+                  </div>
+                </div>
+                <form id="newReceivableForm" class="inline-form" style="margin-bottom:8px;">
+                  <input type="text" id="newReceivableName" class="input" placeholder="Ej. Reembolso, Cuota tercero..." required />
+                  <input type="number" id="newReceivableAmount" class="input input-md" placeholder="Monto $" min="0" required />
+                  <button type="submit" class="btn btn-primary btn-sm">+</button>
+                </form>
+                <div id="pendingReceivableList" class="top-list" style="max-height:220px;overflow-y:auto;"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="kpi-grid" id="kpiGrid"></div>
+
+          <div class="card card-compact" id="monthHealthCard">
+            <div class="card-header" style="margin-bottom:10px;align-items:center;gap:8px;">
+              <div>
+                <h3 id="monthHealthTitle" style="font-size:14.5px;">Indicadores Estructurales</h3>
+                <p class="card-sub" id="monthHealthSub">Carga fija, deuda en cuotas y respaldo de emergencia</p>
+              </div>
+              <span id="monthHealthBadge" class="pill pill-info">Cargando...</span>
+            </div>
+            <div id="monthHealthGrid" class="health-grid"></div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header" style="align-items:flex-start;gap:10px;">
+                <div>
+                  <h3>Presupuestos del Mes</h3>
+                  <p class="card-sub" id="budgetCardSub">Avance de categorías con tope mensual · clic para ver subcategorías</p>
+                </div>
+                <div class="segmented" id="budgetModeToggle" style="flex-shrink:0;">
+                  <button type="button" class="seg-btn active" data-val="single" title="Solo compras del mes (1 cuota / débito), sin cuotas de meses anteriores">Solo mes</button>
+                  <button type="button" class="seg-btn" data-val="total" title="Incluye cuotas de meses anteriores">Con cuotas</button>
+                </div>
+              </div>
+              <div id="budgetBarsContainer" class="budget-bars"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3>Gasto Total por Categoría</h3>
+                  <p class="card-sub" id="totalSpentCardSub">100% del gasto real del período (incluye fijos, cuotas, viajes y sin categorizar)</p>
+                </div>
+              </div>
+              <div id="totalSpentByCategoryContainer" class="budget-bars"></div>
+            </div>
+          </div>
+
+          <div class="grid-2" id="detailSectionGrid">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3>Mayores Gastos del Período</h3>
+                  <p class="card-sub">Top movimientos propios que más impactan el mes</p>
+                </div>
+              </div>
+              <div id="topExpensesContainer" class="top-list"></div>
+            </div>
+
+            <div class="card hidden" id="incomeSection">
+              <div class="card-header">
+                <div>
+                  <h3>Ingresos del Período</h3>
+                  <p class="card-sub" id="incomeSectionSub">Desglose de abonos clasificados</p>
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:14px;">
+                <div id="incomeByCategoryContainer" class="budget-bars"></div>
+                <div id="incomeItemsContainer" class="top-list"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: HISTORY -->
+      <section id="tab-history" class="tab-panel">
+        <div class="filter-bar dash-filter-bar card">
+          <div class="filter-group">
+            <label>Monto</label>
+            <div class="segmented" id="histAmountMode">
+              <button class="seg-btn active" data-val="valor_cuota">Valor Cuota</button>
+              <button class="seg-btn" data-val="monto">Compra Total</button>
+            </div>
+          </div>
+          <div class="filter-group">
+            <label>Cuenta</label>
+            <div class="segmented" id="histAccountType">
+              <button class="seg-btn active" data-val="all">Todas</button>
+              <button class="seg-btn" data-val="credit_cmr">CMR</button>
+              <button class="seg-btn" data-val="debit_checking">Débito</button>
+              <button class="seg-btn" data-val="mercado_pago">Mercado Pago</button>
+              <button class="seg-btn" data-val="cash">Efectivo</button>
+            </div>
+          </div>
+          <div class="filter-group">
+            <label>Tarjeta</label>
+            <div class="segmented" id="histTitularFilter">
+              <button class="seg-btn active" data-val="all">Todas</button>
+              <button class="seg-btn" data-val="Titular">Titular</button>
+              <button class="seg-btn" data-val="Adicional">Adicional</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="historyContent" style="display:flex;flex-direction:column;gap:18px;">
+          <div class="card" id="categoryAvgCard">
+            <div class="card-header">
+              <div>
+                <h3>Gasto Promedio Mensual por Categoría</h3>
+                <p class="card-sub" id="categoryAvgSub">Promedio histórico por categoría y peso en tu gasto · Haz clic para ver el promedio por subcategoría</p>
+              </div>
+              <div class="segmented" id="categoryAvgModeToggle">
+                <button type="button" class="seg-btn active" data-val="total">Total (c/cuotas)</button>
+                <button type="button" class="seg-btn" data-val="no_inst">Sin cuotas (1 pago)</button>
+              </div>
+            </div>
+            <div id="categoryAvgSummary" class="closing-summary-grid" style="margin-bottom:14px;"></div>
+            <div id="categoryAvgContainer" class="budget-bars"></div>
+          </div>
+
+          <div class="card" id="categoryMatrixCard">
+            <div class="card-header">
+              <div>
+                <h3>Evolución Histórica Mensual</h3>
+                <p class="card-sub" id="categoryMatrixSub">Gasto propio mensual vs. promedio histórico · Toca cualquier barra o punto para ver sus movimientos</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <select id="historyCategorySelect" class="input" title="Filtrar evolución por categoría">
+                  <option value="all">Todas las categorías</option>
+                </select>
+                <select id="historySubcategorySelect" class="input hidden" title="Filtrar evolución por subcategoría">
+                  <option value="all">Todas las subcategorías</option>
+                </select>
+                <select id="matrixSubcatCategory" class="input hidden" title="Comparar categorías o desglosar subcategorías de una categoría">
+                  <option value="all">Ver: Categorías</option>
+                </select>
+                <div class="segmented" id="matrixViewToggle">
+                  <button type="button" class="seg-btn active" data-val="total">Total</button>
+                  <button type="button" class="seg-btn" data-val="lines">Líneas</button>
+                  <button type="button" class="seg-btn" data-val="stacked">Apilado</button>
+                  <button type="button" class="seg-btn" data-val="table">Tabla</button>
+                </div>
+              </div>
+            </div>
+            <div id="matrixLegendChips" class="matrix-legend-chips hidden"></div>
+            <div id="categoryMatrixContainer" class="chart-wrap"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: TRANSACTIONS -->
+      <section id="tab-transactions" class="tab-panel">
+        <div class="card filter-bar tx-filter-bar">
+          <div class="filter-group">
+            <label>Mes</label>
+            <select id="txMonthSelect" class="input"></select>
+          </div>
+          <div class="filter-group">
+            <label>Cuenta</label>
+            <select id="txAccountSelect" class="input">
+              <option value="all">Todas</option>
+              <option value="credit_cmr">CMR Crédito</option>
+              <option value="debit_checking">Débito Falabella</option>
+              <option value="mercado_pago">Mercado Pago</option>
+              <option value="cash">Efectivo</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label>Tipo</label>
+            <select id="txTypeSelect" class="input">
+              <option value="all">Todos</option>
+              <option value="gasto">Gasto propio</option>
+              <option value="terceros">Terceros (Por cobrar)</option>
+              <option value="ingreso">Ingreso (Abono)</option>
+              <option value="ahorro_inversion">Ahorro / Inversión</option>
+              <option value="traspaso_propio">Traspaso propio</option>
+              <option value="transferencia">Transferencia</option>
+              <option value="pago_tarjeta">Pago tarjeta</option>
+              <option value="pago_anticipado">Pago anticipado CMR</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label>Tarjeta</label>
+            <select id="txTitularSelect" class="input">
+              <option value="all">Todas</option>
+              <option value="Titular">Titular</option>
+              <option value="Adicional">Adicional</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label>Categoría</label>
+            <select id="txCategorySelect" class="input"></select>
+          </div>
+          <div class="filter-group">
+            <label>Subcategoría</label>
+            <select id="txSubcategorySelect" class="input">
+              <option value="">Todas</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label>Presupuesto</label>
+            <select id="txBudgetScopeSelect" class="input">
+              <option value="all">Todos</option>
+              <option value="in_budget">En presupuesto</option>
+              <option value="out_budget">Fuera de presupuesto</option>
+            </select>
+          </div>
+          <div class="filter-group grow">
+            <label>Buscar comercio o nota</label>
+            <input type="text" id="txSearchInput" class="input" placeholder="Ej. Unimarc, Uber, audífonos, regalo..." />
+          </div>
+          <div class="filter-group checkbox-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="txOnlyUncat" />
+              Solo sin categorizar
+            </label>
+          </div>
+          <div class="filter-group" style="display:flex;flex-direction:row;gap:8px;align-items:flex-end;">
+            <button class="btn btn-secondary" id="openManualTxBtn">+ Gasto manual</button>
+            <button class="btn btn-secondary" id="exportCsvBtn" title="Descargar movimientos filtrados en CSV compatible con Excel">Exportar CSV</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Movimientos</h3>
+              <p class="card-sub" id="txSummaryLine">0 movimientos</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="backToDashBtn">← Volver a Resumen</button>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Fecha</th>
+                  <th>Cuenta</th>
+                  <th>Descripción</th>
+                  <th>Tarjeta</th>
+                  <th>Tipo</th>
+                  <th>Categoría</th>
+                  <th>Subcategoría</th>
+                  <th class="num">Cuotas</th>
+                  <th class="num">Valor Cuota</th>
+                  <th class="num">Monto Total</th>
+                  <th class="num">Saldo</th>
+                  <th>Acciones</th>
+                </tr>
+              </thead>
+              <tbody id="txTableBody"></tbody>
+            </table>
+          </div>
+          <div id="txMobileSentinel" class="tx-mobile-sentinel hidden">
+            <span class="tx-mobile-sentinel-spinner"></span>
+            <span id="txMobileSentinelText">Cargando más movimientos...</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: PROJECTIONS -->
+      <section id="tab-projections" class="tab-panel">
+        <div class="card filter-bar">
+          <div class="filter-group">
+            <label>Escenario Variables</label>
+            <div class="segmented" id="projScenarioToggle">
+              <button type="button" class="seg-btn active" data-val="plan">Plan Ahorro</button>
+              <button type="button" class="seg-btn" data-val="history">Histórico Real</button>
+            </div>
+          </div>
+          <div class="filter-group">
+            <label>Horizonte</label>
+            <select id="projHorizonSelect" class="input">
+              <option value="6">Próximos 6 meses</option>
+              <option value="12" selected>Próximos 12 meses</option>
+              <option value="18">Próximos 18 meses</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label>Tarjeta</label>
+            <select id="projTitularSelect" class="input">
+              <option value="all">Todas</option>
+              <option value="Titular">Titular</option>
+              <option value="Adicional">Adicional</option>
+            </select>
+          </div>
+          <div class="proj-legend">
+            <span id="projScenarioDeltaBadge" class="pill pill-ok hidden" style="font-size:11.5px;"></span>
+            <span class="legend-item"><i class="dot" style="background:#10b981"></i>Saldo Libre Mensual</span>
+            <span class="legend-item"><i class="dot" style="background:#0284c7"></i>Ahorro Acumulado</span>
+            <span class="legend-item"><i class="dot" style="background:#8b5cf6"></i>Cuotas CMR</span>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="projKpis" style="margin-bottom: 16px;">
+          <div class="kpi-card">
+            <div class="kpi-label">Ahorro Total Proyectado</div>
+            <div class="kpi-val" id="projKpiTotalSavings" style="color:#059669">$0</div>
+            <div class="kpi-sub" id="projKpiTotalSavingsSub">Acumulado en el período</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Saldo Libre Promedio</div>
+            <div class="kpi-val" id="projKpiAvgBalance" style="color:#0284c7">$0</div>
+            <div class="kpi-sub" id="projKpiAvgBalanceSub">Remanente mensual promedio</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Mes Mayor Desahogo</div>
+            <div class="kpi-val" id="projKpiReliefMonth" style="color:#7c3aed">—</div>
+            <div class="kpi-sub" id="projKpiReliefSub">Mayor caída de cuotas</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Liberación de Cuotas</div>
+            <div class="kpi-val" id="projKpiCuotasEnd" style="color:#64748b">—</div>
+            <div class="kpi-sub" id="projKpiCuotasEndSub">Cuotas mínimas al final</div>
+          </div>
+        </div>
+
+        <div class="card" id="netWorthCard" style="margin-bottom:16px;">
+          <div class="card-header" style="margin-bottom:10px;">
+            <div>
+              <h3>Patrimonio Neto y Fondo de Emergencia</h3>
+              <p class="card-sub" id="netWorthSub">Activos líquidos + cuentas por cobrar menos pasivos CMR</p>
+            </div>
+            <button type="button" id="editFintualInlineBtn" class="btn btn-secondary btn-sm">Editar saldo Fintual</button>
+          </div>
+          <div id="netWorthSummary" class="closing-summary-grid" style="margin-bottom:0;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Evolución de Saldo Libre, Ahorro y Vencimiento de Cuotas</h3>
+              <p class="card-sub">Capacidad de ahorro mensual, curva de ahorro acumulado y alivio por vencimiento de cuotas CMR</p>
+            </div>
+          </div>
+          <div id="projChartContainer" class="chart-wrap"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Gastos Fijos Mensuales</h3>
+                <p class="card-sub" id="fixedTotalSub">Activos: $0 / mes</p>
+              </div>
+            </div>
+            <form id="newFixedForm" class="inline-form">
+              <input type="text" id="fixedName" class="input" placeholder="Ej. Arriendo, Pensión..." required />
+              <input type="number" id="fixedAmount" class="input input-md" placeholder="Monto $" min="0" required />
+              <button type="submit" class="btn btn-primary btn-sm">+ Agregar</button>
+            </form>
+            <div id="fixedExpensesList" class="top-list" style="max-height:240px;overflow-y:auto;"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Variables del Plan y Estacionales</h3>
+                <p class="card-sub" id="variableTotalSub">Lee tus presupuestos base de Categorías + extras estacionales</p>
+              </div>
+            </div>
+            <form id="newVariableForm" class="inline-form">
+              <input type="text" id="variableName" class="input" placeholder="Extra estacional (ej. Vacaciones, Navidad...)" required />
+              <input type="number" id="variableAmount" class="input input-md" placeholder="Monto $" min="0" required />
+              <select id="variableSeason" class="input input-sm" title="Meses en que aplica">
+                <option value="7,8,9">Nieve (Jul-Sep)</option>
+                <option value="7,8">Invierno (Jul-Ago)</option>
+                <option value="1,2">Verano (Ene-Feb)</option>
+                <option value="12">Solo Dic</option>
+                <option value="">Todos los meses</option>
+              </select>
+              <button type="submit" class="btn btn-primary btn-sm">+ Extra</button>
+            </form>
+            <div id="variableExpensesList" class="top-list" style="max-height:260px;overflow-y:auto;"></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Ingresos Fijos Mensuales</h3>
+                <p class="card-sub" id="fixedIncomeTotalSub">Activos: $0 / mes</p>
+              </div>
+            </div>
+            <form id="newFixedIncomeForm" class="inline-form">
+              <input type="text" id="fixedIncomeName" class="input" placeholder="Ej. Sueldo, Arriendo..." required />
+              <input type="number" id="fixedIncomeAmount" class="input input-md" placeholder="Monto $" min="0" required />
+              <button type="submit" class="btn btn-primary btn-sm">+ Agregar</button>
+            </form>
+            <div id="fixedIncomesList" class="top-list" style="max-height:240px;overflow-y:auto;"></div>
+          </div>
+
+          <div class="card" id="thirdPartySummaryCard">
+            <div class="card-header">
+              <div>
+                <h3>Cuotas de Terceros por Cobrar</h3>
+                <p class="card-sub" id="thirdPartySummarySub">Quién nos debe pagar cada cuota · haz clic para ver o asignar</p>
+              </div>
+            </div>
+            <div id="thirdPartySummaryList" class="top-list" style="max-height:285px;overflow-y:auto;"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Detalle por Mes Proyectado</h3>
+              <p class="card-sub">Haz clic en un mes para inspeccionar qué cuotas lo componen</p>
+            </div>
+          </div>
+          <div id="projMonthsCards" class="proj-months-grid"></div>
+          <div id="projMonthDetail" class="proj-detail hidden"></div>
+        </div>
+
+        <div class="card" id="activePlansCard">
+          <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+            <div>
+              <h3>Compras Activas en Cuotas</h3>
+              <p class="card-sub" id="activePlansSub">Puedes marcar cualquiera como "Terceros" y asignar quién paga directamente aquí</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span id="activePlansPersonChip" class="pill pill-teal hidden" style="cursor:pointer;" title="Quitar filtro por persona"></span>
+              <div class="segmented" id="activePlansFilterToggle">
+                <button type="button" class="seg-btn active" data-val="all">Todas</button>
+                <button type="button" class="seg-btn" data-val="terceros">Terceros</button>
+                <button type="button" class="seg-btn" data-val="propio">Propias</button>
+              </div>
+            </div>
+          </div>
+          <datalist id="thirdPartySuggestions"></datalist>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Fecha compra</th>
+                  <th>Descripción</th>
+                  <th>Tipo</th>
+                  <th>Categoría / Quién paga</th>
+                  <th>Financiamiento</th>
+                  <th class="num">Cuotas Rest.</th>
+                  <th>Último mes</th>
+                  <th class="num">Valor Cuota</th>
+                  <th class="num">Saldo Restante</th>
+                </tr>
+              </thead>
+              <tbody id="activePlansBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: RULES DICTIONARY -->
+      <section id="tab-rules" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Nueva Regla del Diccionario</h3>
+              <p class="card-sub">Cada vez que subas un PDF, estas palabras clave categorizan tus gastos automáticamente
+              </p>
+            </div>
+            <button class="btn btn-secondary" id="applyRulesBtn">Aplicar a sin categorizar</button>
+          </div>
+          <form id="newRuleForm" class="rule-form">
+            <input type="text" id="rulePattern" class="input"
+              placeholder="Texto a buscar (ej. UNIMARC, UBER, FARMAINTEGRA)" required />
+            <select id="ruleMatchType" class="input">
+              <option value="contains">Contiene</option>
+              <option value="exact">Exacto</option>
+              <option value="regex">Regex</option>
+            </select>
+            <select id="ruleTxType" class="input">
+              <option value="gasto">Gasto propio</option>
+              <option value="terceros">Terceros (Por cobrar)</option>
+              <option value="ingreso">Ingreso (Abono)</option>
+              <option value="ahorro_inversion">Ahorro / Inversión</option>
+              <option value="traspaso_propio">Traspaso propio</option>
+              <option value="transferencia">Transferencia</option>
+              <option value="pago_tarjeta">Pago tarjeta</option>
+              <option value="pago_anticipado">Pago anticipado CMR</option>
+            </select>
+            <select id="ruleCat" class="input"></select>
+            <select id="ruleSub" class="input"></select>
+            <input type="text" id="ruleThirdParty" class="input hidden" placeholder="Persona (ej. Familiar, Amigo)" />
+            <input type="number" id="ruleMinAmount" class="input input-md" min="0" placeholder="Mín $ (opc.)" title="Monto mínimo opcional" />
+            <input type="number" id="ruleMaxAmount" class="input input-md" min="0" placeholder="Máx $ (opc.)" title="Monto máximo opcional" />
+            <input type="number" id="rulePriority" class="input input-sm" value="30" title="Prioridad (mayor gana)" />
+            <button type="submit" class="btn btn-primary">Guardar regla</button>
+          </form>
+        </div>
+
+        <div class="card hidden" id="ruleSuggestionsCard">
+          <div class="card-header">
+            <div>
+              <h3>Sugerencias desde Movimientos Manuales</h3>
+              <p class="card-sub" id="ruleSuggestionsSub">Comercios que clasificaste repetidamente a mano — agrégalos al diccionario en 1 clic</p>
+            </div>
+          </div>
+          <div id="ruleSuggestionsList" class="top-list" style="max-height:260px;overflow-y:auto;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Reglas Guardadas</h3>
+              <p class="card-sub" id="rulesCountLine">0 reglas</p>
+            </div>
+            <input type="text" id="ruleSearchInput" class="input" placeholder="Filtrar reglas..." />
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Patrón</th>
+                  <th>Coincidencia</th>
+                  <th>Tipo</th>
+                  <th>Categoría</th>
+                  <th>Subcategoría / Tercero</th>
+                  <th>Rango $</th>
+                  <th class="num">Prioridad</th>
+                  <th>Acción</th>
+                </tr>
+              </thead>
+              <tbody id="rulesTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: UPLOAD & CATEGORIES -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Subir PDF de Banco Falabella</h3>
+                <p class="card-sub">Soporta Tarjeta CMR (Crédito) y Cartola Cuenta Corriente (Débito) sin duplicados</p>
+              </div>
+            </div>
+            <div class="dropzone" id="settingsDropzone">
+              <input type="file" id="settingsFileInput" accept=".pdf" hidden />
+              <p class="dropzone-title">Arrastra tu PDF aquí o haz clic para seleccionar</p>
+              <p class="dropzone-sub" id="settingsDropzoneSub">Detección automática: Tarjeta CMR (Crédito) o Cuenta
+                Corriente (Débito)</p>
+            </div>
+            <div class="password-row">
+              <input type="password" id="pdfPasswordInput" class="input"
+                placeholder="Contraseña del PDF (opcional, si tiene)" />
+            </div>
+            <div id="uploadResultBox" class="upload-result hidden"></div>
+
+            <h4 class="section-mini-title">Historial de cargas</h4>
+            <div class="table-scroll">
+              <table class="data-table compact">
+                <thead>
+                  <tr>
+                    <th>Archivo</th>
+                    <th>Cuenta</th>
+                    <th>Ciclo</th>
+                    <th class="num">Leídos</th>
+                    <th class="num">Nuevos</th>
+                    <th class="num">Omitidos</th>
+                  </tr>
+                </thead>
+                <tbody id="uploadsHistoryBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Categorías, Subcategorías y Presupuestos</h3>
+                <p class="card-sub">Precargadas desde tu planilla. Puedes editarlas o agregar nuevas</p>
+              </div>
+            </div>
+            <form id="cmrLimitForm" class="inline-form settings-inline-form" style="margin-bottom:10px;align-items:center;">
+              <label style="font-size:12.5px;font-weight:600;color:#475569">Cupo Total CMR ($):</label>
+              <input type="number" id="cmrLimitInput" class="input input-md" placeholder="Ej. 6000000" min="0"
+                step="100000" />
+              <button type="submit" class="btn btn-secondary btn-sm">Guardar cupo</button>
+            </form>
+            <form id="walletBalancesForm" class="inline-form settings-inline-form" style="margin-bottom:14px;align-items:center;flex-wrap:wrap;gap:8px;">
+              <label style="font-size:12.5px;font-weight:600;color:#475569">Saldo inicial MP ($):</label>
+              <input type="number" id="initMpInput" class="input input-md" placeholder="0" step="1" />
+              <label style="font-size:12.5px;font-weight:600;color:#475569">Efectivo ($):</label>
+              <input type="number" id="initCashInput" class="input input-md" placeholder="0" step="1" />
+              <label style="font-size:12.5px;font-weight:600;color:#475569">Fintual / Inv. ($):</label>
+              <input type="number" id="initFintualInput" class="input input-md" placeholder="0" min="0" step="10000" />
+              <button type="submit" class="btn btn-secondary btn-sm">Guardar saldos</button>
+            </form>
+            <form id="newCategoryForm" class="inline-form">
+              <input type="text" id="newCatName" class="input" placeholder="Nueva categoría..." required />
+              <input type="number" id="newCatBudget" class="input input-md" placeholder="Presupuesto $" value="50000"
+                min="0" />
+              <input type="color" id="newCatColor" class="input-color" value="#3b82f6" />
+              <button type="submit" class="btn btn-primary">Agregar</button>
+            </form>
+            <div id="categoriesManagerList" class="cat-manager-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: SAVE RULE FROM TRANSACTION -->
+  <div id="ruleModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Guardar en Diccionario</h3>
+        <button class="icon-btn" id="closeRuleModal">✕</button>
+      </div>
+      <form id="txRuleForm" class="modal-body">
+        <input type="hidden" id="modalTxId" />
+        <label>Descripción original</label>
+        <div id="modalTxDesc" class="mono-box"></div>
+
+        <label for="modalPattern">Palabra clave / Patrón a recordar</label>
+        <input type="text" id="modalPattern" class="input" required />
+
+        <div class="grid-2-tight">
+          <div>
+            <label for="modalTxType">Tipo de movimiento</label>
+            <select id="modalTxType" class="input">
+              <option value="gasto">Gasto propio</option>
+              <option value="terceros">Terceros (Por cobrar)</option>
+              <option value="ingreso">Ingreso (Abono)</option>
+              <option value="ahorro_inversion">Ahorro / Inversión</option>
+              <option value="traspaso_propio">Traspaso propio</option>
+              <option value="transferencia">Transferencia</option>
+              <option value="pago_tarjeta">Pago tarjeta</option>
+              <option value="pago_anticipado">Pago anticipado CMR</option>
+            </select>
+          </div>
+          <div>
+            <label for="modalMatchType">Coincidencia</label>
+            <select id="modalMatchType" class="input">
+              <option value="contains">Contiene</option>
+              <option value="exact">Exacto</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="modalCatFields" class="grid-2-tight">
+          <div>
+            <label for="modalCategory">Categoría</label>
+            <select id="modalCategory" class="input"></select>
+          </div>
+          <div>
+            <label for="modalSubcategory">Subcategoría (opcional)</label>
+            <select id="modalSubcategory" class="input"></select>
+          </div>
+        </div>
+
+        <div id="modalThirdPartyWrap" class="hidden">
+          <label for="modalThirdParty">¿A quién corresponde? (ej. Familiar, Pareja, Amigo)</label>
+          <input type="text" id="modalThirdParty" class="input" placeholder="Nombre de la persona o concepto" />
+        </div>
+
+        <label class="checkbox-label">
+          <input type="checkbox" id="modalApplyExisting" checked />
+          Aplicar también a otros movimientos sin categorizar que coincidan
+        </label>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="cancelRuleModal">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar y aplicar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: EDIT EXISTING RULE -->
+  <div id="editRuleModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Editar Regla</h3>
+        <button class="icon-btn" id="closeEditRuleModal">✕</button>
+      </div>
+      <form id="editRuleForm" class="modal-body">
+        <input type="hidden" id="editRuleId" />
+        <label for="editRulePattern">Patrón</label>
+        <input type="text" id="editRulePattern" class="input" required />
+
+        <div class="grid-2-tight">
+          <div>
+            <label for="editRuleMatchType">Coincidencia</label>
+            <select id="editRuleMatchType" class="input">
+              <option value="contains">Contiene</option>
+              <option value="exact">Exacto</option>
+              <option value="regex">Regex</option>
+            </select>
+          </div>
+          <div>
+            <label for="editRuleTxType">Tipo de movimiento</label>
+            <select id="editRuleTxType" class="input">
+              <option value="gasto">Gasto propio</option>
+              <option value="terceros">Terceros (Por cobrar)</option>
+              <option value="ingreso">Ingreso (Abono)</option>
+              <option value="ahorro_inversion">Ahorro / Inversión</option>
+              <option value="traspaso_propio">Traspaso propio</option>
+              <option value="transferencia">Transferencia</option>
+              <option value="pago_tarjeta">Pago tarjeta</option>
+              <option value="pago_anticipado">Pago anticipado CMR</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="editRuleCatFields" class="grid-2-tight">
+          <div>
+            <label for="editRuleCategory">Categoría</label>
+            <select id="editRuleCategory" class="input"></select>
+          </div>
+          <div>
+            <label for="editRuleSubcategory">Subcategoría (opcional)</label>
+            <select id="editRuleSubcategory" class="input"></select>
+          </div>
+        </div>
+
+        <div id="editRuleThirdPartyWrap" class="hidden">
+          <label for="editRuleThirdParty">¿A quién corresponde?</label>
+          <input type="text" id="editRuleThirdParty" class="input" placeholder="Ej. Familiar, Pareja, Amigo" />
+        </div>
+
+        <div class="grid-2-tight">
+          <div>
+            <label for="editRuleMinAmount">Monto mínimo $ (opc.)</label>
+            <input type="number" id="editRuleMinAmount" class="input" min="0" placeholder="Sin mínimo" />
+          </div>
+          <div>
+            <label for="editRuleMaxAmount">Monto máximo $ (opc.)</label>
+            <input type="number" id="editRuleMaxAmount" class="input" min="0" placeholder="Sin máximo" />
+          </div>
+        </div>
+
+        <div class="grid-2-tight">
+          <div>
+            <label for="editRulePriority">Prioridad (mayor gana)</label>
+            <input type="number" id="editRulePriority" class="input" value="30" required />
+          </div>
+          <div>
+            <label for="editRuleTitular">Tarjeta</label>
+            <select id="editRuleTitular" class="input">
+              <option value="all">Todas</option>
+              <option value="Titular">Titular</option>
+              <option value="Adicional">Adicional</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="cancelEditRuleModal">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar cambios</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: MANUAL TRANSACTION -->
+  <div id="manualModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Agregar Movimiento Manual</h3>
+        <button class="icon-btn" id="closeManualModal">✕</button>
+      </div>
+      <form id="manualTxForm" class="modal-body">
+        <div class="grid-2-tight">
+          <div>
+            <label for="manAccount">Cuenta</label>
+            <select id="manAccount" class="input">
+              <option value="credit_cmr">CMR Crédito</option>
+              <option value="debit_checking">Cuenta Corriente (Débito)</option>
+              <option value="mercado_pago">Mercado Pago</option>
+              <option value="cash">Efectivo (Cajón)</option>
+            </select>
+          </div>
+          <div>
+            <label for="manTxType">Tipo</label>
+            <select id="manTxType" class="input">
+              <option value="gasto">Gasto</option>
+              <option value="ingreso">Ingreso / Abono</option>
+              <option value="transferencia">Transferencia (Salida)</option>
+              <option value="transferencia_in">Transferencia (Entrada)</option>
+              <option value="terceros">Terceros (Por cobrar)</option>
+              <option value="pago_anticipado">Pago anticipado CMR</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2-tight">
+          <div>
+            <label for="manDate">Fecha</label>
+            <input type="date" id="manDate" class="input" required />
+          </div>
+          <div>
+            <label for="manTitular">Tarjeta</label>
+            <select id="manTitular" class="input">
+              <option value="Titular">Titular</option>
+              <option value="Adicional">Adicional</option>
+            </select>
+          </div>
+        </div>
+        <label for="manDesc">Descripción</label>
+        <input type="text" id="manDesc" class="input" placeholder="Ej. Arriendo, La Vega, etc." required />
+        <div class="grid-2-tight">
+          <div>
+            <label for="manMonto">Monto ($ CLP)</label>
+            <input type="number" id="manMonto" class="input" required />
+          </div>
+          <div>
+            <label for="manCuotas">Cuotas pendientes (0 = 1 pago)</label>
+            <input type="number" id="manCuotas" class="input" value="0" min="0" />
+          </div>
+        </div>
+        <div class="grid-2-tight">
+          <div>
+            <label for="manCat">Categoría</label>
+            <select id="manCat" class="input"></select>
+          </div>
+          <div>
+            <label for="manSub">Subcategoría (opcional)</label>
+            <select id="manSub" class="input"></select>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="cancelManualModal">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar movimiento</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="chartTooltip" class="chart-tooltip hidden"></div>
+  <script src="/static/app.js?v=61"></script>
+</body>
+
+</html>
