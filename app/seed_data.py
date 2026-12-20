@@ -22,7 +22,7 @@ INITIAL_CATEGORIES = [
         "name": "Restaurantes",
         "color": "#ef4444",
         "monthly_budget": 70000,
-        "subcategories": ["Salidas"],
+        "subcategories": ["Salidas", "Bares / Pubs"],
     },
     {
         "name": "Auto",
@@ -52,7 +52,7 @@ INITIAL_CATEGORIES = [
         "name": "Entretenimiento",
         "color": "#a855f7",
         "monthly_budget": 150000,
-        "subcategories": ["Cine", "Conciertos", "Deporte", "Paseo", "Fiestas / Carrete", "Bares / Pubs"],
+        "subcategories": ["Cine", "Conciertos", "Deporte", "Paseo", "Fiestas / Carrete"],
     },
     {
         "name": "Hijos",
