@@ -419,3 +419,126 @@ def test_identical_statements_for_different_cards_do_not_collide(client: TestCli
     assert len(txs_a) == 2
     assert len(txs_b) == 2
     assert {t["dedup_key"] for t in txs_a}.isdisjoint({t["dedup_key"] for t in txs_b})
+
+
+def test_lifespan_upgrades_v5_db_without_credit_card_id_column(tmp_path, monkeypatch):
+    """Regression: starting the FastAPI app via lifespan against an existing v5 DB
+    (no credit_cards table and no credit_card_id column) must succeed without
+    OperationalError, upgrade to v6, and link historical rows to Falabella CMR.
+    """
+    import sqlite3
+    from app.main import app
+
+    db_path = tmp_path / "legacy_v5.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        PRAGMA user_version = 5;
+        CREATE TABLE categories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            color TEXT NOT NULL DEFAULT '#64748b',
+            monthly_budget INTEGER NOT NULL DEFAULT 0,
+            sort_order INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE subcategories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            category_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            UNIQUE(category_id, name)
+        );
+        CREATE TABLE rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            pattern TEXT NOT NULL,
+            match_type TEXT NOT NULL DEFAULT 'contains',
+            titular_filter TEXT NOT NULL DEFAULT 'all',
+            tx_type TEXT NOT NULL DEFAULT 'gasto',
+            category_id INTEGER,
+            subcategory_id INTEGER,
+            third_party_name TEXT,
+            priority INTEGER NOT NULL DEFAULT 100,
+            min_amount INTEGER,
+            max_amount INTEGER,
+            exclude_from_summary INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE uploads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            filename TEXT NOT NULL,
+            account_type TEXT NOT NULL DEFAULT 'credit_cmr',
+            statement_date TEXT,
+            next_billing_date TEXT,
+            billing_cycle TEXT,
+            cupo_total INTEGER,
+            cupo_disponible INTEGER,
+            saldo_disponible INTEGER,
+            account_number TEXT,
+            raw_text TEXT,
+            row_count INTEGER NOT NULL DEFAULT 0,
+            uploaded_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            upload_id INTEGER REFERENCES uploads(id) ON DELETE CASCADE,
+            dedup_key TEXT NOT NULL UNIQUE,
+            occurrence_index INTEGER NOT NULL DEFAULT 1,
+            account_type TEXT NOT NULL DEFAULT 'credit_cmr',
+            purchase_date TEXT NOT NULL,
+            purchase_month TEXT NOT NULL,
+            billing_cycle TEXT NOT NULL,
+            titular TEXT NOT NULL DEFAULT 'Titular',
+            description_raw TEXT NOT NULL,
+            description_clean TEXT NOT NULL,
+            monto INTEGER NOT NULL,
+            cuotas_total INTEGER NOT NULL DEFAULT 1,
+            cuota_actual INTEGER NOT NULL DEFAULT 1,
+            cuotas_pendientes INTEGER NOT NULL DEFAULT 0,
+            valor_cuota INTEGER NOT NULL,
+            tx_type TEXT NOT NULL DEFAULT 'gasto',
+            category_id INTEGER,
+            subcategory_id INTEGER,
+            third_party_name TEXT,
+            manual_override INTEGER NOT NULL DEFAULT 0,
+            is_income INTEGER NOT NULL DEFAULT 0,
+            saldo INTEGER,
+            exclude_from_summary INTEGER NOT NULL DEFAULT 0,
+            notes TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO uploads (id, filename, account_type, row_count)
+        VALUES (1, 'cmr_v5.pdf', 'credit_cmr', 1);
+        INSERT INTO transactions (
+            id, upload_id, dedup_key, account_type, purchase_date, purchase_month,
+            billing_cycle, description_raw, description_clean, monto, valor_cuota
+        ) VALUES (
+            1, 1, 'v5-legacy-key-1', 'credit_cmr', '2026-10-15', '2026-10',
+            '2026-11', 'SUPERMERCADO LIDER', 'SUPERMERCADO LIDER', 25000, 25000
+        );
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("GASTOS_DB_PATH", str(db_path))
+    with TestClient(app) as c:
+        res = c.get("/api/credit-cards")
+        assert res.status_code == 200
+        cards = res.json()
+        assert len(cards) >= 1
+        default_card = next(card for card in cards if "Falabella" in card["name"])
+
+    check = sqlite3.connect(str(db_path))
+    check.row_factory = sqlite3.Row
+    assert check.execute("PRAGMA user_version").fetchone()[0] == 6
+    up = check.execute("SELECT credit_card_id FROM uploads WHERE id = 1").fetchone()
+    tx = check.execute("SELECT credit_card_id, monto FROM transactions WHERE id = 1").fetchone()
+    idx = check.execute(
+        "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_tx_credit_card'"
+    ).fetchone()
+    check.close()
+
+    assert up["credit_card_id"] == default_card["id"]
+    assert tx["credit_card_id"] == default_card["id"]
+    assert tx["monto"] == 25000
+    assert idx is not None
