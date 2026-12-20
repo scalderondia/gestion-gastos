@@ -763,7 +763,7 @@ function renderCreditCardsBreakdown(cards, selectedCardId, accountType) {
   const gridEl = document.getElementById("dashCreditCardsGrid");
   if (!cardEl || !gridEl) return;
 
-  const show = Array.isArray(cards) && cards.length > 0 && (accountType === "all" || accountType === "credit_cmr");
+  const show = Array.isArray(cards) && cards.length > 1 && (accountType === "all" || accountType === "credit_cmr");
   if (!show) {
     cardEl.classList.add("hidden");
     gridEl.innerHTML = "";
