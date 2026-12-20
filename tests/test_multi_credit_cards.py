@@ -542,3 +542,184 @@ def test_lifespan_upgrades_v5_db_without_credit_card_id_column(tmp_path, monkeyp
     assert tx["credit_card_id"] == default_card["id"]
     assert tx["monto"] == 25000
     assert idx is not None
+
+
+def _setup_two_cards(client: TestClient) -> tuple[int, int]:
+    r_a = client.post(
+        "/api/credit-cards",
+        json={"name": "Card Alpha", "bank": "Falabella", "last4": "1111", "credit_limit": 2000000, "color": "#ef4444"},
+    )
+    assert r_a.status_code == 201, r_a.text
+    r_b = client.post(
+        "/api/credit-cards",
+        json={"name": "Card Beta", "bank": "Banco de Chile", "last4": "2222", "credit_limit": 1000000, "color": "#3b82f6"},
+    )
+    assert r_b.status_code == 201, r_b.text
+    return r_a.json()["id"], r_b.json()["id"]
+
+
+def test_projections_multi_card_and_dedup_isolation(client: TestClient):
+    card_a, card_b = _setup_two_cards(client)
+    with get_conn() as conn:
+        # Identical-amount installment plans on two different cards must NOT be collapsed
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, account_type, credit_card_id, purchase_date, purchase_month,
+                billing_cycle, description_raw, description_clean, titular_adicional,
+                monto, cuotas_pendientes, valor_cuota, tx_type
+            ) VALUES
+            ('p_a1', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'COMPRA TV', 'TV', 'Titular', 120000, 3, 40000, 'gasto'),
+            ('p_b1', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'COMPRA TV', 'TV', 'Titular', 120000, 3, 40000, 'gasto'),
+            ('p_b2', 'credit_cmr', ?, '2026-11-12', '2026-11', '2026-11', 'COMPRA REGALO', 'REGALO', 'Titular', 60000, 3, 20000, 'terceros')
+            """,
+            (card_a, card_b, card_b),
+        )
+
+    res_all = client.get("/api/projections?reference_cycle=2026-11&months_ahead=4")
+    assert res_all.status_code == 200
+    data_all = res_all.json()
+    assert data_all["credit_card_id"] is None
+    assert len(data_all["active_plans"]) == 3
+    for p in data_all["active_plans"]:
+        assert p["credit_card_id"] in (card_a, card_b)
+        assert p["credit_card_name"] in ("Card Alpha", "Card Beta")
+
+    m0 = data_all["months"][0]
+    assert m0["own_total"] == 80000
+    assert m0["third_party_total"] == 20000
+    assert m0["cmr_total"] == 100000
+    assert len(m0["by_card"]) == 2
+    assert all("credit_card_id" in it and "credit_card_color" in it for it in m0["items"])
+
+    by_card_map = {c["credit_card_id"]: c for c in data_all["by_card"]}
+    assert by_card_map[card_a]["own_installments_debt"] == 120000
+    assert by_card_map[card_a]["third_party_installments_debt"] == 0
+    assert by_card_map[card_a]["next_cycle_installments"] == 40000
+    assert by_card_map[card_b]["own_installments_debt"] == 120000
+    assert by_card_map[card_b]["third_party_installments_debt"] == 60000
+    assert by_card_map[card_b]["installments_remaining"] == 180000
+    assert by_card_map[card_b]["next_cycle_installments"] == 60000
+
+    res_b = client.get(f"/api/projections?reference_cycle=2026-11&months_ahead=4&credit_card_id={card_b}")
+    assert res_b.status_code == 200
+    data_b = res_b.json()
+    assert data_b["credit_card_id"] == card_b
+    assert len(data_b["active_plans"]) == 2
+    assert [c["credit_card_id"] for c in data_b["by_card"]] == [card_b]
+    assert data_b["months"][0]["own_total"] == 40000
+    assert data_b["months"][0]["third_party_total"] == 20000
+
+
+def test_analytics_category_matrix_multi_card(client: TestClient):
+    card_a, card_b = _setup_two_cards(client)
+    with get_conn() as conn:
+        cat = conn.execute("SELECT id FROM categories LIMIT 1").fetchone()
+        cat_id = int(cat["id"])
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, account_type, credit_card_id, purchase_date, purchase_month,
+                billing_cycle, description_raw, description_clean, titular_adicional,
+                monto, cuotas_pendientes, valor_cuota, tx_type, category_id
+            ) VALUES
+            ('m_a1', 'credit_cmr', ?, '2026-11-05', '2026-11', '2026-11', 'SUPER A', 'SUPER A', 'Titular', 90000, 3, 30000, 'gasto', ?),
+            ('m_b1', 'credit_cmr', ?, '2026-11-05', '2026-11', '2026-11', 'SUPER B', 'SUPER B', 'Titular', 90000, 3, 30000, 'gasto', ?),
+            ('m_b2', 'credit_cmr', ?, '2026-12-05', '2026-12', '2026-12', 'SUPER B', 'SUPER B', 'Titular', 90000, 2, 30000, 'gasto', ?)
+            """,
+            (card_a, cat_id, card_b, cat_id, card_b, cat_id),
+        )
+
+    res_a = client.get(f"/api/analytics/category-matrix?credit_card_id={card_a}")
+    assert res_a.status_code == 200
+    data_a = res_a.json()
+    assert data_a["credit_card_id"] == card_a
+    assert data_a["month_totals"]["2026-11"] == 30000
+
+    res_b = client.get(f"/api/analytics/category-matrix?credit_card_id={card_b}")
+    assert res_b.status_code == 200
+    data_b = res_b.json()
+    assert data_b["credit_card_id"] == card_b
+    assert data_b["month_totals"]["2026-11"] == 30000
+    assert data_b["month_totals"]["2026-12"] == 30000
+
+    # Verify monto mode deduplicates Card B's repeated cycle without collapsing Card A's identical plan
+    res_monto = client.get("/api/analytics/category-matrix?amount_mode=monto")
+    assert res_monto.status_code == 200
+    data_monto = res_monto.json()
+    assert data_monto["month_totals"]["2026-11"] == 180000
+    assert data_monto["month_totals"].get("2026-12", 0) == 0
+
+
+def test_net_worth_multi_card_and_clamping(client: TestClient):
+    card_a, card_b = _setup_two_cards(client)
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, account_type, credit_card_id, purchase_date, purchase_month,
+                billing_cycle, description_raw, description_clean, titular_adicional,
+                monto, saldo, cuotas_pendientes, valor_cuota, tx_type
+            ) VALUES
+            ('nw_deb', 'debit_checking', NULL, '2026-11-20', '2026-11', '2026-11', 'SALDO', 'SALDO', 'Titular', 0, 1000000, 0, 0, 'ingreso'),
+            ('nw_a1', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'COMPRA A', 'COMPRA A', 'Titular', 50000, NULL, 0, 50000, 'gasto'),
+            ('nw_a_ep', 'credit_cmr', ?, '2026-11-15', '2026-11', '2026-11', 'ABONO A', 'ABONO A', 'Titular', 120000, NULL, 0, -120000, 'pago_anticipado'),
+            ('nw_b1', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'COMPRA B', 'COMPRA B', 'Titular', 80000, NULL, 0, 80000, 'gasto'),
+            ('nw_b_inst', 'credit_cmr', ?, '2026-11-11', '2026-11', '2026-11', 'CUOTA B', 'CUOTA B', 'Titular', 60000, NULL, 2, 30000, 'gasto')
+            """,
+            (card_a, card_a, card_b, card_b),
+        )
+
+    res_all = client.get("/api/analytics/net-worth")
+    assert res_all.status_code == 200
+    nw = res_all.json()
+    assert nw["credit_card_id"] is None
+    # Card A clamps to 0; Card B has 80,000 1c + 60,000 installments = 140,000
+    assert nw["liabilities"]["cmr_current_1c"] == 80000
+    assert nw["liabilities"]["own_installments_debt"] == 60000
+    assert nw["liabilities"]["total_liabilities"] == 140000
+    assert nw["liabilities"]["total_credit_used"] == 140000
+    assert nw["net_worth"] == 860000
+    assert len(nw["liabilities"]["by_card"]) >= 2
+
+    res_a = client.get(f"/api/analytics/net-worth?credit_card_id={card_a}")
+    assert res_a.status_code == 200
+    nw_a = res_a.json()
+    assert nw_a["credit_card_id"] == card_a
+    assert nw_a["liabilities"]["total_liabilities"] == 0
+    assert [c["credit_card_id"] for c in nw_a["liabilities"]["by_card"]] == [card_a]
+
+
+def test_analytics_summary_multi_card_breakdown_and_scoping(client: TestClient):
+    card_a, card_b = _setup_two_cards(client)
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, account_type, credit_card_id, purchase_date, purchase_month,
+                billing_cycle, description_raw, description_clean, titular_adicional,
+                monto, cuotas_pendientes, valor_cuota, tx_type
+            ) VALUES
+            ('sum_a1', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'COMPRA A', 'COMPRA A', 'Titular', 100000, 0, 100000, 'gasto'),
+            ('sum_b1', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'COMPRA B', 'COMPRA B', 'Titular', 250000, 0, 250000, 'gasto')
+            """,
+            (card_a, card_b),
+        )
+
+    res_all = client.get("/api/analytics/summary?month=2026-11")
+    assert res_all.status_code == 200
+    sum_all = res_all.json()
+    assert "credit_cards_breakdown" in sum_all
+    by_id = {c["credit_card_id"]: c for c in sum_all["credit_cards_breakdown"]}
+    assert by_id[card_a]["period_spent"] == 100000
+    assert by_id[card_b]["period_spent"] == 250000
+    assert sum_all["kpis"]["cmr_credit_used"] == 350000
+    assert sum_all["kpis"]["cmr_credit_limit"] >= 3000000
+
+    res_b = client.get(f"/api/analytics/summary?month=2026-11&credit_card_id={card_b}")
+    assert res_b.status_code == 200
+    sum_b = res_b.json()
+    assert [c["credit_card_id"] for c in sum_b["credit_cards_breakdown"]] == [card_b]
+    assert sum_b["kpis"]["cmr_credit_limit"] == 1000000
+    assert sum_b["kpis"]["cmr_credit_used"] == 250000
+

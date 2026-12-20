@@ -30,7 +30,7 @@ def compute_month_pacing(selected_month: str | None, today: date | None = None) 
     }
 
 
-def compute_net_worth(conn: sqlite3.Connection) -> dict:
+def compute_net_worth(conn: sqlite3.Connection, credit_card_id: int | None = None) -> dict:
     """
     Calcula el Patrimonio Neto y la cobertura del Fondo de Emergencia (en meses de gasto base).
     """
@@ -79,45 +79,19 @@ def compute_net_worth(conn: sqlite3.Connection) -> dict:
     mp_balance = _acct_net("mercado_pago", init_mp)
     cash_balance = _acct_net("cash", init_cash)
 
-    proj = build_installment_projections(conn, months_ahead=12, scenario="plan")
-    own_installments_debt = sum(
-        int(p["valor_cuota"]) * int(p["cuotas_pendientes"])
-        for p in proj["active_plans"]
-        if p["tx_type"] != "terceros"
+    proj = build_installment_projections(
+        conn, months_ahead=12, scenario="plan", credit_card_id=credit_card_id
     )
-    third_party_receivable = sum(
-        int(p["valor_cuota"]) * int(p["cuotas_pendientes"])
-        for p in proj["active_plans"]
-        if p["tx_type"] == "terceros"
-    )
-    # Las cuotas de terceros también se deben al banco CMR (se compensan con third_party_receivable en Patrimonio Neto)
-    third_party_installments_debt = third_party_receivable
-
-    # Facturación CMR de 1 cuota del ciclo actual (no duplicada con cuotas pendientes >= 1)
     ref_cycle = proj["reference_cycle"]
-    cmr_1c_row = conn.execute(
-        """
-        SELECT COALESCE(SUM(valor_cuota), 0) AS tot
-        FROM transactions
-        WHERE account_type = 'credit_cmr'
-          AND billing_cycle = ?
-          AND cuotas_pendientes = 0
-          AND tx_type IN ('gasto', 'terceros')
-          AND COALESCE(exclude_from_summary, 0) = 0
-        """,
-        (ref_cycle,),
-    ).fetchone()
-    early_pay_row = conn.execute(
-        """
-        SELECT COALESCE(SUM(ABS(valor_cuota)), 0) AS tot
-        FROM transactions
-        WHERE account_type = 'credit_cmr'
-          AND billing_cycle = ?
-          AND tx_type = 'pago_anticipado'
-        """,
-        (ref_cycle,),
-    ).fetchone()
-    cmr_current_unbilled = max(0, int(cmr_1c_row["tot"] or 0) - int(early_pay_row["tot"] or 0))
+    by_card = proj.get("by_card", [])
+
+    own_installments_debt = sum(int(c["own_installments_debt"]) for c in by_card)
+    third_party_installments_debt = sum(int(c["third_party_installments_debt"]) for c in by_card)
+    # Las cuotas de terceros también se deben al banco CMR (se compensan con third_party_receivable en Patrimonio Neto)
+    third_party_receivable = third_party_installments_debt
+    cmr_current_unbilled = sum(int(c["current_cycle_1c"]) for c in by_card)
+    total_credit_limit = sum(int(c["credit_limit"]) for c in by_card)
+    total_credit_used = sum(int(c["used_limit"]) for c in by_card)
 
     liquid_cash = debit_balance + mp_balance + cash_balance + fintual_balance
     total_assets = liquid_cash + third_party_receivable
@@ -129,6 +103,7 @@ def compute_net_worth(conn: sqlite3.Connection) -> dict:
 
     return {
         "reference_cycle": ref_cycle,
+        "credit_card_id": credit_card_id,
         "assets": {
             "debit_balance": debit_balance,
             "mercado_pago_balance": mp_balance,
@@ -143,6 +118,9 @@ def compute_net_worth(conn: sqlite3.Connection) -> dict:
             "third_party_installments_debt": third_party_installments_debt,
             "cmr_current_1c": cmr_current_unbilled,
             "total_liabilities": total_liabilities,
+            "by_card": by_card,
+            "total_credit_limit": total_credit_limit,
+            "total_credit_used": total_credit_used,
         },
         "net_worth": net_worth,
         "active_fixed_total": int(proj["active_fixed_total"]),
