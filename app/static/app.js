@@ -1264,7 +1264,20 @@ function renderKPIs(k) {
   if (state.dash.accountType === "debit_checking") {
     const totalOut = k.debit_spent + k.transfers_total + k.payments_total;
     const netFlow = k.income_total - totalOut;
-    document.getElementById("kpiGrid").innerHTML = `
+    const ccId = state.dash.creditCardId;
+  const allCards = state.creditCards || [];
+  const activeCards = allCards.filter((c) => Number(c.is_active) === 1);
+  const selectedCard = (ccId && ccId !== "all")
+    ? allCards.find((c) => String(c.id) === String(ccId))
+    : null;
+  const singleTargetCard = !selectedCard && activeCards.length === 1 ? activeCards[0] : null;
+  const targetCard = selectedCard || singleTargetCard;
+  const isMultiCardAll = !selectedCard && activeCards.length > 1;
+  const limitBtnLabel = isMultiCardAll
+    ? "Gestionar"
+    : (limit > 0 ? "Editar cupo" : "Configurar");
+
+  document.getElementById("kpiGrid").innerHTML = `
       <div class="kpi-card">
         <div class="kpi-label">
           <span>Saldo Disponible</span>
@@ -1365,6 +1378,19 @@ function renderKPIs(k) {
     </div>
   `;
 
+  const ccId = state.dash.creditCardId;
+  const allCards = state.creditCards || [];
+  const activeCards = allCards.filter((c) => Number(c.is_active) === 1);
+  const selectedCard = (ccId && ccId !== "all")
+    ? allCards.find((c) => String(c.id) === String(ccId))
+    : null;
+  const singleTargetCard = !selectedCard && activeCards.length === 1 ? activeCards[0] : null;
+  const targetCard = selectedCard || singleTargetCard;
+  const isMultiCardAll = !selectedCard && activeCards.length > 1;
+  const limitBtnLabel = isMultiCardAll
+    ? "Gestionar"
+    : (limit > 0 ? "Editar cupo" : "Configurar");
+
   document.getElementById("kpiGrid").innerHTML = `
     <div class="kpi-card">
       <div class="kpi-label">
@@ -1391,16 +1417,12 @@ function renderKPIs(k) {
     <div class="kpi-card">
       <div class="kpi-label">
         <span>${(() => {
-          const ccId = state.dash.creditCardId;
-          if (ccId && ccId !== "all") {
-            const card = (state.creditCards || []).find((c) => String(c.id) === String(ccId));
-            if (card) return `Cupo ${esc(card.name)}`;
-          }
-          return (state.dash.data?.credit_cards_breakdown || []).length > 1
+          if (selectedCard) return `Cupo ${esc(selectedCard.name)}`;
+          return (state.dash.data?.credit_cards_breakdown || []).length > 1 || activeCards.length > 1
             ? "Cupo Tarjetas de Crédito"
             : "Cupo Tarjeta CMR";
         })()}</span>
-        <button type="button" class="btn btn-secondary btn-sm" id="editCmrLimitInlineBtn" style="padding:2px 8px;font-size:11px;">${limit > 0 ? "Editar cupo" : "Configurar"}</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="editCmrLimitInlineBtn" style="padding:2px 8px;font-size:11px;">${limitBtnLabel}</button>
       </div>
       <div class="kpi-value" style="color:${availCmr !== null && availCmr < 0 ? "#e11d48" : "#4f46e5"}">${limit > 0 ? fmtCLP(availCmr) : fmtCLP(used)}</div>
       ${limit > 0 ? `<div class="progress-track"><div class="progress-fill" style="width:${Math.min(pctCmr, 100)}%;background:${barColorCmr}"></div></div>` : ""}
@@ -1413,20 +1435,55 @@ function renderKPIs(k) {
   `;
 
   document.getElementById("editCmrLimitInlineBtn").addEventListener("click", async () => {
-    const valStr = prompt("Ingresa el cupo total de tu Tarjeta CMR (en pesos CLP, sin puntos):", limit > 0 ? String(limit) : "");
+    if (isMultiCardAll) {
+      switchTab("settings");
+      toast("Selecciona una tarjeta en el filtro o edita su cupo en Tarjetas de Crédito");
+      return;
+    }
+    const cardLabel = targetCard ? targetCard.name : "Tarjeta CMR";
+    const valStr = prompt(
+      `Ingresa el cupo total de ${cardLabel} (en pesos CLP, sin puntos):`,
+      limit > 0 ? String(limit) : ""
+    );
     if (valStr === null) return;
-    const cleaned = Number(valStr.replace(/[^\d]/g, ""));
+    const digits = valStr.replace(/[^\d]/g, "");
+    if (!digits) {
+      toast("Monto inválido", true);
+      return;
+    }
+    const cleaned = Number(digits);
     if (!Number.isFinite(cleaned) || cleaned < 0) {
       toast("Monto inválido", true);
       return;
     }
-    await api("/api/settings", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cmr_credit_limit: cleaned }),
-    });
-    toast("Cupo CMR actualizado");
-    loadDashboard();
+    try {
+      if (targetCard) {
+        await api(`/api/credit-cards/${targetCard.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ credit_limit: cleaned }),
+        });
+        if (activeCards.length <= 1) {
+          await api("/api/settings", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cmr_credit_limit: cleaned }),
+          });
+        }
+        await loadCreditCards();
+        toast(`Cupo de ${targetCard.name} actualizado`);
+      } else {
+        await api("/api/settings", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cmr_credit_limit: cleaned }),
+        });
+        toast("Cupo CMR actualizado");
+      }
+      loadDashboard();
+    } catch (err) {
+      toast(err.message || "Error al actualizar cupo", true);
+    }
   });
 }
 
@@ -5475,6 +5532,16 @@ async function init() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cmr_credit_limit: val }),
     });
+    const activeCards = (state.creditCards || []).filter((c) => Number(c.is_active) === 1);
+    if (activeCards.length === 1) {
+      await api(`/api/credit-cards/${activeCards[0].id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credit_limit: val }),
+      });
+      await loadCreditCards();
+      renderCreditCardsManager();
+    }
     toast("Cupo CMR guardado");
     loadDashboard();
   });

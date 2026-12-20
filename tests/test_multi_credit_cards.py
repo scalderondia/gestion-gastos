@@ -723,3 +723,34 @@ def test_analytics_summary_multi_card_breakdown_and_scoping(client: TestClient):
     assert sum_b["kpis"]["cmr_credit_limit"] == 1000000
     assert sum_b["kpis"]["cmr_credit_used"] == 250000
 
+
+def test_update_credit_card_limit_persists_and_updates_summary(client: TestClient):
+    card_a, card_b = _setup_two_cards(client)
+
+    # Set a different global cmr_credit_limit in settings to ensure card limit takes precedence
+    res_set = client.patch("/api/settings", json={"cmr_credit_limit": 9999999})
+    assert res_set.status_code == 200
+
+    # Update card_b's credit_limit directly via PATCH /api/credit-cards/{card_id}
+    res_patch = client.patch(f"/api/credit-cards/{card_b}", json={"credit_limit": 1750000})
+    assert res_patch.status_code == 200
+    assert res_patch.json()["credit_limit"] == 1750000
+
+    # Verify persisted in DB / credit-cards list
+    cards = {c["id"]: c for c in client.get("/api/credit-cards").json()}
+    assert cards[card_b]["credit_limit"] == 1750000
+
+    # Verify summary scoped to card_b reflects the updated limit
+    sum_b = client.get(f"/api/analytics/summary?month=2026-11&credit_card_id={card_b}").json()
+    assert sum_b["kpis"]["cmr_credit_limit"] == 1750000
+    assert sum_b["credit_cards_breakdown"][0]["credit_limit"] == 1750000
+
+    # Verify aggregate summary reflects the updated card_b limit (not the stale settings value)
+    sum_all = client.get("/api/analytics/summary?month=2026-11").json()
+    by_id = {c["credit_card_id"]: c for c in sum_all["credit_cards_breakdown"]}
+    assert by_id[card_b]["credit_limit"] == 1750000
+    expected_total = sum(c["credit_limit"] for c in sum_all["credit_cards_breakdown"])
+    assert sum_all["kpis"]["cmr_credit_limit"] == expected_total
+    assert sum_all["kpis"]["cmr_credit_limit"] != 9999999
+
+
