@@ -426,6 +426,7 @@ def build_installment_projections(
     months_ahead: int = 12,
     titular_filter: str = "all",
     scenario: str = "plan",
+    credit_card_id: int | None = None,
 ) -> dict:
     """
     Calcula la proyección de cuotas futuras mes a mes.
@@ -438,6 +439,10 @@ def build_installment_projections(
     if titular_filter in ("Titular", "Adicional"):
         titular_sql = " AND t.titular_adicional = ?"
         params.append(titular_filter)
+    card_sql = ""
+    if credit_card_id is not None:
+        card_sql = " AND t.credit_card_id = ?"
+        params.append(credit_card_id)
 
     rows = conn.execute(
         f"""
@@ -445,15 +450,21 @@ def build_installment_projections(
             t.id, t.purchase_date, t.billing_cycle, t.description_clean, t.description_raw,
             t.titular_adicional, t.monto, t.cuotas_pendientes, t.valor_cuota,
             t.tx_type, t.third_party_name, t.notes,
+            t.credit_card_id,
+            cc.name AS credit_card_name,
+            cc.last4 AS credit_card_last4,
+            cc.color AS credit_card_color,
             c.name AS category_name, c.color AS category_color,
             s.name AS subcategory_name
         FROM transactions t
+        LEFT JOIN credit_cards cc ON cc.id = t.credit_card_id
         LEFT JOIN categories c ON c.id = t.category_id
         LEFT JOIN subcategories s ON s.id = t.subcategory_id
         WHERE t.cuotas_pendientes >= 1
           AND t.tx_type NOT IN ('pago_tarjeta', 'pago_anticipado', 'traspaso_propio', 'ahorro_inversion')
           AND t.valor_cuota > 0
           {titular_sql}
+          {card_sql}
         ORDER BY t.purchase_date DESC, t.id DESC
         """,
         params,
@@ -468,7 +479,8 @@ def build_installment_projections(
         matched_plan = None
         for sp in seen_plans:
             if (
-                sp["billing_cycle"] != r["billing_cycle"]
+                sp["credit_card_id"] == r["credit_card_id"]
+                and sp["billing_cycle"] != r["billing_cycle"]
                 and sp["monto"] == r["monto"]
                 and abs(sp["valor_cuota"] - r["valor_cuota"]) <= 10
                 and sp["titular"] == r["titular_adicional"]
@@ -480,6 +492,7 @@ def build_installment_projections(
             matched_plan["max_cuotas"] = max(matched_plan["max_cuotas"], int(r["cuotas_pendientes"]))
         else:
             sp_entry = {
+                "credit_card_id": r["credit_card_id"],
                 "billing_cycle": r["billing_cycle"],
                 "purchase_date": d_cur,
                 "monto": r["monto"],
@@ -493,9 +506,17 @@ def build_installment_projections(
 
     if not reference_cycle:
         current_cal_month = datetime.now().strftime("%Y-%m")
-        latest = conn.execute(
-            "SELECT MAX(billing_cycle) FROM transactions WHERE account_type = 'credit_cmr'"
-        ).fetchone()[0]
+        if credit_card_id is not None:
+            latest = conn.execute(
+                "SELECT MAX(billing_cycle) FROM transactions WHERE account_type = 'credit_cmr' AND credit_card_id = ?",
+                (credit_card_id,),
+            ).fetchone()[0]
+        else:
+            latest = None
+        if not latest:
+            latest = conn.execute(
+                "SELECT MAX(billing_cycle) FROM transactions WHERE account_type = 'credit_cmr'"
+            ).fetchone()[0]
         if not latest:
             latest = conn.execute("SELECT MAX(purchase_month) FROM transactions").fetchone()[0]
 
@@ -577,6 +598,7 @@ def build_installment_projections(
             "daily_balance_no_vars": round(bal_no_vars / days_in_month),
             "projected_balance": bal_no_vars - m_var,
             "items": [],
+            "_by_card": {},
         }
 
     active_plans = []
@@ -588,6 +610,10 @@ def build_installment_projections(
         k = int(r["cuotas_pendientes"])
         amount = int(r["valor_cuota"])
         is_third = r["tx_type"] == "terceros"
+        cid = r["credit_card_id"]
+        cname = r["credit_card_name"] or ("Sin tarjeta asignada" if cid is None else f"Tarjeta #{cid}")
+        clast4 = r["credit_card_last4"]
+        ccolor = r["credit_card_color"] or "#64748b"
 
         remaining_from_ref = 0
         for offset in range(k):
@@ -608,6 +634,23 @@ def build_installment_projections(
                     )
                     bucket["projected_balance"] -= amount
                 bucket["cmr_total"] += amount
+                card_bucket = bucket["_by_card"].get(cid)
+                if card_bucket is None:
+                    card_bucket = {
+                        "credit_card_id": cid,
+                        "name": cname,
+                        "last4": clast4,
+                        "color": ccolor,
+                        "own_total": 0,
+                        "third_party_total": 0,
+                        "total": 0,
+                    }
+                    bucket["_by_card"][cid] = card_bucket
+                if is_third:
+                    card_bucket["third_party_total"] += amount
+                else:
+                    card_bucket["own_total"] += amount
+                card_bucket["total"] += amount
                 bucket["items"].append({
                     "transaction_id": r["id"],
                     "purchase_date": r["purchase_date"],
@@ -621,6 +664,10 @@ def build_installment_projections(
                     "cuota_actual_en_mes": offset + 1,
                     "cuotas_pendientes_base": k,
                     "valor_cuota": amount,
+                    "credit_card_id": cid,
+                    "credit_card_name": cname,
+                    "credit_card_last4": clast4,
+                    "credit_card_color": ccolor,
                 })
 
         if remaining_from_ref > 0:
@@ -652,6 +699,10 @@ def build_installment_projections(
                 "interest_total": fin["interest_total"],
                 "estimated_cae_pct": fin["estimated_cae_pct"],
                 "has_interest": fin["has_interest"],
+                "credit_card_id": cid,
+                "credit_card_name": cname,
+                "credit_card_last4": clast4,
+                "credit_card_color": ccolor,
             })
 
     third_party_summary: dict[str, dict] = {}
@@ -683,14 +734,30 @@ def build_installment_projections(
             if p["billing_cycle"] <= first_target_month <= p["end_month"]:
                 entry_tp["next_cycle_amount"] += p["valor_cuota"]
 
+    for m in target_months:
+        by_card_map = monthly_map[m].pop("_by_card", {})
+        monthly_map[m]["by_card"] = sorted(
+            by_card_map.values(), key=lambda x: x["total"], reverse=True
+        )
+
+    by_card_usage = compute_credit_cards_usage(
+        conn,
+        reference_cycle=reference_cycle,
+        credit_card_id=credit_card_id,
+        active_plans=active_plans,
+        first_target_month=first_target_month,
+    )
+
     no_vars_total_savings = sum(monthly_map[m]["projected_balance_no_vars"] for m in target_months)
     plan_total_savings = no_vars_total_savings - plan_var_sum_horizon
     history_total_savings = no_vars_total_savings - hist_var_sum_horizon
 
     return {
         "reference_cycle": reference_cycle,
+        "credit_card_id": credit_card_id,
         "scenario": active_scenario,
         "months": [monthly_map[m] for m in target_months],
+        "by_card": by_card_usage,
         "active_plans": active_plans,
         "total_active_interest": total_active_interest,
         "fixed_expenses": fixed_expenses,
@@ -710,3 +777,157 @@ def build_installment_projections(
             third_party_summary.values(), key=lambda x: x["total_remaining"], reverse=True
         ),
     }
+
+
+def compute_credit_cards_usage(
+    conn: sqlite3.Connection,
+    reference_cycle: str | None = None,
+    credit_card_id: int | None = None,
+    active_plans: list[dict] | None = None,
+    first_target_month: str | None = None,
+) -> list[dict]:
+    """
+    Calcula el uso de cupo y deuda por cada tarjeta de crédito.
+    Si active_plans es None, los obtiene vía build_installment_projections().
+    """
+    if active_plans is None:
+        proj = build_installment_projections(
+            conn,
+            reference_cycle=reference_cycle,
+            months_ahead=1,
+            credit_card_id=credit_card_id,
+        )
+        return proj["by_card"]
+
+    if first_target_month is None:
+        first_target_month = add_months(reference_cycle, 1) if reference_cycle else datetime.now().strftime("%Y-%m")
+
+    plans_by_card: dict[int | None, list[dict]] = {}
+    for p in active_plans:
+        cid = p.get("credit_card_id")
+        plans_by_card.setdefault(cid, []).append(p)
+
+    if credit_card_id is not None:
+        card_rows = conn.execute(
+            "SELECT id, name, bank, last4, credit_limit, color, is_active FROM credit_cards WHERE id = ?",
+            (credit_card_id,),
+        ).fetchall()
+    else:
+        card_rows = conn.execute(
+            "SELECT id, name, bank, last4, credit_limit, color, is_active FROM credit_cards ORDER BY is_active DESC, id ASC"
+        ).fetchall()
+
+    def _card_current_1c(cid: int | None) -> int:
+        cid_sql = "AND credit_card_id IS NULL" if cid is None else "AND credit_card_id = ?"
+        cid_params: tuple = () if cid is None else (cid,)
+        cycle_row = conn.execute(
+            f"SELECT MAX(billing_cycle) FROM transactions WHERE account_type = 'credit_cmr' {cid_sql}",
+            cid_params,
+        ).fetchone()
+        card_cycle = cycle_row[0] if cycle_row and cycle_row[0] else reference_cycle
+        if not card_cycle:
+            return 0
+        c1 = conn.execute(
+            f"""
+            SELECT COALESCE(SUM(valor_cuota), 0)
+            FROM transactions
+            WHERE account_type = 'credit_cmr'
+              {cid_sql}
+              AND billing_cycle = ?
+              AND cuotas_pendientes = 0
+              AND tx_type IN ('gasto', 'terceros')
+              AND COALESCE(exclude_from_summary, 0) = 0
+            """,
+            (*cid_params, card_cycle),
+        ).fetchone()[0]
+        ep = conn.execute(
+            f"""
+            SELECT COALESCE(SUM(ABS(valor_cuota)), 0)
+            FROM transactions
+            WHERE account_type = 'credit_cmr'
+              {cid_sql}
+              AND billing_cycle = ?
+              AND tx_type = 'pago_anticipado'
+            """,
+            (*cid_params, card_cycle),
+        ).fetchone()[0]
+        return max(0, int(c1 or 0) - int(ep or 0))
+
+    def _build_entry(
+        cid: int | None,
+        name: str,
+        bank: str,
+        last4: str | None,
+        color: str,
+        is_active: int,
+        credit_limit: int,
+    ) -> dict:
+        card_plans = plans_by_card.get(cid, [])
+        own_debt = sum(
+            int(p["valor_cuota"]) * int(p["cuotas_pendientes"])
+            for p in card_plans
+            if p["tx_type"] != "terceros"
+        )
+        tp_debt = sum(
+            int(p["valor_cuota"]) * int(p["cuotas_pendientes"])
+            for p in card_plans
+            if p["tx_type"] == "terceros"
+        )
+        inst_rem = own_debt + tp_debt
+        next_cycle_inst = sum(
+            int(p["valor_cuota"])
+            for p in card_plans
+            if p["billing_cycle"] <= first_target_month <= p["end_month"]
+        )
+        cur_1c = _card_current_1c(cid)
+        used = cur_1c + inst_rem
+        avail = (credit_limit - used) if credit_limit > 0 else None
+        util_pct = round((used / credit_limit) * 100, 1) if credit_limit > 0 else 0.0
+        return {
+            "credit_card_id": cid,
+            "name": name,
+            "bank": bank,
+            "last4": last4,
+            "color": color,
+            "is_active": int(is_active),
+            "credit_limit": credit_limit,
+            "current_cycle_1c": cur_1c,
+            "own_installments_debt": own_debt,
+            "third_party_installments_debt": tp_debt,
+            "installments_remaining": inst_rem,
+            "used_limit": used,
+            "available_limit": avail,
+            "utilization_pct": util_pct,
+            "next_cycle_installments": next_cycle_inst,
+            "active_plans_count": len(card_plans),
+            "period_spent": 0,
+        }
+
+    result: list[dict] = []
+    for cr in card_rows:
+        entry = _build_entry(
+            cid=int(cr["id"]),
+            name=cr["name"],
+            bank=cr["bank"] or "",
+            last4=cr["last4"],
+            color=cr["color"] or "#ef4444",
+            is_active=int(cr["is_active"]),
+            credit_limit=int(cr["credit_limit"] or 0),
+        )
+        if credit_card_id is not None or entry["is_active"] == 1 or entry["used_limit"] > 0 or entry["active_plans_count"] > 0:
+            result.append(entry)
+
+    if credit_card_id is None:
+        unassigned = _build_entry(
+            cid=None,
+            name="Sin tarjeta asignada",
+            bank="",
+            last4=None,
+            color="#64748b",
+            is_active=1,
+            credit_limit=0,
+        )
+        if unassigned["used_limit"] > 0 or unassigned["active_plans_count"] > 0:
+            result.append(unassigned)
+
+    return result

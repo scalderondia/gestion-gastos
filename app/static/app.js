@@ -43,6 +43,7 @@ const state = {
   transactions: [],
   projections: null,
   projScenario: "plan",
+  projCreditCardId: "all",
   projVarCatsExpanded: false,
   netWorth: null,
   selectedProjMonth: null,
@@ -137,6 +138,7 @@ function buildHistorySnapshot(modal = null) {
       search: state.txFilters.search || "",
     },
     projScenario: state.projScenario || "plan",
+    projCreditCardId: state.projCreditCardId || "all",
   };
 }
 
@@ -171,6 +173,7 @@ function buildHashFromSnapshot(snap) {
     if (snap.cameFromDash) p.set("from", snap.returnTab === "history" ? "history" : "dashboard");
   } else if (tab === "projections") {
     if (snap.projScenario && snap.projScenario !== "plan") p.set("scenario", snap.projScenario);
+    if (snap.projCreditCardId && snap.projCreditCardId !== "all") p.set("cc", snap.projCreditCardId);
   }
   const qs = p.toString();
   return qs ? `#${tab}?${qs}` : `#${tab}`;
@@ -223,6 +226,7 @@ function parseHashToSnapshot(hashStr) {
     }
   } else if (tab === "projections") {
     snap.projScenario = p.get("scenario") || "plan";
+    snap.projCreditCardId = p.get("cc") || "all";
   }
   return snap;
 }
@@ -272,6 +276,7 @@ function applySnapshotToState(snap) {
     };
   }
   if (snap.projScenario) state.projScenario = snap.projScenario;
+  if (snap.projCreditCardId) state.projCreditCardId = snap.projCreditCardId;
   state.cameFromDash = Boolean(snap.cameFromDash);
   state.returnTab = snap.returnTab || "dashboard";
 }
@@ -308,6 +313,8 @@ function syncFilterControlsFromState() {
     if (el) el.value = val;
   };
   setVal("dashCreditCardSelect", state.dash.creditCardId || "all");
+  setVal("histCreditCardSelect", state.dash.creditCardId || "all");
+  setVal("projCreditCardSelect", state.projCreditCardId || "all");
   setVal("txAccountSelect", state.txFilters.accountType || "all");
   setVal("txCreditCardSelect", state.txFilters.creditCardId || "all");
   setVal("txTypeSelect", state.txFilters.txType || "all");
@@ -522,6 +529,22 @@ function populateCreditCardSelects() {
       : "all";
   }
 
+  const histCc = document.getElementById("histCreditCardSelect");
+  if (histCc) {
+    histCc.innerHTML = filterOpts;
+    histCc.value = [...histCc.options].some((o) => o.value === String(state.dash.creditCardId))
+      ? String(state.dash.creditCardId)
+      : "all";
+  }
+
+  const projCc = document.getElementById("projCreditCardSelect");
+  if (projCc) {
+    projCc.innerHTML = filterOpts;
+    projCc.value = [...projCc.options].some((o) => o.value === String(state.projCreditCardId))
+      ? String(state.projCreditCardId)
+      : "all";
+  }
+
   const txCc = document.getElementById("txCreditCardSelect");
   if (txCc) {
     txCc.innerHTML = `<option value="all">Todas</option>` +
@@ -625,6 +648,13 @@ function syncSharedFilterButtons() {
       b.classList.toggle("active", b.dataset.val === state.dash[key]);
     });
   });
+  const ccVal = String(state.dash.creditCardId || "all");
+  ["dashCreditCardSelect", "histCreditCardSelect"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && [...el.options].some((o) => o.value === ccVal)) {
+      el.value = ccVal;
+    }
+  });
 }
 
 function syncMonthSelects(months, selectedMonth, { preserveTxMonth = false } = {}) {
@@ -672,11 +702,14 @@ async function loadDashboard() {
     account_type: accountType || "all",
   });
   if (creditCardId && creditCardId !== "all") qs.set("credit_card_id", creditCardId);
+  const nwQs = new URLSearchParams();
+  if (creditCardId && creditCardId !== "all") nwQs.set("credit_card_id", creditCardId);
+  const nwUrl = nwQs.toString() ? `/api/analytics/net-worth?${nwQs}` : "/api/analytics/net-worth";
   let data, nw;
   try {
     [data, nw] = await Promise.all([
       api(`/api/analytics/summary?${qs}`),
-      api("/api/analytics/net-worth").catch(() => null),
+      api(nwUrl).catch(() => null),
     ]);
   } catch (err) {
     toast(err.message || "Error al cargar resumen", true);
@@ -705,6 +738,7 @@ async function loadDashboard() {
   updateUncategorizedBadge(data.kpis.total_uncategorized_count ?? data.kpis.uncategorized_count);
   loadMonthClosing(data.selected_month, data.kpis, data.month_forecast);
   renderKPIs(data.kpis);
+  renderCreditCardsBreakdown(data.credit_cards_breakdown || [], creditCardId, accountType);
   renderBudgetBars(data.by_category);
   renderTotalSpentByCategory(data.by_category, data.kpis.own_spent);
   renderTopExpenses(data.top_expenses);
@@ -718,8 +752,69 @@ async function loadDashboard() {
   if (detGrid) detGrid.style.order = state.dash.accountType === "debit_checking" ? "-1" : "5";
   document.getElementById("monthClosingCard").style.order = "-2";
   document.getElementById("kpiGrid").style.order = "-1";
+  const ccCard = document.getElementById("dashCreditCardsCard");
+  if (ccCard) ccCard.style.order = "-1";
   const healthCard = document.getElementById("monthHealthCard");
   if (healthCard) healthCard.style.order = "0";
+}
+
+function renderCreditCardsBreakdown(cards, selectedCardId, accountType) {
+  const cardEl = document.getElementById("dashCreditCardsCard");
+  const gridEl = document.getElementById("dashCreditCardsGrid");
+  if (!cardEl || !gridEl) return;
+
+  const show = Array.isArray(cards) && cards.length > 1 && (accountType === "all" || accountType === "credit_cmr");
+  if (!show) {
+    cardEl.classList.add("hidden");
+    gridEl.innerHTML = "";
+    return;
+  }
+
+  cardEl.classList.remove("hidden");
+  gridEl.innerHTML = cards
+    .map((c) => {
+      const hasId = c.credit_card_id != null;
+      const isActive = hasId && String(c.credit_card_id) === String(selectedCardId);
+      const color = c.color || "#4f46e5";
+      const pct = Number(c.utilization_pct || 0);
+      const barColor = pct > 90 ? "#e11d48" : pct >= 70 ? "#f59e0b" : color;
+      const limit = Number(c.credit_limit || 0);
+      const used = Number(c.used_limit || 0);
+      const avail = c.available_limit != null ? Number(c.available_limit) : null;
+      const titleLabel = c.last4 ? `${c.name} (#${c.last4})` : c.name;
+      return `
+        <div class="cc-breakdown-card${isActive ? " active" : ""}" style="--cc-color:${esc(color)}" ${hasId ? `data-cc-id="${c.credit_card_id}"` : ""}>
+          <div class="cc-breakdown-head">
+            <div class="cc-breakdown-title">
+              <span class="cc-dot" style="background:${esc(color)}"></span>
+              <div>
+                <div class="cc-name">${esc(titleLabel)}</div>
+                ${c.bank ? `<div class="cc-bank">${esc(c.bank)}</div>` : ""}
+              </div>
+            </div>
+            ${limit > 0 ? `<span class="pill ${pct > 90 ? "pill-over" : pct >= 70 ? "pill-warn" : "pill-info"}">${pct.toFixed(1)}%</span>` : ""}
+          </div>
+          ${limit > 0 ? `<div class="progress-track" style="margin:6px 0 8px;"><div class="progress-fill" style="width:${Math.min(pct, 100)}%;background:${barColor}"></div></div>` : ""}
+          <div class="cc-breakdown-metrics">
+            <div><span>Gasto mes</span><strong>${fmtCLP(c.period_spent || 0)}</strong></div>
+            <div><span>Usado</span><strong>${fmtCLP(used)}${limit > 0 ? ` / ${fmtCLP(limit)}` : ""}</strong></div>
+            <div><span>Disponible</span><strong>${avail != null ? fmtCLP(avail) : "—"}</strong></div>
+            <div><span>Cuotas</span><strong>${fmtCLP(c.installments_remaining || 0)}</strong></div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  gridEl.querySelectorAll(".cc-breakdown-card[data-cc-id]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const id = el.dataset.ccId;
+      state.dash.creditCardId = String(state.dash.creditCardId) === String(id) ? "all" : String(id);
+      syncSharedFilterButtons();
+      replaceHistoryState();
+      loadDashboard();
+    });
+  });
 }
 
 async function loadHistory() {
@@ -1169,7 +1264,20 @@ function renderKPIs(k) {
   if (state.dash.accountType === "debit_checking") {
     const totalOut = k.debit_spent + k.transfers_total + k.payments_total;
     const netFlow = k.income_total - totalOut;
-    document.getElementById("kpiGrid").innerHTML = `
+    const ccId = state.dash.creditCardId;
+  const allCards = state.creditCards || [];
+  const activeCards = allCards.filter((c) => Number(c.is_active) === 1);
+  const selectedCard = (ccId && ccId !== "all")
+    ? allCards.find((c) => String(c.id) === String(ccId))
+    : null;
+  const singleTargetCard = !selectedCard && activeCards.length === 1 ? activeCards[0] : null;
+  const targetCard = selectedCard || singleTargetCard;
+  const isMultiCardAll = !selectedCard && activeCards.length > 1;
+  const limitBtnLabel = isMultiCardAll
+    ? "Gestionar"
+    : (limit > 0 ? "Editar cupo" : "Configurar");
+
+  document.getElementById("kpiGrid").innerHTML = `
       <div class="kpi-card">
         <div class="kpi-label">
           <span>Saldo Disponible</span>
@@ -1270,6 +1378,19 @@ function renderKPIs(k) {
     </div>
   `;
 
+  const ccId = state.dash.creditCardId;
+  const allCards = state.creditCards || [];
+  const activeCards = allCards.filter((c) => Number(c.is_active) === 1);
+  const selectedCard = (ccId && ccId !== "all")
+    ? allCards.find((c) => String(c.id) === String(ccId))
+    : null;
+  const singleTargetCard = !selectedCard && activeCards.length === 1 ? activeCards[0] : null;
+  const targetCard = selectedCard || singleTargetCard;
+  const isMultiCardAll = !selectedCard && activeCards.length > 1;
+  const limitBtnLabel = isMultiCardAll
+    ? "Gestionar"
+    : (limit > 0 ? "Editar cupo" : "Configurar");
+
   document.getElementById("kpiGrid").innerHTML = `
     <div class="kpi-card">
       <div class="kpi-label">
@@ -1295,8 +1416,13 @@ function renderKPIs(k) {
 
     <div class="kpi-card">
       <div class="kpi-label">
-        <span>Cupo Tarjeta CMR</span>
-        <button type="button" class="btn btn-secondary btn-sm" id="editCmrLimitInlineBtn" style="padding:2px 8px;font-size:11px;">${limit > 0 ? "Editar cupo" : "Configurar"}</button>
+        <span>${(() => {
+          if (selectedCard) return `Cupo ${esc(selectedCard.name)}`;
+          return (state.dash.data?.credit_cards_breakdown || []).length > 1 || activeCards.length > 1
+            ? "Cupo Tarjetas de Crédito"
+            : "Cupo Tarjeta CMR";
+        })()}</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="editCmrLimitInlineBtn" style="padding:2px 8px;font-size:11px;">${limitBtnLabel}</button>
       </div>
       <div class="kpi-value" style="color:${availCmr !== null && availCmr < 0 ? "#e11d48" : "#4f46e5"}">${limit > 0 ? fmtCLP(availCmr) : fmtCLP(used)}</div>
       ${limit > 0 ? `<div class="progress-track"><div class="progress-fill" style="width:${Math.min(pctCmr, 100)}%;background:${barColorCmr}"></div></div>` : ""}
@@ -1309,20 +1435,55 @@ function renderKPIs(k) {
   `;
 
   document.getElementById("editCmrLimitInlineBtn").addEventListener("click", async () => {
-    const valStr = prompt("Ingresa el cupo total de tu Tarjeta CMR (en pesos CLP, sin puntos):", limit > 0 ? String(limit) : "");
+    if (isMultiCardAll) {
+      switchTab("settings");
+      toast("Selecciona una tarjeta en el filtro o edita su cupo en Tarjetas de Crédito");
+      return;
+    }
+    const cardLabel = targetCard ? targetCard.name : "Tarjeta CMR";
+    const valStr = prompt(
+      `Ingresa el cupo total de ${cardLabel} (en pesos CLP, sin puntos):`,
+      limit > 0 ? String(limit) : ""
+    );
     if (valStr === null) return;
-    const cleaned = Number(valStr.replace(/[^\d]/g, ""));
+    const digits = valStr.replace(/[^\d]/g, "");
+    if (!digits) {
+      toast("Monto inválido", true);
+      return;
+    }
+    const cleaned = Number(digits);
     if (!Number.isFinite(cleaned) || cleaned < 0) {
       toast("Monto inválido", true);
       return;
     }
-    await api("/api/settings", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cmr_credit_limit: cleaned }),
-    });
-    toast("Cupo CMR actualizado");
-    loadDashboard();
+    try {
+      if (targetCard) {
+        await api(`/api/credit-cards/${targetCard.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ credit_limit: cleaned }),
+        });
+        if (activeCards.length <= 1) {
+          await api("/api/settings", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cmr_credit_limit: cleaned }),
+          });
+        }
+        await loadCreditCards();
+        toast(`Cupo de ${targetCard.name} actualizado`);
+      } else {
+        await api("/api/settings", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cmr_credit_limit: cleaned }),
+        });
+        toast("Cupo CMR actualizado");
+      }
+      loadDashboard();
+    } catch (err) {
+      toast(err.message || "Error al actualizar cupo", true);
+    }
   });
 }
 
@@ -3338,11 +3499,23 @@ async function loadProjections() {
   const monthsAhead = document.getElementById("projHorizonSelect").value;
   const titular = document.getElementById("projTitularSelect").value;
   const scenario = state.projScenario || "plan";
+  const creditCardId = state.projCreditCardId || document.getElementById("projCreditCardSelect")?.value || "all";
+  const projQs = new URLSearchParams({
+    months_ahead: monthsAhead,
+    titular,
+    scenario,
+  });
+  const nwQs = new URLSearchParams();
+  if (creditCardId && creditCardId !== "all") {
+    projQs.set("credit_card_id", creditCardId);
+    nwQs.set("credit_card_id", creditCardId);
+  }
+  const nwUrl = nwQs.toString() ? `/api/analytics/net-worth?${nwQs}` : "/api/analytics/net-worth";
   let data, nw;
   try {
     [data, nw] = await Promise.all([
-      api(`/api/projections?months_ahead=${monthsAhead}&titular=${titular}&scenario=${scenario}`),
-      api("/api/analytics/net-worth"),
+      api(`/api/projections?${projQs}`),
+      api(nwUrl),
     ]);
   } catch (err) {
     toast(err.message || "Error al cargar proyecciones", true);
@@ -3366,6 +3539,7 @@ async function loadProjections() {
   }
 
   renderNetWorth(nw);
+  renderProjCreditCardsBreakdown(data.by_card || []);
   renderProjectionChart(data.months);
   renderFixedItems(data.fixed_expenses || [], data.active_fixed_total || 0, "fixedExpensesList", "fixedTotalSub");
   renderFixedItems(data.variable_expenses || [], data.active_variable_total || 0, "variableExpensesList", "variableTotalSub");
@@ -3401,9 +3575,16 @@ function renderNetWorth(nw) {
       <div class="closing-box-sub" style="color:#15803d;">Débito ${fmtCLP(a.debit_balance)} · MP ${fmtCLP(a.mercado_pago_balance)} · Fintual ${fmtCLP(a.fintual_balance)}${(a.cash_balance || 0) !== 0 ? ` · Efec. ${fmtCLP(a.cash_balance)}` : ""}</div>
     </div>
     <div class="closing-box" style="background:#fff1f2;border:1px solid #fecdd3;">
-      <div class="closing-box-label" style="color:#9f1239;">Pasivos CMR</div>
+      <div class="closing-box-label" style="color:#9f1239;">Pasivos Tarjetas</div>
       <div class="closing-box-val" style="color:#be123c;">−${fmtCLP(l.total_liabilities || 0)}</div>
       <div class="closing-box-sub" style="color:#be123c;">Propias ${fmtCLP(l.own_installments_debt)}${(l.third_party_installments_debt || 0) > 0 ? ` · Terceros ${fmtCLP(l.third_party_installments_debt)}` : ""} · Ciclo 1c ${fmtCLP(l.cmr_current_1c)}</div>
+      ${(l.by_card || []).length > 1
+        ? `<div class="nw-card-breakdown">${l.by_card.map((c) => `
+            <div class="nw-card-row">
+              <span><i class="cc-dot" style="background:${esc(c.color || "#64748b")}"></i>${esc(c.last4 ? `${c.name} #${c.last4}` : c.name)}</span>
+              <strong>${fmtCLP(c.used_limit || 0)}</strong>
+            </div>`).join("")}</div>`
+        : ""}
     </div>
     <div class="closing-box" style="background:#eff6ff;border:1px solid #bfdbfe;">
       <div class="closing-box-label" style="color:#1e40af;">Patrimonio Neto</div>
@@ -3419,6 +3600,48 @@ function renderNetWorth(nw) {
       <div class="closing-box-sub" style="color:#64748b;">${efPct}% de tu colchón objetivo en activos líquidos</div>
     </div>
   `;
+}
+
+function renderProjCreditCardsBreakdown(byCard) {
+  const el = document.getElementById("projCreditCardsBreakdown");
+  if (!el) return;
+  if (!Array.isArray(byCard) || byCard.length === 0) {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  el.classList.remove("hidden");
+  el.innerHTML = byCard
+    .map((c) => {
+      const color = c.color || "#4f46e5";
+      const pct = Number(c.utilization_pct || 0);
+      const barColor = pct > 90 ? "#e11d48" : pct >= 70 ? "#f59e0b" : color;
+      const limit = Number(c.credit_limit || 0);
+      const used = Number(c.used_limit || 0);
+      const titleLabel = c.last4 ? `${c.name} (#${c.last4})` : c.name;
+      return `
+        <div class="cc-breakdown-card" style="--cc-color:${esc(color)};cursor:default;">
+          <div class="cc-breakdown-head">
+            <div class="cc-breakdown-title">
+              <span class="cc-dot" style="background:${esc(color)}"></span>
+              <div>
+                <div class="cc-name">${esc(titleLabel)}</div>
+                ${c.bank ? `<div class="cc-bank">${esc(c.bank)}</div>` : ""}
+              </div>
+            </div>
+            ${limit > 0 ? `<span class="pill ${pct > 90 ? "pill-over" : pct >= 70 ? "pill-warn" : "pill-info"}">${pct.toFixed(1)}%</span>` : ""}
+          </div>
+          ${limit > 0 ? `<div class="progress-track" style="margin:6px 0 8px;"><div class="progress-fill" style="width:${Math.min(pct, 100)}%;background:${barColor}"></div></div>` : ""}
+          <div class="cc-breakdown-metrics">
+            <div><span>Usado / Cupo</span><strong>${fmtCLP(used)}${limit > 0 ? ` / ${fmtCLP(limit)}` : ""}</strong></div>
+            <div><span>Cuotas pend.</span><strong>${fmtCLP(c.installments_remaining || 0)}</strong></div>
+            <div><span>Próx. ciclo</span><strong>${fmtCLP(c.next_cycle_installments || 0)}</strong></div>
+            <div><span>Planes activos</span><strong>${c.active_plans_count || 0}</strong></div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
 }
 
 const MONTH_SHORT = ["", "Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
@@ -4089,7 +4312,7 @@ function selectProjMonth(ym) {
               .map(
                 (it) => `
                 <tr>
-                  <td><strong>${esc(it.description)}</strong> <span style="color:#64748b">(${it.purchase_date})</span></td>
+                  <td><strong>${esc(it.description)}</strong> <span style="color:#64748b">(${it.purchase_date})</span>${it.credit_card_name ? ` <span class="cc-badge"><i class="cc-dot" style="background:${esc(it.credit_card_color || "#64748b")}"></i>${esc(it.credit_card_last4 ? `${it.credit_card_name} #${it.credit_card_last4}` : it.credit_card_name)}</span>` : ""}</td>
                   <td><span class="pill ${it.tx_type === "terceros" ? "pill-teal" : "pill-info"}">${it.tx_type === "terceros" ? "Terceros" : "Propio"}</span></td>
                   <td>${it.tx_type === "terceros" ? esc(it.third_party_name || "Por cobrar") : esc(it.category_name || "Sin categorizar")}</td>
                   <td class="num">${it.cuota_actual_en_mes} / ${it.cuotas_pendientes_base}</td>
@@ -4225,7 +4448,7 @@ function renderActivePlans(plans, totalActiveInterest = 0) {
       <tr data-plan-id="${p.id}">
         <td>${p.purchase_date}</td>
         <td>
-          <strong>${esc(p.description)}</strong>
+          <strong>${esc(p.description)}</strong>${p.credit_card_name ? ` <span class="cc-badge"><i class="cc-dot" style="background:${esc(p.credit_card_color || "#64748b")}"></i>${esc(p.credit_card_last4 ? `${p.credit_card_name} #${p.credit_card_last4}` : p.credit_card_name)}</span>` : ""}
           <div class="tx-note-wrap">${p.notes
             ? `<button type="button" class="tx-note-chip" title="Clic para editar nota (se aplica a todas las cuotas)">🏷 ${esc(p.notes)}</button>`
             : `<button type="button" class="tx-note-add" title="Agregar etiqueta para recordar qué compra es">+ Nota</button>`}</div>
@@ -4850,8 +5073,16 @@ async function init() {
 
   document.getElementById("dashCreditCardSelect")?.addEventListener("change", (e) => {
     state.dash.creditCardId = e.target.value || "all";
+    syncSharedFilterButtons();
     replaceHistoryState();
     loadDashboard();
+  });
+
+  document.getElementById("histCreditCardSelect")?.addEventListener("change", (e) => {
+    state.dash.creditCardId = e.target.value || "all";
+    syncSharedFilterButtons();
+    replaceHistoryState();
+    loadHistory();
   });
 
   // Transactions filters
@@ -5004,6 +5235,11 @@ async function init() {
   });
   document.getElementById("projHorizonSelect").addEventListener("change", loadProjections);
   document.getElementById("projTitularSelect").addEventListener("change", loadProjections);
+  document.getElementById("projCreditCardSelect")?.addEventListener("change", (e) => {
+    state.projCreditCardId = e.target.value || "all";
+    replaceHistoryState();
+    loadProjections();
+  });
   document.getElementById("newFixedForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     await api("/api/fixed-expenses", {
@@ -5296,6 +5532,16 @@ async function init() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cmr_credit_limit: val }),
     });
+    const activeCards = (state.creditCards || []).filter((c) => Number(c.is_active) === 1);
+    if (activeCards.length === 1) {
+      await api(`/api/credit-cards/${activeCards[0].id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credit_limit: val }),
+      });
+      await loadCreditCards();
+      renderCreditCardsManager();
+    }
     toast("Cupo CMR guardado");
     loadDashboard();
   });

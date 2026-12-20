@@ -22,6 +22,7 @@ from app.projections import (
     _applies_to_month,
     add_months,
     build_installment_projections,
+    compute_credit_cards_usage,
     get_plan_variable_expenses,
     resolve_salary_billing_cycle,
     sync_variable_expenses_from_history,
@@ -1884,7 +1885,7 @@ def _get_duplicate_installment_ids_for_monto(conn) -> set[int]:
     rows = conn.execute(
         """
         SELECT id, billing_cycle, purchase_date, titular_adicional,
-               monto, valor_cuota, cuotas_pendientes
+               monto, valor_cuota, cuotas_pendientes, credit_card_id
         FROM transactions
         WHERE account_type = 'credit_cmr'
           AND tx_type NOT IN ('pago_tarjeta', 'pago_anticipado')
@@ -1902,10 +1903,12 @@ def _get_duplicate_installment_ids_for_monto(conn) -> set[int]:
             continue
         m_val = int(r["monto"] or 0)
         vc_val = int(r["valor_cuota"] or 0)
+        cid_val = r["credit_card_id"]
         matched = None
         for g in groups:
             if (
-                r["billing_cycle"] not in g["cycles"]
+                g["credit_card_id"] == cid_val
+                and r["billing_cycle"] not in g["cycles"]
                 and g["monto"] == m_val
                 and g["titular"] == r["titular_adicional"]
                 and abs(g["valor_cuota"] - vc_val) <= 10
@@ -1918,6 +1921,7 @@ def _get_duplicate_installment_ids_for_monto(conn) -> set[int]:
             skip_ids.add(int(r["id"]))
         else:
             groups.append({
+                "credit_card_id": cid_val,
                 "cycles": {r["billing_cycle"]},
                 "purchase_date": d,
                 "monto": m_val,
@@ -2010,6 +2014,7 @@ def analytics_summary(
                 "income_items": [],
                 "monthly_history": [],
                 "top_expenses": [],
+                "credit_cards_breakdown": [],
             }
 
         skip_monto_ids: set[int] = (
@@ -2569,7 +2574,6 @@ def analytics_summary(
         ).fetchone()[0]
 
         settings = _read_settings(conn)
-        cmr_credit_limit = settings["cmr_credit_limit"]
 
         def _wallet_balance(acct: str, init_val: int) -> int:
             net_row = conn.execute(
@@ -2587,31 +2591,24 @@ def analytics_summary(
         mercado_pago_balance = _wallet_balance("mercado_pago", settings["initial_balance_mercado_pago"])
         cash_balance = _wallet_balance("cash", settings["initial_balance_cash"])
 
-        latest_cmr_cycle = conn.execute(
-            "SELECT MAX(billing_cycle) FROM transactions WHERE account_type='credit_cmr'"
-        ).fetchone()[0]
-        cmr_credit_used = 0
-        if latest_cmr_cycle:
-            one_shot_sum = conn.execute(
-                """
-                SELECT COALESCE(SUM(
-                    CASE
-                        WHEN tx_type = 'pago_anticipado' THEN -ABS(valor_cuota)
-                        ELSE valor_cuota
-                    END
-                ), 0) FROM transactions
-                WHERE account_type = 'credit_cmr'
-                  AND billing_cycle = ?
-                  AND cuotas_pendientes = 0
-                  AND tx_type != 'pago_tarjeta'
-                """,
-                (latest_cmr_cycle,),
-            ).fetchone()[0]
-            proj = build_installment_projections(conn, reference_cycle=latest_cmr_cycle, months_ahead=1)
-            installments_remaining = sum(
-                int(p["valor_cuota"]) * int(p["cuotas_pendientes"]) for p in proj["active_plans"]
-            )
-            cmr_credit_used = int(one_shot_sum or 0) + installments_remaining
+        by_card = compute_credit_cards_usage(conn, credit_card_id=credit_card_id)
+        period_spent_by_card: dict[int | None, int] = defaultdict(int)
+        for r in tx_rows:
+            if (
+                r["account_type"] == "credit_cmr"
+                and r["tx_type"] == "gasto"
+                and not r["exclude_from_summary"]
+            ):
+                period_spent_by_card[r["credit_card_id"]] += int(r["effective_amount"] or 0)
+        for c in by_card:
+            c["period_spent"] = period_spent_by_card.get(c["credit_card_id"], 0)
+
+        cmr_credit_used = sum(int(c["used_limit"]) for c in by_card)
+        cards_limit_sum = sum(int(c["credit_limit"]) for c in by_card)
+        if cards_limit_sum > 0 or credit_card_id is not None:
+            cmr_credit_limit = cards_limit_sum
+        else:
+            cmr_credit_limit = settings["cmr_credit_limit"]
 
         projected_cmr_own = 0
         projected_cmr_third_party = 0
@@ -2627,6 +2624,7 @@ def analytics_summary(
                 reference_cycle=add_months(selected_month, -1),
                 months_ahead=1,
                 titular_filter=titular,
+                credit_card_id=credit_card_id,
             )
             bucket_sel = next((b for b in proj_sel["months"] if b["month"] == selected_month), None)
             if bucket_sel:
@@ -2697,6 +2695,7 @@ def analytics_summary(
             "monthly_history": list(hist_map.values()),
             "current_month": _dt.now().strftime("%Y-%m"),
             "top_expenses": top_expenses,
+            "credit_cards_breakdown": by_card,
         }
 
 
@@ -2917,6 +2916,7 @@ def analytics_category_matrix(
         "closed_months": closed_months,
         "partial_months": partial_months,
         "current_month": current_cal_month,
+        "credit_card_id": credit_card_id,
         "month_totals": {m: month_totals.get(m, 0) for m in months},
         "total_budget": total_budget,
         "grand_total": grand_total,
@@ -2934,6 +2934,7 @@ def get_projections(
     titular: Literal["all", "Titular", "Adicional"] = "all",
     reference_cycle: str | None = None,
     scenario: Literal["plan", "history"] = "plan",
+    credit_card_id: int | None = None,
 ):
     with get_conn() as conn:
         return build_installment_projections(
@@ -2942,13 +2943,14 @@ def get_projections(
             months_ahead=months_ahead,
             titular_filter=titular,
             scenario=scenario,
+            credit_card_id=credit_card_id,
         )
 
 
 @app.get("/api/analytics/net-worth")
-def get_net_worth():
+def get_net_worth(credit_card_id: int | None = None):
     with get_conn() as conn:
-        return compute_net_worth(conn)
+        return compute_net_worth(conn, credit_card_id=credit_card_id)
 
 
 @app.get("/api/rules/suggestions")
