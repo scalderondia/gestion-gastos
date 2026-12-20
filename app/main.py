@@ -649,6 +649,19 @@ async def upload_pdf(
         uncategorized_new = 0
         new_items: list[dict] = []
 
+        def _card_dedup_key(tx_item) -> str:
+            if resolved_card_id is None:
+                return tx_item.dedup_key
+            return make_dedup_key(
+                tx_item.purchase_date,
+                tx_item.description_raw,
+                tx_item.titular_adicional,
+                tx_item.monto,
+                tx_item.valor_cuota,
+                tx_item.occurrence_index,
+                credit_card_id=resolved_card_id,
+            )
+
         # Pasada 1: coincidencias exactas (dedup_key o cuotas en el mismo ciclo).
         # Consumimos sus IDs antes de reconciliar compras pendientes (*), para no mezclar
         # compras ya registradas con compras nuevas similares en fechas cercanas.
@@ -656,14 +669,17 @@ async def upload_pdf(
         unmatched_txs = []
 
         for tx in statement.transactions:
+            card_dedup_key = _card_dedup_key(tx)
             if tx.cuotas_pendientes >= 1:
                 existing = conn.execute(
                     """
                     SELECT id, cuotas_pendientes, billing_cycle FROM transactions
                     WHERE account_type = 'credit_cmr'
+                      AND credit_card_id IS ?
                       AND billing_cycle = ?
                       AND (
                         dedup_key = ?
+                        OR dedup_key = ?
                         OR (
                           cuotas_pendientes >= 1
                           AND monto = ?
@@ -676,7 +692,9 @@ async def upload_pdf(
                     ORDER BY id DESC LIMIT 1
                     """,
                     (
+                        resolved_card_id,
                         tx.billing_cycle,
+                        card_dedup_key,
                         tx.dedup_key,
                         tx.monto,
                         tx.titular_adicional,
@@ -687,8 +705,12 @@ async def upload_pdf(
                 ).fetchone()
             else:
                 existing = conn.execute(
-                    "SELECT id, cuotas_pendientes, billing_cycle FROM transactions WHERE dedup_key = ?",
-                    (tx.dedup_key,),
+                    """
+                    SELECT id, cuotas_pendientes, billing_cycle FROM transactions
+                    WHERE dedup_key = ? OR (dedup_key = ? AND credit_card_id IS ?)
+                    LIMIT 1
+                    """,
+                    (card_dedup_key, tx.dedup_key, resolved_card_id),
                 ).fetchone()
 
             if existing:
@@ -714,14 +736,14 @@ async def upload_pdf(
             unmatched_txs.append(tx)
 
         def _apply_pending_upgrade(best_cand_row, incoming_tx) -> None:
-            new_dedup_key = incoming_tx.dedup_key
+            new_dedup_key = _card_dedup_key(incoming_tx)
             key_collision = conn.execute(
                 "SELECT 1 FROM transactions WHERE dedup_key = ? AND id != ?",
                 (new_dedup_key, best_cand_row["id"]),
             ).fetchone()
             if key_collision:
                 new_dedup_key = hashlib.sha256(
-                    f"{incoming_tx.billing_cycle}|{best_cand_row['id']}|{incoming_tx.dedup_key}".encode("utf-8")
+                    f"{incoming_tx.billing_cycle}|{best_cand_row['id']}|{new_dedup_key}".encode("utf-8")
                 ).hexdigest()[:32]
 
             if best_cand_row["categorized_by"] == "uncategorized":
@@ -815,6 +837,7 @@ async def upload_pdf(
                            monto, valor_cuota, categorized_by
                     FROM transactions
                     WHERE account_type = 'credit_cmr'
+                      AND credit_card_id IS ?
                       AND billing_cycle = ?
                       AND cuotas_pendientes = 0
                       AND monto = ?
@@ -824,6 +847,7 @@ async def upload_pdf(
                     ORDER BY purchase_date ASC, id ASC
                     """,
                     (
+                        resolved_card_id,
                         tx.billing_cycle,
                         tx.monto,
                         tx.valor_cuota,
@@ -887,6 +911,7 @@ async def upload_pdf(
                            monto, valor_cuota, categorized_by
                     FROM transactions
                     WHERE account_type = 'credit_cmr'
+                      AND credit_card_id IS ?
                       AND billing_cycle = ?
                       AND cuotas_pendientes = 0
                       AND monto > 0
@@ -896,6 +921,7 @@ async def upload_pdf(
                     ORDER BY purchase_date ASC, id ASC
                     """,
                     (
+                        resolved_card_id,
                         tx.billing_cycle,
                         tx.titular_adicional,
                         tx.purchase_date,
@@ -955,7 +981,7 @@ async def upload_pdf(
         # Pasada 3: inserción de movimientos realmente nuevos.
         for tx in to_insert_txs:
 
-            store_dedup_key = tx.dedup_key
+            store_dedup_key = _card_dedup_key(tx)
             if tx.cuotas_pendientes >= 1:
                 collision = conn.execute(
                     "SELECT 1 FROM transactions WHERE dedup_key = ?",
@@ -963,7 +989,7 @@ async def upload_pdf(
                 ).fetchone()
                 if collision:
                     store_dedup_key = hashlib.sha256(
-                        f"{tx.billing_cycle}|{tx.dedup_key}".encode("utf-8")
+                        f"{tx.billing_cycle}|{store_dedup_key}".encode("utf-8")
                     ).hexdigest()[:32]
 
             inherited = None
@@ -974,6 +1000,7 @@ async def upload_pdf(
                            COALESCE(exclude_from_summary, 0) AS exclude_from_summary, notes
                     FROM transactions
                     WHERE account_type = 'credit_cmr'
+                      AND credit_card_id IS ?
                       AND billing_cycle != ?
                       AND monto = ?
                       AND titular_adicional = ?
@@ -986,6 +1013,7 @@ async def upload_pdf(
                     LIMIT 1
                     """,
                     (
+                        resolved_card_id,
                         tx.billing_cycle,
                         tx.monto,
                         tx.titular_adicional,
@@ -1547,6 +1575,7 @@ def create_manual_transaction(payload: ManualTransactionCreate):
             monto_val,
             valor_cuota,
             occ,
+            credit_card_id=resolved_card_id,
         )
         cat_by = "manual" if (payload.category_id or payload.tx_type != "gasto") else "uncategorized"
         cur = conn.execute(

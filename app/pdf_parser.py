@@ -116,15 +116,19 @@ def make_dedup_key(
     monto: int,
     valor_cuota: int,
     occurrence_index: int,
+    credit_card_id: int | None = None,
 ) -> str:
-    base = "|".join([
+    parts = [
         purchase_date,
         canonical_for_key(description_raw),
         titular_adicional.strip().lower(),
         str(monto),
         str(valor_cuota),
         str(occurrence_index),
-    ])
+    ]
+    if credit_card_id is not None:
+        parts.append(f"cc:{credit_card_id}")
+    base = "|".join(parts)
     return hashlib.sha256(base.encode("utf-8")).hexdigest()[:32]
 
 

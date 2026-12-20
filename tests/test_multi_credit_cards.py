@@ -368,3 +368,54 @@ def test_manual_transaction_links_to_credit_card(client: TestClient):
     filtered = client.get(f"/api/transactions?month=2026-11&credit_card_id={card['id']}").json()
     assert len(filtered) == 1
     assert filtered[0]["id"] == tx["id"]
+
+
+def test_identical_statements_for_different_cards_do_not_collide(client: TestClient):
+    card_a = client.post(
+        "/api/credit-cards",
+        json={"name": "CMR Uno", "bank": "Falabella", "last4": "1111", "credit_limit": 2000000},
+    ).json()
+    card_b = client.post(
+        "/api/credit-cards",
+        json={"name": "CMR Dos", "bank": "Falabella", "last4": "2222", "credit_limit": 2000000},
+    ).json()
+
+    stmt_a = parse_falabella_lines(CARD_A_LINES)
+    stmt_b = parse_falabella_lines(CARD_A_LINES)
+
+    with patch("app.main.parse_falabella_pdf", return_value=stmt_a):
+        r_a = client.post(
+            "/api/uploads/pdf",
+            data={"credit_card_id": str(card_a["id"])},
+            files={"file": ("stmt_a.pdf", b"%PDF-1.4", "application/pdf")},
+        )
+    assert r_a.status_code == 200
+    assert r_a.json()["inserted_rows"] == 2
+    assert r_a.json()["skipped_rows"] == 0
+
+    with patch("app.main.parse_falabella_pdf", return_value=stmt_b):
+        r_b = client.post(
+            "/api/uploads/pdf",
+            data={"credit_card_id": str(card_b["id"])},
+            files={"file": ("stmt_b.pdf", b"%PDF-1.4", "application/pdf")},
+        )
+    assert r_b.status_code == 200
+    assert r_b.json()["inserted_rows"] == 2
+    assert r_b.json()["skipped_rows"] == 0
+
+    # Re-uploading to the same card still deduplicates
+    with patch("app.main.parse_falabella_pdf", return_value=parse_falabella_lines(CARD_A_LINES)):
+        r_a_dup = client.post(
+            "/api/uploads/pdf",
+            data={"credit_card_id": str(card_a["id"])},
+            files={"file": ("stmt_a_dup.pdf", b"%PDF-1.4", "application/pdf")},
+        )
+    assert r_a_dup.status_code == 200
+    assert r_a_dup.json()["inserted_rows"] == 0
+    assert r_a_dup.json()["skipped_rows"] == 2
+
+    txs_a = client.get(f"/api/transactions?month=2026-11&credit_card_id={card_a['id']}").json()
+    txs_b = client.get(f"/api/transactions?month=2026-11&credit_card_id={card_b['id']}").json()
+    assert len(txs_a) == 2
+    assert len(txs_b) == 2
+    assert {t["dedup_key"] for t in txs_a}.isdisjoint({t["dedup_key"] for t in txs_b})
