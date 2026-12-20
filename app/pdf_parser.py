@@ -21,7 +21,7 @@ BILLING_PERIOD_RE = re.compile(
 )
 ANULADO_PREFIX_RE = re.compile(r"^ANULADO\s*/", re.IGNORECASE)
 NEXT_DUE_RE = re.compile(r"Pr[oó]ximo\s+Vencimiento\s+(\d{2}/\d{2}/\d{4})", re.IGNORECASE)
-CARD_RE = re.compile(r"N[uú]mero\s+de\s+tarjeta\s+(\*+\d+)", re.IGNORECASE)
+CARD_RE = re.compile(r"N[uú]mero\s+de\s+tarjeta\s+([\*Xx\s]*\d+)", re.IGNORECASE)
 
 SPANISH_MONTHS = {
     "enero": 1,
@@ -116,15 +116,19 @@ def make_dedup_key(
     monto: int,
     valor_cuota: int,
     occurrence_index: int,
+    credit_card_id: int | None = None,
 ) -> str:
-    base = "|".join([
+    parts = [
         purchase_date,
         canonical_for_key(description_raw),
         titular_adicional.strip().lower(),
         str(monto),
         str(valor_cuota),
         str(occurrence_index),
-    ])
+    ]
+    if credit_card_id is not None:
+        parts.append(f"cc:{credit_card_id}")
+    base = "|".join(parts)
     return hashlib.sha256(base.encode("utf-8")).hexdigest()[:32]
 
 
@@ -158,7 +162,7 @@ def _extract_metadata(
     card_last4 = None
     m_card = CARD_RE.search(full_text)
     if m_card:
-        card_last4 = m_card.group(1)[-4:]
+        card_last4 = m_card.group(1).strip()[-4:]
 
     return statement_date, period_start, next_billing_date, next_due_date, card_last4
 

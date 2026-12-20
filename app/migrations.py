@@ -4,7 +4,7 @@ from pathlib import Path
 from app.db import get_conn
 
 
-CURRENT_SCHEMA_VERSION = 5
+CURRENT_SCHEMA_VERSION = 6
 
 
 def migrate(db_path: Path | None = None) -> None:
@@ -208,6 +208,78 @@ def migrate(db_path: Path | None = None) -> None:
             conn.execute(
                 "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('migration_v2_accounting_integrity_done', '1')"
             )
+
+        # Migración v5 -> v6: Soporte multi-tarjeta de crédito
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS credit_cards (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                bank TEXT NOT NULL DEFAULT 'Falabella',
+                last4 TEXT,
+                credit_limit INTEGER NOT NULL DEFAULT 0,
+                billing_day INTEGER,
+                due_day INTEGER,
+                color TEXT NOT NULL DEFAULT '#ef4444',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """
+        )
+
+        existing_card = conn.execute("SELECT id FROM credit_cards LIMIT 1").fetchone()
+        if not existing_card:
+            limit_row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = 'cmr_credit_limit'"
+            ).fetchone()
+            default_limit = 0
+            if limit_row and limit_row["value"]:
+                try:
+                    default_limit = max(0, int(str(limit_row["value"]).strip()))
+                except ValueError:
+                    default_limit = 0
+            conn.execute(
+                """
+                INSERT INTO credit_cards (name, bank, last4, credit_limit, color, is_active)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                ("CMR Falabella", "Falabella", None, default_limit, "#ef4444", 1),
+            )
+        default_card_id = conn.execute(
+            "SELECT id FROM credit_cards ORDER BY id ASC LIMIT 1"
+        ).fetchone()[0]
+
+        cols_up_v6 = {r[1] for r in conn.execute("PRAGMA table_info(uploads)").fetchall()}
+        if "credit_card_id" not in cols_up_v6:
+            conn.execute(
+                "ALTER TABLE uploads ADD COLUMN credit_card_id INTEGER REFERENCES credit_cards(id) ON DELETE SET NULL"
+            )
+
+        cols_tx_v6 = {r[1] for r in conn.execute("PRAGMA table_info(transactions)").fetchall()}
+        if "credit_card_id" not in cols_tx_v6:
+            conn.execute(
+                "ALTER TABLE transactions ADD COLUMN credit_card_id INTEGER REFERENCES credit_cards(id) ON DELETE SET NULL"
+            )
+
+        conn.execute(
+            """
+            UPDATE transactions
+            SET credit_card_id = ?
+            WHERE (account_type = 'credit_cmr' OR account_type IS NULL)
+              AND credit_card_id IS NULL
+            """,
+            (default_card_id,),
+        )
+        conn.execute(
+            """
+            UPDATE uploads
+            SET credit_card_id = ?
+            WHERE (account_type = 'credit_cmr' OR account_type IS NULL)
+              AND credit_card_id IS NULL
+            """,
+            (default_card_id,),
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_credit_card ON transactions(credit_card_id)")
 
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 

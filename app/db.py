@@ -65,10 +65,24 @@ CREATE TABLE IF NOT EXISTS rules (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS credit_cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    bank TEXT NOT NULL DEFAULT 'Falabella',
+    last4 TEXT,
+    credit_limit INTEGER NOT NULL DEFAULT 0,
+    billing_day INTEGER,
+    due_day INTEGER,
+    color TEXT NOT NULL DEFAULT '#ef4444',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS uploads (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     filename TEXT NOT NULL,
     account_type TEXT NOT NULL DEFAULT 'credit_cmr', -- credit_cmr | debit_checking
+    credit_card_id INTEGER REFERENCES credit_cards(id) ON DELETE SET NULL,
     statement_date TEXT,
     next_billing_date TEXT,
     billing_cycle TEXT,
@@ -107,6 +121,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     categorized_by TEXT NOT NULL DEFAULT 'uncategorized',
     rule_id INTEGER REFERENCES rules(id) ON DELETE SET NULL,
     upload_id INTEGER REFERENCES uploads(id) ON DELETE SET NULL,
+    credit_card_id INTEGER REFERENCES credit_cards(id) ON DELETE SET NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -160,6 +175,9 @@ CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
 def init_db(db_path: Path | None = None) -> None:
     with get_conn(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(transactions)").fetchall()}
+        if "credit_card_id" in cols:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_credit_card ON transactions(credit_card_id)")
 
 
 def backup_database(db_path: Path | None = None, reason: str = "auto", keep: int = 10) -> Path | None:
