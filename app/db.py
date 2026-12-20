@@ -169,13 +169,15 @@ CREATE INDEX IF NOT EXISTS idx_tx_purchase_month ON transactions(purchase_month)
 CREATE INDEX IF NOT EXISTS idx_tx_billing_cycle ON transactions(billing_cycle);
 CREATE INDEX IF NOT EXISTS idx_tx_type ON transactions(tx_type);
 CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
-CREATE INDEX IF NOT EXISTS idx_tx_credit_card ON transactions(credit_card_id);
 """
 
 
 def init_db(db_path: Path | None = None) -> None:
     with get_conn(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(transactions)").fetchall()}
+        if "credit_card_id" in cols:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_credit_card ON transactions(credit_card_id)")
 
 
 def backup_database(db_path: Path | None = None, reason: str = "auto", keep: int = 10) -> Path | None:
