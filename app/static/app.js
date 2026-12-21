@@ -1,3 +1,30 @@
+// --- LocalStorage Preference Persistence Helpers ---
+const PREF_KEYS = {
+  month: "gestion_gastos_filter_month",
+  displayMode: "gestion_gastos_display_mode",
+  activeCard: "gestion_gastos_active_card",
+  titular: "gestion_gastos_filter_titular"
+};
+
+function readPref(key, fallback) {
+  try {
+    const val = localStorage.getItem(key);
+    return val !== null ? val : fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function writePref(key, value) {
+  try {
+    if (value === null || value === undefined) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, String(value));
+    }
+  } catch (e) {}
+}
+
 const state = {
   tab: "dashboard",
   categories: [],
@@ -194,25 +221,25 @@ function parseHashToSnapshot(hashStr) {
   snap.returnTab = "dashboard";
 
   if (tab === "dashboard") {
-    snap.dash.month = p.get("month") || state.dash.month || "latest";
+    snap.dash.month = p.get("month") || readPref(PREF_KEYS.month, null) || state.dash.month || "latest";
     snap.dash.accountType = p.get("acct") || "all";
-    snap.dash.creditCardId = p.get("cc") || "all";
-    snap.dash.titular = p.get("titular") || "all";
+    snap.dash.creditCardId = p.get("cc") || readPref(PREF_KEYS.activeCard, null) || "all";
+    snap.dash.titular = p.get("titular") || readPref(PREF_KEYS.titular, null) || "all";
   } else if (tab === "history") {
-    snap.dash.amountMode = p.get("amt") || "valor_cuota";
+    snap.dash.amountMode = p.get("amt") || readPref(PREF_KEYS.displayMode, null) || "valor_cuota";
     snap.dash.accountType = p.get("acct") || "all";
-    snap.dash.creditCardId = p.get("cc") || "all";
-    snap.dash.titular = p.get("titular") || "all";
+    snap.dash.creditCardId = p.get("cc") || readPref(PREF_KEYS.activeCard, null) || "all";
+    snap.dash.titular = p.get("titular") || readPref(PREF_KEYS.titular, null) || "all";
     snap.dash.historyCategory = p.get("hcat") || "all";
     snap.dash.matrixView = p.get("mview") || "total";
     snap.dash.avgMode = p.get("avg") || "total";
   } else if (tab === "transactions") {
     snap.txFilters = {
-      month: p.get("month") || "all",
+      month: p.get("month") || readPref(PREF_KEYS.month, null) || "all",
       accountType: p.get("acct") || "all",
-      creditCardId: p.get("cc") || "all",
+      creditCardId: p.get("cc") || readPref(PREF_KEYS.activeCard, null) || "all",
       txType: p.get("type") || "all",
-      titular: p.get("titular") || "all",
+      titular: p.get("titular") || readPref(PREF_KEYS.titular, null) || "all",
       categoryId: p.get("cat") || "",
       subcategoryId: p.get("sub") || "",
       budgetScope: p.get("bscope") || "all",
@@ -239,8 +266,25 @@ function pushHistoryState(modal = null) {
   history.pushState({ ...snap, idx: nextIdx }, "", url);
 }
 
+
+function persistCurrentPreferences() {
+  if (state.dash.month && state.dash.month !== "all") {
+    writePref(PREF_KEYS.month, state.dash.month);
+  }
+  if (state.dash.amountMode) {
+    writePref(PREF_KEYS.displayMode, state.dash.amountMode);
+  }
+  if (state.dash.creditCardId) {
+    writePref(PREF_KEYS.activeCard, state.dash.creditCardId);
+  }
+  if (state.dash.titular) {
+    writePref(PREF_KEYS.titular, state.dash.titular);
+  }
+}
+
 function replaceHistoryState(modal = undefined) {
   if (historyNav.suppressPopstate > 0) return;
+  persistCurrentPreferences();
   const activeModal = modal !== undefined ? modal : state.openModal;
   const snap = buildHistorySnapshot(activeModal);
   const curIdx = typeof history.state?.idx === "number" ? history.state.idx : historyNav.index;
@@ -5656,6 +5700,16 @@ async function init() {
   });
 
   await Promise.all([loadCategories(), loadCreditCards()]);
+
+  if (!window.location.hash) {
+    state.dash.month = readPref(PREF_KEYS.month, state.dash.month);
+    state.dash.amountMode = readPref(PREF_KEYS.displayMode, state.dash.amountMode);
+    state.dash.creditCardId = readPref(PREF_KEYS.activeCard, state.dash.creditCardId);
+    state.dash.titular = readPref(PREF_KEYS.titular, state.dash.titular);
+    state.txFilters.month = readPref(PREF_KEYS.month, state.txFilters.month);
+    state.txFilters.creditCardId = readPref(PREF_KEYS.activeCard, state.txFilters.creditCardId);
+    state.txFilters.titular = readPref(PREF_KEYS.titular, state.txFilters.titular);
+  }
 
   const initialSnap = parseHashToSnapshot(window.location.hash);
   if (initialSnap) {
