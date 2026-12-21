@@ -304,7 +304,7 @@ def test_pdf_upload_explicit_and_auto_matched_credit_card_linkage(client: TestCl
     stmt_b = parse_falabella_lines(CARD_B_LINES)
 
     # Explicit credit_card_id on upload
-    with patch("app.main.parse_falabella_pdf", return_value=stmt_a):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt_a):
         r_a = client.post(
             "/api/uploads/pdf",
             data={"credit_card_id": str(card_a["id"])},
@@ -314,7 +314,7 @@ def test_pdf_upload_explicit_and_auto_matched_credit_card_linkage(client: TestCl
     assert r_a.json()["inserted_rows"] == 2
 
     # Auto-match by card_last4 ("2222") when credit_card_id is omitted
-    with patch("app.main.parse_falabella_pdf", return_value=stmt_b):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt_b):
         r_b = client.post(
             "/api/uploads/pdf",
             files={"file": ("card_b.pdf", b"%PDF-1.4", "application/pdf")},
@@ -383,7 +383,7 @@ def test_identical_statements_for_different_cards_do_not_collide(client: TestCli
     stmt_a = parse_falabella_lines(CARD_A_LINES)
     stmt_b = parse_falabella_lines(CARD_A_LINES)
 
-    with patch("app.main.parse_falabella_pdf", return_value=stmt_a):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt_a):
         r_a = client.post(
             "/api/uploads/pdf",
             data={"credit_card_id": str(card_a["id"])},
@@ -393,7 +393,7 @@ def test_identical_statements_for_different_cards_do_not_collide(client: TestCli
     assert r_a.json()["inserted_rows"] == 2
     assert r_a.json()["skipped_rows"] == 0
 
-    with patch("app.main.parse_falabella_pdf", return_value=stmt_b):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt_b):
         r_b = client.post(
             "/api/uploads/pdf",
             data={"credit_card_id": str(card_b["id"])},
@@ -404,7 +404,7 @@ def test_identical_statements_for_different_cards_do_not_collide(client: TestCli
     assert r_b.json()["skipped_rows"] == 0
 
     # Re-uploading to the same card still deduplicates
-    with patch("app.main.parse_falabella_pdf", return_value=parse_falabella_lines(CARD_A_LINES)):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=parse_falabella_lines(CARD_A_LINES)):
         r_a_dup = client.post(
             "/api/uploads/pdf",
             data={"credit_card_id": str(card_a["id"])},

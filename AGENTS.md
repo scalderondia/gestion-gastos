@@ -4,7 +4,10 @@ Guía rápida del repositorio para agentes y subagentes. Léela primero antes de
 
 ## Stack y Mapa de Archivos
 - **Backend (FastAPI + SQLite):**
-  - `app/main.py`: endpoints API, lifespan startup (`init_db()` + `migrate()`), lógica de resumen/tarjetas.
+  - `app/main.py`: entrypoint FastAPI, lifespan startup (`init_db()` + `migrate()`), montaje de `/static` y registro de routers.
+  - `app/schemas.py`: modelos Pydantic de request y alias `Literal` compartidos.
+  - `app/helpers.py`: helpers compartidos entre routers (`_read_settings`, `_resolve_credit_card_id`, `_has_fixed_psicologo`, `ensure_month_pending_items_seeded`).
+  - `app/routers/`: routers FastAPI (`settings.py`, `uploads.py`, `transactions.py`, `categories.py`, `analytics.py`, `projections.py`).
   - `app/db.py`: conexión SQLite (`GASTOS_DB_PATH`) y `SCHEMA_SQL` base.
   - `app/migrations.py`: migraciones incrementales no destructivas (`CURRENT_SCHEMA_VERSION = 6`).
   - `app/projections.py`: proyección de cuotas y cupo usado (soporta `credit_card_id` + histórico `credit_cmr`).
@@ -19,7 +22,13 @@ Guía rápida del repositorio para agentes y subagentes. Léela primero antes de
   - `tests/test_parser_and_app.py`: suite principal y pruebas de migración/lifespan.
   - `tests/test_multi_credit_cards.py`: soporte multi-tarjeta, filtros y compatibilidad histórica.
 - **Anclas clave (para buscar con `rg -n` en archivos grandes, sin leer completos):**
-  - `app/main.py`: `lifespan`, `upload_pdf`, `upload_debit_pdf`, `list_transactions`, `update_transaction`, `analytics_summary`, `analytics_category_matrix`, `get_projections`, `get_net_worth`, `list_credit_cards`, `list_fixed_expenses`.
+  - `app/main.py`: `lifespan`, `serve_index`, `health`.
+  - `app/routers/uploads.py`: `upload_pdf`, `upload_debit_pdf`, `list_uploads`.
+  - `app/routers/transactions.py`: `list_transactions`, `update_transaction`, `create_manual_transaction`, `export_transactions_csv`.
+  - `app/routers/analytics.py`: `analytics_summary`, `analytics_category_matrix`, `get_net_worth`.
+  - `app/routers/projections.py`: `get_projections`, `list_pending_items`.
+  - `app/routers/settings.py`: `get_settings`, `list_credit_cards`, `list_fixed_expenses`.
+  - `app/routers/categories.py`: `list_categories`, `list_rules`, `set_monthly_budget_override`.
   - `app/static/app.js`: `applySnapshotToState`, `syncFilterControlsFromState`, `switchTab`, `loadDashboard`, `loadHistory`, `loadTransactions`, `renderTransactionsTable`, `loadProjections`, `loadRules`, `loadSettings`, `init`.
 
 ## Comandos de Verificación

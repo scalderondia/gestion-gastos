@@ -1,0 +1,1077 @@
+from __future__ import annotations
+
+import calendar as _cal
+from collections import defaultdict
+from datetime import date as _date, datetime as _dt
+from typing import Literal
+
+from fastapi import APIRouter
+
+from app.analytics import compute_month_pacing, compute_net_worth
+from app.db import get_conn
+from app.helpers import (
+    _has_fixed_psicologo,
+    _read_settings,
+    ensure_month_pending_items_seeded,
+)
+from app.projections import (
+    _applies_to_month,
+    add_months,
+    build_installment_projections,
+    compute_credit_cards_usage,
+    get_plan_variable_expenses,
+)
+from app.schemas import AccountFilter
+
+router = APIRouter(tags=["analytics"])
+
+
+def _get_duplicate_installment_ids_for_monto(conn) -> set[int]:
+    """
+    En modo 'Compra Total' (amount_mode='monto'), una compra CMR en cuotas aparece
+    repetida en cada ciclo facturado con el mismo monto total.
+    Devuelve los IDs de las apariciones repetidas (ciclos posteriores al primero)
+    para evitar contar el monto total de la misma compra múltiples veces.
+    """
+    rows = conn.execute(
+        """
+        SELECT id, billing_cycle, purchase_date, titular_adicional,
+               monto, valor_cuota, cuotas_pendientes, credit_card_id
+        FROM transactions
+        WHERE account_type = 'credit_cmr'
+          AND tx_type NOT IN ('pago_tarjeta', 'pago_anticipado')
+          AND (cuotas_pendientes >= 1 OR ABS(monto - ABS(valor_cuota)) > 10)
+        ORDER BY billing_cycle ASC, id ASC
+        """
+    ).fetchall()
+
+    groups: list[dict] = []
+    skip_ids: set[int] = set()
+    for r in rows:
+        try:
+            d = _date.fromisoformat(r["purchase_date"])
+        except (ValueError, TypeError):
+            continue
+        m_val = int(r["monto"] or 0)
+        vc_val = int(r["valor_cuota"] or 0)
+        cid_val = r["credit_card_id"]
+        matched = None
+        for g in groups:
+            if (
+                g["credit_card_id"] == cid_val
+                and r["billing_cycle"] not in g["cycles"]
+                and g["monto"] == m_val
+                and g["titular"] == r["titular_adicional"]
+                and abs(g["valor_cuota"] - vc_val) <= 10
+                and abs((d - g["purchase_date"]).days) <= 35
+            ):
+                matched = g
+                break
+        if matched is not None:
+            matched["cycles"].add(r["billing_cycle"])
+            skip_ids.add(int(r["id"]))
+        else:
+            groups.append({
+                "credit_card_id": cid_val,
+                "cycles": {r["billing_cycle"]},
+                "purchase_date": d,
+                "monto": m_val,
+                "valor_cuota": vc_val,
+                "titular": r["titular_adicional"],
+            })
+    return skip_ids
+
+
+@router.get("/api/analytics/summary")
+def analytics_summary(
+    month: str | None = None,
+    month_mode: Literal["billing_cycle", "purchase_month"] = "billing_cycle",
+    amount_mode: Literal["valor_cuota", "monto"] = "valor_cuota",
+    titular: Literal["all", "Titular", "Adicional"] = "all",
+    account_type: AccountFilter = "all",
+    credit_card_id: int | None = None,
+):
+    month_col = "t.billing_cycle" if month_mode == "billing_cycle" else "t.purchase_month"
+    amount_col = (
+        "t.valor_cuota"
+        if amount_mode == "valor_cuota"
+        else "CASE WHEN t.valor_cuota < 0 AND t.monto > 0 THEN -t.monto ELSE t.monto END"
+    )
+    acct_sql = "" if account_type == "all" else " AND t.account_type = ?"
+    acct_params: list = [] if account_type == "all" else [account_type]
+    if credit_card_id is not None:
+        acct_sql += " AND t.credit_card_id = ?"
+        acct_params.append(credit_card_id)
+
+    with get_conn() as conn:
+        months_rows = conn.execute(
+            f"SELECT DISTINCT {month_col} AS m FROM transactions t WHERE 1=1{acct_sql} ORDER BY m DESC",
+            acct_params,
+        ).fetchall()
+        db_months = [r["m"] for r in months_rows if r["m"]]
+
+        current_ym = _dt.now().strftime("%Y-%m")
+        next_ym = add_months(current_ym, 1)
+
+        if db_months:
+            available_months = sorted(set(db_months) | {current_ym, next_ym}, reverse=True)
+            ensure_month_pending_items_seeded(conn, current_ym)
+            ensure_month_pending_items_seeded(conn, next_ym)
+        else:
+            available_months = []
+
+        if month and month != "latest":
+            selected_month = month
+            if available_months and selected_month not in available_months:
+                available_months.append(selected_month)
+                available_months.sort(reverse=True)
+        elif db_months:
+            if current_ym in db_months:
+                selected_month = current_ym
+            else:
+                past_or_cur = [m for m in db_months if m <= current_ym]
+                selected_month = past_or_cur[0] if past_or_cur else db_months[0]
+        else:
+            selected_month = None
+
+        categories = conn.execute(
+            "SELECT * FROM categories ORDER BY sort_order ASC, id ASC"
+        ).fetchall()
+
+        if not selected_month:
+            return {
+                "available_months": [],
+                "selected_month": None,
+                "kpis": {
+                    "own_spent": 0,
+                    "credit_spent": 0,
+                    "debit_spent": 0,
+                    "income_total": 0,
+                    "transfers_total": 0,
+                    "total_budget": sum(c["monthly_budget"] for c in categories),
+                    "third_party_total": 0,
+                    "payments_total": 0,
+                    "early_payments_total": 0,
+                    "ignored_credit_total": 0,
+                    "ignored_count": 0,
+                    "uncategorized_count": 0,
+                    "titular_spent": 0,
+                    "adicional_spent": 0,
+                    "tx_count": 0,
+                },
+                "by_category": [],
+                "income_by_category": [],
+                "income_items": [],
+                "monthly_history": [],
+                "top_expenses": [],
+                "credit_cards_breakdown": [],
+            }
+
+        skip_monto_ids: set[int] = (
+            _get_duplicate_installment_ids_for_monto(conn) if amount_mode == "monto" else set()
+        )
+
+        titular_sql = ""
+        params_month: list = [selected_month]
+        if titular in ("Titular", "Adicional"):
+            titular_sql = " AND t.titular_adicional = ?"
+            params_month.append(titular)
+        params_month.extend(acct_params)
+
+        tx_rows = conn.execute(
+            f"""
+            SELECT
+                t.*,
+                {amount_col} AS effective_amount,
+                c.name AS category_name,
+                c.color AS category_color,
+                s.name AS subcategory_name
+            FROM transactions t
+            LEFT JOIN categories c ON c.id = t.category_id
+            LEFT JOIN subcategories s ON s.id = t.subcategory_id
+            WHERE {month_col} = ? {titular_sql} {acct_sql}
+            """,
+            params_month,
+        ).fetchall()
+        if skip_monto_ids:
+            tx_rows = [r for r in tx_rows if int(r["id"]) not in skip_monto_ids]
+
+        own_spent = 0
+        credit_spent = 0
+        debit_spent = 0
+        income_total = 0
+        transfers_total = 0
+        savings_in_total = 0
+        savings_out_total = 0
+        self_transfers_total = 0
+        isapre_reimbursements_total = 0
+        third_party_total = 0
+        payments_total = 0
+        early_payments_total = 0
+        ignored_credit_total = 0
+        ignored_count = 0
+        uncategorized_count = 0
+        titular_spent = 0
+        adicional_spent = 0
+        own_count = 0
+
+        cat_totals: dict[int | None, int] = defaultdict(int)
+        cat_totals_1c: dict[int | None, int] = defaultdict(int)
+        cat_totals_inst: dict[int | None, int] = defaultdict(int)
+        cat_fixed_excluded: dict[int | None, int] = defaultdict(int)
+        cat_counts: dict[int | None, int] = defaultdict(int)
+        cat_counts_1c: dict[int | None, int] = defaultdict(int)
+        cat_counts_budget: dict[int | None, int] = defaultdict(int)
+        sub_totals: dict[int | None, dict[tuple[int | None, str], int]] = defaultdict(lambda: defaultdict(int))
+        sub_totals_1c: dict[int | None, dict[tuple[int | None, str], int]] = defaultdict(lambda: defaultdict(int))
+        sub_totals_budget: dict[int | None, dict[tuple[int | None, str], int]] = defaultdict(lambda: defaultdict(int))
+        sub_totals_inst: dict[int | None, dict[tuple[int | None, str], int]] = defaultdict(lambda: defaultdict(int))
+        sub_totals_fixed_excl: dict[int | None, dict[tuple[int | None, str], int]] = defaultdict(lambda: defaultdict(int))
+        sub_counts: dict[int | None, dict[tuple[int | None, str], int]] = defaultdict(lambda: defaultdict(int))
+        sub_counts_1c: dict[int | None, dict[tuple[int | None, str], int]] = defaultdict(lambda: defaultdict(int))
+        sub_counts_budget: dict[int | None, dict[tuple[int | None, str], int]] = defaultdict(lambda: defaultdict(int))
+        sub_counts_inst: dict[int | None, dict[tuple[int | None, str], int]] = defaultdict(lambda: defaultdict(int))
+        sub_counts_fixed_excl: dict[int | None, dict[tuple[int | None, str], int]] = defaultdict(lambda: defaultdict(int))
+        own_list: list[dict] = []
+        income_groups: dict[str, dict] = {}
+        income_items: list[dict] = []
+
+        has_fixed_psicologo = _has_fixed_psicologo(conn)
+
+        for r in tx_rows:
+            if r["exclude_from_summary"]:
+                if r["tx_type"] in ("gasto", "terceros"):
+                    ignored_count += 1
+                    if r["account_type"] == "credit_cmr":
+                        ignored_credit_total += int(r["effective_amount"])
+                elif r["tx_type"] == "pago_anticipado" and r["account_type"] == "credit_cmr":
+                    early_payments_total += abs(int(r["valor_cuota"]))
+                continue
+            if r["tx_type"] == "pago_tarjeta":
+                payments_total += abs(int(r["valor_cuota"]))
+                continue
+            if r["tx_type"] == "pago_anticipado":
+                amt_ep = abs(int(r["valor_cuota"]))
+                payments_total += amt_ep
+                if r["account_type"] == "credit_cmr":
+                    early_payments_total += amt_ep
+                continue
+            if r["tx_type"] == "terceros":
+                third_party_total += int(r["effective_amount"])
+                continue
+            if r["tx_type"] == "traspaso_propio":
+                self_transfers_total += abs(int(r["effective_amount"]))
+                continue
+            if r["tx_type"] == "ahorro_inversion":
+                amt_sav = abs(int(r["effective_amount"]))
+                if r["is_income"]:
+                    savings_out_total += amt_sav
+                else:
+                    savings_in_total += amt_sav
+                continue
+            if r["tx_type"] == "ingreso":
+                amt_inc = int(r["effective_amount"])
+                income_total += amt_inc
+                cat_lbl = r["category_name"] or "Ingresos"
+                sub_lbl = r["subcategory_name"] or "Sin clasificar"
+                if "isapre" in sub_lbl.lower() or "reembolso" in sub_lbl.lower() or "isapre" in (r["description_clean"] or "").lower():
+                    isapre_reimbursements_total += amt_inc
+                g_key = f"{r['category_id']}:{r['subcategory_id']}"
+                if g_key not in income_groups:
+                    income_groups[g_key] = {
+                        "label": f"{cat_lbl} / {sub_lbl}",
+                        "category_id": r["category_id"],
+                        "subcategory_id": r["subcategory_id"],
+                        "category_name": cat_lbl,
+                        "subcategory_name": sub_lbl,
+                        "color": r["category_color"] or "#059669",
+                        "amount": 0,
+                        "count": 0,
+                    }
+                income_groups[g_key]["amount"] += amt_inc
+                income_groups[g_key]["count"] += 1
+                income_items.append({
+                    "id": r["id"],
+                    "purchase_date": r["purchase_date"],
+                    "description": r["description_clean"],
+                    "amount": amt_inc,
+                    "category_name": cat_lbl,
+                    "subcategory_name": sub_lbl,
+                })
+                continue
+            if r["tx_type"] == "transferencia":
+                transfers_total += int(r["effective_amount"])
+                continue
+
+            amt = int(r["effective_amount"])
+            own_spent += amt
+            if r["account_type"] in ("debit_checking", "mercado_pago", "cash"):
+                debit_spent += amt
+            else:
+                credit_spent += amt
+            own_count += 1
+            if r["titular_adicional"] == "Adicional":
+                adicional_spent += amt
+            else:
+                titular_spent += amt
+
+            if r["categorized_by"] == "uncategorized" or r["category_id"] is None:
+                uncategorized_count += 1
+
+            cid = r["category_id"]
+            is_inst = int(r["cuotas_pendientes"] or 0) > 0
+            sub_low = (r["subcategory_name"] or "").lower()
+            is_fixed_psico = (
+                has_fixed_psicologo
+                and not is_inst
+                and (r["category_name"] or "") == "Salud"
+                and ("psicolog" in sub_low or "psicólog" in sub_low)
+            )
+            cat_totals[cid] += amt
+            cat_counts[cid] += 1
+            if is_inst:
+                cat_totals_inst[cid] += amt
+            else:
+                cat_totals_1c[cid] += amt
+                cat_counts_1c[cid] += 1
+                if is_fixed_psico:
+                    cat_fixed_excluded[cid] += amt
+                else:
+                    cat_counts_budget[cid] += 1
+            sub_key = (r["subcategory_id"], r["subcategory_name"] or "Sin subcategoría")
+            sub_totals[cid][sub_key] += amt
+            sub_counts[cid][sub_key] += 1
+            if is_inst:
+                sub_totals_inst[cid][sub_key] += amt
+                sub_counts_inst[cid][sub_key] += 1
+            else:
+                sub_totals_1c[cid][sub_key] += amt
+                sub_counts_1c[cid][sub_key] += 1
+                if is_fixed_psico:
+                    sub_totals_fixed_excl[cid][sub_key] += amt
+                    sub_counts_fixed_excl[cid][sub_key] += 1
+                else:
+                    sub_totals_budget[cid][sub_key] += amt
+                    sub_counts_budget[cid][sub_key] += 1
+
+            own_list.append({
+                "id": r["id"],
+                "account_type": r["account_type"],
+                "purchase_date": r["purchase_date"],
+                "description": r["description_clean"],
+                "titular_adicional": r["titular_adicional"],
+                "amount": amt,
+                "cuotas_pendientes": r["cuotas_pendientes"],
+                "category_name": r["category_name"] or "Sin categorizar",
+                "category_color": r["category_color"] or "#94a3b8",
+                "subcategory_name": r["subcategory_name"],
+                "notes": r["notes"],
+            })
+
+        pacing = compute_month_pacing(selected_month)
+        month_overrides = {
+            int(r["category_id"]): int(r["budget"])
+            for r in conn.execute(
+                "SELECT category_id, budget FROM monthly_category_budgets WHERE month = ?",
+                (selected_month,),
+            ).fetchall()
+        }
+        by_category = []
+        cat_by_name: dict[str, dict] = {}
+        for c in categories:
+            cid = c["id"]
+            spent = cat_totals.get(cid, 0)
+            spent_1c = cat_totals_1c.get(cid, 0)
+            spent_inst = cat_totals_inst.get(cid, 0)
+            fixed_excl = cat_fixed_excluded.get(cid, 0)
+            spent_budget = max(0, spent_1c - fixed_excl)
+            base_budget = int(c["monthly_budget"])
+            has_override = cid in month_overrides
+            budget = month_overrides.get(cid, base_budget)
+            cat_entry = {
+                "category_id": cid,
+                "name": c["name"],
+                "color": c["color"],
+                "spent": spent,
+                "spent_1c": spent_1c,
+                "spent_installments": spent_inst,
+                "spent_budget": spent_budget,
+                "spent_fixed_excluded": fixed_excl,
+                "budget": budget,
+                "base_budget": base_budget,
+                "has_monthly_override": has_override,
+            }
+            cat_by_name[c["name"]] = cat_entry
+            if spent == 0 and budget == 0:
+                continue
+            subs_list = [
+                {
+                    "subcategory_id": s_id,
+                    "name": s_name,
+                    "spent": s_amt,
+                    "spent_1c": sub_totals_1c[cid].get((s_id, s_name), 0),
+                    "spent_budget": sub_totals_budget[cid].get((s_id, s_name), 0),
+                    "spent_installments": sub_totals_inst[cid].get((s_id, s_name), 0),
+                    "spent_fixed_excluded": sub_totals_fixed_excl[cid].get((s_id, s_name), 0),
+                    "count": sub_counts[cid][(s_id, s_name)],
+                    "count_1c": sub_counts_1c[cid].get((s_id, s_name), 0),
+                    "count_budget": sub_counts_budget[cid].get((s_id, s_name), 0),
+                    "count_installments": sub_counts_inst[cid].get((s_id, s_name), 0),
+                    "count_fixed_excluded": sub_counts_fixed_excl[cid].get((s_id, s_name), 0),
+                }
+                for (s_id, s_name), s_amt in sorted(sub_totals.get(cid, {}).items(), key=lambda x: x[1], reverse=True)
+            ]
+            projected_end = None
+            projected_end_1c = None
+            if pacing and pacing["can_project"] and budget > 0:
+                if spent > 0:
+                    projected_end = round(spent / (pacing["elapsed_pct"] / 100.0))
+                if spent_budget > 0:
+                    projected_end_1c = round(spent_budget / (pacing["elapsed_pct"] / 100.0))
+            isapre_reimb = isapre_reimbursements_total if c["name"] == "Salud" else 0
+            by_category.append({
+                "category_id": cid,
+                "name": c["name"],
+                "color": c["color"],
+                "spent": spent,
+                "spent_1c": spent_1c,
+                "spent_installments": spent_inst,
+                "spent_budget": spent_budget,
+                "spent_fixed_excluded": fixed_excl,
+                "budget": budget,
+                "base_budget": base_budget,
+                "has_monthly_override": has_override,
+                "remaining": budget - spent,
+                "remaining_1c": budget - spent_budget,
+                "pct_used": round((spent / budget) * 100, 1) if budget > 0 else None,
+                "pct_used_1c": round((spent_budget / budget) * 100, 1) if budget > 0 else None,
+                "projected_month_end": projected_end,
+                "projected_month_end_1c": projected_end_1c,
+                "isapre_reimbursement": isapre_reimb,
+                "net_spent": max(0, spent - isapre_reimb) if isapre_reimb > 0 else spent,
+                "count": cat_counts.get(cid, 0),
+                "count_1c": cat_counts_1c.get(cid, 0),
+                "count_budget": cat_counts_budget.get(cid, 0),
+                "subcategories": subs_list,
+            })
+
+        if cat_totals.get(None, 0) > 0:
+            by_category.append({
+                "category_id": None,
+                "name": "Sin categorizar",
+                "color": "#94a3b8",
+                "spent": cat_totals[None],
+                "spent_1c": cat_totals_1c.get(None, 0),
+                "spent_installments": cat_totals_inst.get(None, 0),
+                "spent_budget": cat_totals_1c.get(None, 0),
+                "spent_fixed_excluded": 0,
+                "budget": 0,
+                "remaining": -cat_totals[None],
+                "remaining_1c": -cat_totals_1c.get(None, 0),
+                "pct_used": None,
+                "pct_used_1c": None,
+                "count": cat_counts[None],
+                "count_1c": cat_counts_1c.get(None, 0),
+                "count_budget": cat_counts_budget.get(None, 0),
+                "subcategories": [],
+            })
+
+        by_category.sort(key=lambda x: x["spent"], reverse=True)
+
+        # Indicador de cómo va el mes (variables estimados vs gasto real 1 cuota del mes)
+        today_dt = _dt.now()
+        current_ym_now = today_dt.strftime("%Y-%m")
+        month_forecast = None
+        if selected_month and len(selected_month) == 7 and "-" in selected_month:
+            try:
+                fy, fm = map(int, selected_month.split("-"))
+                days_in_m = _cal.monthrange(fy, fm)[1]
+            except ValueError:
+                days_in_m = 30
+            is_cur_m = selected_month == current_ym_now
+            day_of_m = today_dt.day if is_cur_m else days_in_m
+            days_rem = max(1, days_in_m - day_of_m + 1) if is_cur_m else 0
+
+            # Unificado: base desde categorías con monthly_budget > 0 + estacionales/extras activos en fixed_expenses
+            plan_vars = get_plan_variable_expenses(conn)
+            cat_names_set = set(cat_by_name.keys())
+
+            def _map_var_cat(vname: str) -> str | None:
+                if vname in cat_names_set:
+                    return vname
+                low = vname.strip().lower()
+                if low.startswith("auto"):
+                    return "Auto" if "Auto" in cat_names_set else None
+                if low.startswith("salud"):
+                    return "Salud" if "Salud" in cat_names_set else None
+                if "vacaciones" in low or "viaje" in low:
+                    return "Viajes / Vacaciones" if "Viajes / Vacaciones" in cat_names_set else None
+                if "mascota" in low:
+                    return "Mascotas" if "Mascotas" in cat_names_set else None
+                for cn in cat_names_set:
+                    if cn.lower() == low:
+                        return cn
+                return None
+
+            var_grouped: dict[str, dict] = {}
+            for vd in plan_vars:
+                if not _applies_to_month(vd, selected_month):
+                    continue
+                mapped = vd["name"] if vd.get("source") == "category_budget" else _map_var_cat(vd["name"])
+                key = mapped or vd["name"]
+                if key not in var_grouped:
+                    meta = cat_by_name.get(mapped) if mapped else None
+                    var_grouped[key] = {
+                        "name": mapped or vd["name"],
+                        "category_id": vd.get("category_id") if vd.get("category_id") is not None else (meta["category_id"] if meta else None),
+                        "color": meta["color"] if meta else (vd.get("color") or "#64748b"),
+                        "estimated": 0,
+                        "spent": meta["spent_budget"] if meta else 0,
+                        "installments": meta["spent_installments"] if meta else 0,
+                    }
+                var_grouped[key]["estimated"] += int(vd["amount"] or 0)
+
+            for c_meta in cat_by_name.values():
+                cid = c_meta["category_id"]
+                if cid in month_overrides and month_overrides[cid] > 0 and c_meta["name"] not in var_grouped:
+                    var_grouped[c_meta["name"]] = {
+                        "name": c_meta["name"],
+                        "category_id": cid,
+                        "color": c_meta["color"],
+                        "estimated": 0,
+                        "spent": c_meta["spent_budget"],
+                        "installments": c_meta["spent_installments"],
+                    }
+
+            forecast_cats = []
+            for entry in var_grouped.values():
+                cid = entry["category_id"]
+                has_ov = cid is not None and cid in month_overrides
+                est = month_overrides[cid] if has_ov else entry["estimated"]
+                sp = entry["spent"]
+                rem = max(0, est - sp)
+                over = max(0, sp - est)
+                pct = round((sp / est) * 100, 1) if est > 0 else 0.0
+                forecast_cats.append({
+                    **entry,
+                    "estimated": est,
+                    "base_estimated": entry["estimated"],
+                    "has_monthly_override": has_ov,
+                    "remaining": rem,
+                    "overspent": over,
+                    "pct": pct,
+                })
+            forecast_cats.sort(key=lambda x: (-x["remaining"], -x["estimated"]))
+
+            month_forecast = {
+                "month": selected_month,
+                "is_current_month": is_cur_m,
+                "day_of_month": day_of_m,
+                "days_in_month": days_in_m,
+                "days_remaining": days_rem,
+                "estimated_total": sum(x["estimated"] for x in forecast_cats),
+                "spent_total": sum(x["spent"] for x in forecast_cats),
+                "remaining_total": sum(x["remaining"] for x in forecast_cats),
+                "overspent_total": sum(x["overspent"] for x in forecast_cats),
+                "uncategorized_1c": cat_totals_1c.get(None, 0),
+                "categories": forecast_cats,
+            }
+
+        # Histórico mensual (todos los meses cargados en la BD)
+        hist_params: list = []
+        hist_titular_sql = ""
+        if titular in ("Titular", "Adicional"):
+            hist_titular_sql = " AND t.titular_adicional = ?"
+            hist_params.append(titular)
+        hist_params.extend(acct_params)
+        hist_skip_sql = ""
+        if skip_monto_ids:
+            placeholders = ",".join("?" for _ in skip_monto_ids)
+            hist_skip_sql = f" AND t.id NOT IN ({placeholders})"
+            hist_params.extend(skip_monto_ids)
+
+        hist_rows = conn.execute(
+            f"""
+            SELECT
+                {month_col} AS m,
+                t.tx_type,
+                t.account_type,
+                SUM({amount_col}) AS total
+            FROM transactions t
+            WHERE t.tx_type NOT IN ('pago_tarjeta', 'pago_anticipado')
+              AND COALESCE(t.exclude_from_summary, 0) = 0
+              {hist_titular_sql} {acct_sql} {hist_skip_sql}
+            GROUP BY m, t.tx_type, t.account_type
+            ORDER BY m ASC
+            """,
+            hist_params,
+        ).fetchall()
+
+        hist_map: dict[str, dict] = {}
+        for hr in hist_rows:
+            m = hr["m"]
+            if m not in hist_map:
+                hist_map[m] = {
+                    "month": m,
+                    "own_spent": 0,
+                    "credit_spent": 0,
+                    "debit_spent": 0,
+                    "income_total": 0,
+                    "third_party_total": 0,
+                }
+            val = int(hr["total"] or 0)
+            if hr["tx_type"] == "terceros":
+                hist_map[m]["third_party_total"] += val
+            elif hr["tx_type"] == "ingreso":
+                hist_map[m]["income_total"] += val
+            elif hr["tx_type"] == "gasto":
+                hist_map[m]["own_spent"] += val
+                if hr["account_type"] in ("debit_checking", "mercado_pago", "cash"):
+                    hist_map[m]["debit_spent"] += val
+                else:
+                    hist_map[m]["credit_spent"] += val
+
+        top_expenses = sorted(
+            [x for x in own_list if x["amount"] > 0], key=lambda x: x["amount"], reverse=True
+        )[:8]
+        total_budget = sum(month_overrides.get(c["id"], int(c["monthly_budget"])) for c in categories)
+
+        tx_bal_row = conn.execute(
+            f"""
+            SELECT t.id, t.upload_id, t.purchase_date, t.saldo FROM transactions t
+            WHERE t.account_type = 'debit_checking'
+              AND t.saldo IS NOT NULL
+              AND {month_col} <= ?
+            ORDER BY {month_col} DESC, t.purchase_date DESC, COALESCE(t.upload_id, 0) DESC, t.id ASC
+            LIMIT 1
+            """,
+            (selected_month,),
+        ).fetchone()
+        debit_raw_balance = tx_bal_row["saldo"] if tx_bal_row else None
+        if debit_raw_balance is None:
+            debit_balance_row = conn.execute(
+                """
+                SELECT saldo_disponible FROM uploads
+                WHERE account_type = 'debit_checking' AND saldo_disponible IS NOT NULL
+                ORDER BY id DESC LIMIT 1
+                """
+            ).fetchone()
+            debit_raw_balance = debit_balance_row["saldo_disponible"] if debit_balance_row else None
+
+        debit_future_income = 0
+        debit_future_expense = 0
+        if debit_raw_balance is not None and tx_bal_row and selected_month:
+            future_rows = conn.execute(
+                """
+                SELECT id, upload_id, purchase_date, monto, is_income, tx_type
+                FROM transactions
+                WHERE account_type = 'debit_checking'
+                  AND billing_cycle > ?
+                  AND purchase_date <= ?
+                """,
+                (selected_month, tx_bal_row["purchase_date"]),
+            ).fetchall()
+
+            upload_is_desc: dict[int, bool] = {}
+
+            def _is_upload_newest_first(up_id: int) -> bool:
+                if up_id not in upload_is_desc:
+                    bounds = conn.execute(
+                        """
+                        SELECT
+                            (SELECT purchase_date FROM transactions WHERE upload_id = ? ORDER BY id ASC LIMIT 1) AS first_dt,
+                            (SELECT purchase_date FROM transactions WHERE upload_id = ? ORDER BY id DESC LIMIT 1) AS last_dt
+                        """,
+                        (up_id, up_id),
+                    ).fetchone()
+                    upload_is_desc[up_id] = bool(
+                        bounds and bounds["first_dt"] and bounds["last_dt"] and bounds["first_dt"] > bounds["last_dt"]
+                    )
+                return upload_is_desc[up_id]
+
+            for fr in future_rows:
+                already_in_balance = False
+                if tx_bal_row["purchase_date"] > fr["purchase_date"]:
+                    already_in_balance = True
+                elif tx_bal_row["purchase_date"] == fr["purchase_date"]:
+                    bal_up = tx_bal_row["upload_id"] or 0
+                    fr_up = fr["upload_id"] or 0
+                    if bal_up > fr_up:
+                        already_in_balance = True
+                    elif bal_up == fr_up:
+                        if bal_up > 0 and _is_upload_newest_first(bal_up):
+                            already_in_balance = tx_bal_row["id"] <= fr["id"]
+                        else:
+                            already_in_balance = tx_bal_row["id"] >= fr["id"]
+
+                if already_in_balance:
+                    if fr["is_income"] == 1 or fr["tx_type"] == "ingreso":
+                        debit_future_income += int(fr["monto"])
+                    else:
+                        debit_future_expense += int(fr["monto"])
+
+        debit_balance = (
+            debit_raw_balance - debit_future_income + debit_future_expense
+            if debit_raw_balance is not None
+            else None
+        )
+
+        total_uncategorized_count = conn.execute(
+            "SELECT COUNT(*) FROM transactions WHERE categorized_by = 'uncategorized' AND COALESCE(exclude_from_summary, 0) = 0"
+        ).fetchone()[0]
+
+        settings = _read_settings(conn)
+
+        def _wallet_balance(acct: str, init_val: int) -> int:
+            net_row = conn.execute(
+                f"""
+                SELECT COALESCE(SUM(CASE WHEN is_income = 1 OR tx_type = 'ingreso' THEN monto ELSE -monto END), 0) AS net
+                FROM transactions t
+                WHERE t.account_type = ?
+                  AND t.tx_type != 'pago_tarjeta'
+                  AND {month_col} <= ?
+                """,
+                (acct, selected_month),
+            ).fetchone()
+            return init_val + int(net_row["net"] or 0)
+
+        mercado_pago_balance = _wallet_balance("mercado_pago", settings["initial_balance_mercado_pago"])
+        cash_balance = _wallet_balance("cash", settings["initial_balance_cash"])
+
+        by_card = compute_credit_cards_usage(conn, credit_card_id=credit_card_id)
+        period_spent_by_card: dict[int | None, int] = defaultdict(int)
+        for r in tx_rows:
+            if (
+                r["account_type"] == "credit_cmr"
+                and r["tx_type"] == "gasto"
+                and not r["exclude_from_summary"]
+            ):
+                period_spent_by_card[r["credit_card_id"]] += int(r["effective_amount"] or 0)
+        for c in by_card:
+            c["period_spent"] = period_spent_by_card.get(c["credit_card_id"], 0)
+
+        cmr_credit_used = sum(int(c["used_limit"]) for c in by_card)
+        cards_limit_sum = sum(int(c["credit_limit"]) for c in by_card)
+        if cards_limit_sum > 0 or credit_card_id is not None:
+            cmr_credit_limit = cards_limit_sum
+        else:
+            cmr_credit_limit = settings["cmr_credit_limit"]
+
+        projected_cmr_own = 0
+        projected_cmr_third_party = 0
+        projected_cmr_total = 0
+        has_cmr_tx_in_month = any(r["account_type"] == "credit_cmr" for r in tx_rows)
+        if (
+            selected_month > current_ym
+            and not has_cmr_tx_in_month
+            and account_type in ("all", "credit_cmr")
+        ):
+            proj_sel = build_installment_projections(
+                conn,
+                reference_cycle=add_months(selected_month, -1),
+                months_ahead=1,
+                titular_filter=titular,
+                credit_card_id=credit_card_id,
+            )
+            bucket_sel = next((b for b in proj_sel["months"] if b["month"] == selected_month), None)
+            if bucket_sel:
+                projected_cmr_own = int(bucket_sel["own_total"] or 0)
+                projected_cmr_third_party = int(bucket_sel["third_party_total"] or 0)
+                projected_cmr_total = int(bucket_sel["cmr_total"] or 0)
+
+        prev_candidates = [m for m in sorted(hist_map.keys()) if m < selected_month and hist_map[m]["own_spent"] > 0]
+        prev_month = prev_candidates[-1] if prev_candidates else None
+        prev_own_spent = hist_map[prev_month]["own_spent"] if prev_month else None
+
+        savings_rate_pct = (
+            round(((income_total - own_spent) / income_total) * 100, 1)
+            if income_total > 0
+            else None
+        )
+
+        return {
+            "available_months": available_months,
+            "selected_month": selected_month,
+            "pacing": pacing,
+            "kpis": {
+                "own_spent": own_spent,
+                "prev_month": prev_month,
+                "prev_own_spent": prev_own_spent,
+                "credit_spent": credit_spent,
+                "projected_cmr_own": projected_cmr_own,
+                "projected_cmr_third_party": projected_cmr_third_party,
+                "projected_cmr_total": projected_cmr_total,
+                "debit_spent": debit_spent,
+                "debit_balance": debit_balance,
+                "debit_raw_balance": debit_raw_balance,
+                "debit_future_income": debit_future_income,
+                "debit_future_expense": debit_future_expense,
+                "mercado_pago_balance": mercado_pago_balance,
+                "cash_balance": cash_balance,
+                "initial_balance_mercado_pago": settings["initial_balance_mercado_pago"],
+                "initial_balance_cash": settings["initial_balance_cash"],
+                "investment_balance_fintual": settings["investment_balance_fintual"],
+                "cmr_credit_limit": cmr_credit_limit,
+                "cmr_credit_used": cmr_credit_used,
+                "income_total": income_total,
+                "transfers_total": transfers_total,
+                "savings_in_total": savings_in_total,
+                "savings_out_total": savings_out_total,
+                "net_savings_flow": savings_in_total - savings_out_total,
+                "self_transfers_total": self_transfers_total,
+                "isapre_reimbursements_total": isapre_reimbursements_total,
+                "savings_rate_pct": savings_rate_pct,
+                "total_budget": total_budget,
+                "third_party_total": third_party_total,
+                "payments_total": payments_total,
+                "early_payments_total": early_payments_total,
+                "ignored_credit_total": ignored_credit_total,
+                "ignored_count": ignored_count,
+                "uncategorized_count": uncategorized_count,
+                "total_uncategorized_count": total_uncategorized_count,
+                "titular_spent": titular_spent,
+                "adicional_spent": adicional_spent,
+                "tx_count": own_count,
+            },
+            "by_category": by_category,
+            "month_forecast": month_forecast,
+            "income_by_category": sorted(income_groups.values(), key=lambda x: x["amount"], reverse=True),
+            "income_items": sorted(income_items, key=lambda x: x["amount"], reverse=True),
+            "monthly_history": list(hist_map.values()),
+            "current_month": current_ym_now,
+            "top_expenses": top_expenses,
+            "credit_cards_breakdown": by_card,
+        }
+
+
+@router.get("/api/analytics/category-matrix")
+def analytics_category_matrix(
+    month_mode: Literal["billing_cycle", "purchase_month"] = "billing_cycle",
+    amount_mode: Literal["valor_cuota", "monto"] = "valor_cuota",
+    titular: Literal["all", "Titular", "Adicional"] = "all",
+    account_type: AccountFilter = "all",
+    credit_card_id: int | None = None,
+):
+    month_col = "t.billing_cycle" if month_mode == "billing_cycle" else "t.purchase_month"
+    amount_col = (
+        "t.valor_cuota"
+        if amount_mode == "valor_cuota"
+        else "CASE WHEN t.valor_cuota < 0 AND t.monto > 0 THEN -t.monto ELSE t.monto END"
+    )
+    acct_sql = ""
+    titular_sql = ""
+    params: list = []
+    if titular in ("Titular", "Adicional"):
+        titular_sql = " AND t.titular_adicional = ?"
+        params.append(titular)
+    if account_type != "all":
+        acct_sql = " AND t.account_type = ?"
+        params.append(account_type)
+    if credit_card_id is not None:
+        acct_sql += " AND t.credit_card_id = ?"
+        params.append(credit_card_id)
+
+    with get_conn() as conn:
+        categories = conn.execute(
+            "SELECT id, name, color, monthly_budget, sort_order FROM categories ORDER BY sort_order ASC, id ASC"
+        ).fetchall()
+        skip_monto_ids: set[int] = (
+            _get_duplicate_installment_ids_for_monto(conn) if amount_mode == "monto" else set()
+        )
+        skip_sql = ""
+        if skip_monto_ids:
+            placeholders = ",".join("?" for _ in skip_monto_ids)
+            skip_sql = f" AND t.id NOT IN ({placeholders})"
+            params.extend(skip_monto_ids)
+        raw = conn.execute(
+            f"""
+            SELECT
+                {month_col} AS m,
+                t.category_id,
+                t.subcategory_id,
+                s.name AS subcategory_name,
+                t.account_type,
+                SUM({amount_col}) AS total,
+                SUM(CASE WHEN COALESCE(t.cuotas_pendientes, 0) = 0 THEN {amount_col} ELSE 0 END) AS total_no_inst
+            FROM transactions t
+            LEFT JOIN subcategories s ON s.id = t.subcategory_id
+            WHERE t.tx_type = 'gasto'
+              AND COALESCE(t.exclude_from_summary, 0) = 0
+              {titular_sql} {acct_sql} {skip_sql}
+            GROUP BY m, t.category_id, t.subcategory_id, t.account_type
+            ORDER BY m ASC
+            """,
+            params,
+        ).fetchall()
+
+    months_set: set[str] = set()
+    month_totals: dict[str, int] = defaultdict(int)
+    month_totals_no_inst: dict[str, int] = defaultdict(int)
+    cat_month: dict[int | None, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    cat_month_no_inst: dict[int | None, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    cat_month_cred: dict[int | None, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    cat_month_deb: dict[int | None, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    sub_month: dict[int | None, dict[tuple[int | None, str], dict[str, int]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(int))
+    )
+    sub_month_no_inst: dict[int | None, dict[tuple[int | None, str], dict[str, int]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(int))
+    )
+    sub_month_cred: dict[int | None, dict[tuple[int | None, str], dict[str, int]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(int))
+    )
+    sub_month_deb: dict[int | None, dict[tuple[int | None, str], dict[str, int]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(int))
+    )
+
+    for r in raw:
+        m = r["m"]
+        if not m:
+            continue
+        val = int(r["total"] or 0)
+        val_no_inst = int(r["total_no_inst"] or 0)
+        cid = r["category_id"]
+        sid = r["subcategory_id"]
+        sname = r["subcategory_name"] or "Sin subcategoría"
+        months_set.add(m)
+        month_totals[m] += val
+        month_totals_no_inst[m] += val_no_inst
+        cat_month[cid][m] += val
+        cat_month_no_inst[cid][m] += val_no_inst
+        if r["account_type"] in ("debit_checking", "mercado_pago", "cash"):
+            cat_month_deb[cid][m] += val
+            sub_month_deb[cid][(sid, sname)][m] += val
+        else:
+            cat_month_cred[cid][m] += val
+            sub_month_cred[cid][(sid, sname)][m] += val
+        sub_month[cid][(sid, sname)][m] += val
+        sub_month_no_inst[cid][(sid, sname)][m] += val_no_inst
+
+    months = sorted(months_set)
+    current_cal_month = _dt.now().strftime("%Y-%m")
+    closed_months = [m for m in months if m < current_cal_month]
+    if not closed_months:
+        closed_months = [m for m in months if m <= current_cal_month] or months
+    partial_months = [m for m in months if m >= current_cal_month and m not in closed_months]
+    n_closed = max(len(closed_months), 1)
+    total_budget = sum(int(c["monthly_budget"]) for c in categories)
+
+    rows_out = []
+    for c in categories:
+        cid = c["id"]
+        budget = int(c["monthly_budget"])
+        bm = {m: cat_month[cid].get(m, 0) for m in months}
+        bm_no_inst = {m: cat_month_no_inst[cid].get(m, 0) for m in months}
+        total_cat = sum(bm.values())
+        if total_cat == 0 and budget == 0:
+            continue
+        closed_vals = [bm[m] for m in closed_months]
+        closed_vals_no_inst = [bm_no_inst[m] for m in closed_months]
+        avg_cat = round(sum(closed_vals) / n_closed)
+        avg_no_inst = round(sum(closed_vals_no_inst) / n_closed)
+        pct_vs = round((avg_cat / budget) * 100, 1) if budget > 0 else None
+        pct_no_inst_vs = round((avg_no_inst / budget) * 100, 1) if budget > 0 else None
+        subs_out = []
+        for (sid, sname), s_bm_raw in sub_month.get(cid, {}).items():
+            s_bm = {m: s_bm_raw.get(m, 0) for m in months}
+            s_bm_ni = {m: sub_month_no_inst.get(cid, {}).get((sid, sname), {}).get(m, 0) for m in months}
+            s_bm_cred = {m: sub_month_cred.get(cid, {}).get((sid, sname), {}).get(m, 0) for m in months}
+            s_bm_deb = {m: sub_month_deb.get(cid, {}).get((sid, sname), {}).get(m, 0) for m in months}
+            s_tot = sum(s_bm.values())
+            if s_tot == 0:
+                continue
+            s_closed_vals = [s_bm[m] for m in closed_months]
+            s_closed_sum = sum(s_closed_vals)
+            s_closed_ni_sum = sum(s_bm_ni[m] for m in closed_months)
+            subs_out.append({
+                "subcategory_id": sid,
+                "name": sname,
+                "by_month": s_bm,
+                "by_month_credit": s_bm_cred,
+                "by_month_debit": s_bm_deb,
+                "total": s_tot,
+                "avg": round(s_closed_sum / n_closed),
+                "avg_no_installments": round(s_closed_ni_sum / n_closed),
+                "min_month": min(s_closed_vals) if s_closed_vals else 0,
+                "max_month": max(s_closed_vals) if s_closed_vals else 0,
+            })
+        subs_out.sort(key=lambda x: x["avg"], reverse=True)
+        rows_out.append({
+            "category_id": cid,
+            "name": c["name"],
+            "color": c["color"],
+            "budget": budget,
+            "by_month": bm,
+            "by_month_credit": {m: cat_month_cred[cid].get(m, 0) for m in months},
+            "by_month_debit": {m: cat_month_deb[cid].get(m, 0) for m in months},
+            "total": total_cat,
+            "avg": avg_cat,
+            "avg_no_installments": avg_no_inst,
+            "min_month": min(closed_vals) if closed_vals else 0,
+            "max_month": max(closed_vals) if closed_vals else 0,
+            "min_month_no_installments": min(closed_vals_no_inst) if closed_vals_no_inst else 0,
+            "max_month_no_installments": max(closed_vals_no_inst) if closed_vals_no_inst else 0,
+            "months_over_budget": sum(1 for v in closed_vals if budget > 0 and v > budget),
+            "months_over_budget_no_installments": sum(1 for v in closed_vals_no_inst if budget > 0 and v > budget),
+            "pct_vs_budget": pct_vs,
+            "pct_no_installments_vs_budget": pct_no_inst_vs,
+            "subcategories": subs_out,
+        })
+
+    if None in cat_month:
+        bm_none = {m: cat_month[None].get(m, 0) for m in months}
+        bm_none_ni = {m: cat_month_no_inst[None].get(m, 0) for m in months}
+        tot_none = sum(bm_none.values())
+        if tot_none != 0:
+            closed_none = [bm_none[m] for m in closed_months]
+            closed_none_ni = [bm_none_ni[m] for m in closed_months]
+            rows_out.append({
+                "category_id": None,
+                "name": "Sin categorizar",
+                "color": "#94a3b8",
+                "budget": 0,
+                "by_month": bm_none,
+                "by_month_credit": {m: cat_month_cred[None].get(m, 0) for m in months},
+                "by_month_debit": {m: cat_month_deb[None].get(m, 0) for m in months},
+                "total": tot_none,
+                "avg": round(sum(closed_none) / n_closed),
+                "avg_no_installments": round(sum(closed_none_ni) / n_closed),
+                "min_month": min(closed_none) if closed_none else 0,
+                "max_month": max(closed_none) if closed_none else 0,
+                "min_month_no_installments": min(closed_none_ni) if closed_none_ni else 0,
+                "max_month_no_installments": max(closed_none_ni) if closed_none_ni else 0,
+                "months_over_budget": 0,
+                "months_over_budget_no_installments": 0,
+                "pct_vs_budget": None,
+                "pct_no_installments_vs_budget": None,
+                "subcategories": [],
+            })
+
+    rows_out.sort(key=lambda x: x["avg"], reverse=True)
+    grand_total = sum(month_totals.get(m, 0) for m in months)
+    closed_total = sum(month_totals.get(m, 0) for m in closed_months)
+    closed_total_no_inst = sum(month_totals_no_inst.get(m, 0) for m in closed_months)
+    avg_total = round(closed_total / n_closed) if closed_months else 0
+    avg_total_no_inst = round(closed_total_no_inst / n_closed) if closed_months else 0
+
+    return {
+        "months": months,
+        "closed_months": closed_months,
+        "partial_months": partial_months,
+        "current_month": current_cal_month,
+        "credit_card_id": credit_card_id,
+        "month_totals": {m: month_totals.get(m, 0) for m in months},
+        "total_budget": total_budget,
+        "grand_total": grand_total,
+        "avg_total": avg_total,
+        "avg_total_no_installments": avg_total_no_inst,
+        "pct_vs_budget": round((avg_total / total_budget) * 100, 1) if total_budget > 0 else None,
+        "pct_no_installments_vs_budget": round((avg_total_no_inst / total_budget) * 100, 1) if total_budget > 0 else None,
+        "rows": rows_out,
+    }
+
+
+@router.get("/api/analytics/net-worth")
+def get_net_worth(credit_card_id: int | None = None):
+    with get_conn() as conn:
+        return compute_net_worth(conn, credit_card_id=credit_card_id)
