@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import io
 import re
 from collections import Counter
@@ -9,6 +8,15 @@ from datetime import datetime
 from typing import BinaryIO
 
 import pdfplumber
+
+from app.utils import (
+    parse_clp,
+    to_iso_date,
+    clean_description,
+    canonical_for_key,
+    make_debit_dedup_key,
+    SPANISH_MONTHS,
+)
 
 DATE_RE = re.compile(r"^(\d{2}/\d{2}/\d{4})\b")
 MONEY_RE = re.compile(r"^\$\s*[\d,\.]+$")
@@ -34,16 +42,7 @@ ACCT_NUMBER_RE = re.compile(r"(\d[\d\s]{6,})", re.IGNORECASE)
 STATEMENT_DATE_ES = re.compile(
     r"(\d{1,2})\s+de\s+(\w+)\s+de\s+(\d{4})", re.IGNORECASE
 )
-SPANISH_MONTHS = {
-    "enero": 1, "january": 1, "febrero": 2, "february": 2, "marzo": 3, "march": 3,
-    "abril": 4, "april": 4, "mayo": 5, "may": 5, "junio": 6, "june": 6,
-    "julio": 7, "july": 7, "agosto": 8, "august": 8, "septiembre": 9, "setiembre": 9, "september": 9,
-    "octubre": 10, "october": 10, "noviembre": 11, "november": 11, "diciembre": 12, "december": 12,
-}
 
-# Columnas: FECHA | DESCRIPCIÓN | CARGO | ABONO | SALDO
-# Cargo = egreso (pago), Abono = ingreso (recepción)
-# En el PDF ambos pueden aparecer como "$ X,XXX" o "- " cuando no aplica
 ROW_RE = re.compile(
     r"^(\d{2}/\d{2}/\d{4})\s+"        # fecha
     r"(.+?)\s+"                         # descripción
@@ -55,27 +54,6 @@ ROW_RE = re.compile(
     r"\s*$"
 )
 SALDO_DISP_RE = re.compile(r"Saldo\s+Disponible\s+(-?\$\s*[\d,\.]+)", re.IGNORECASE)
-
-
-def _parse_clp(s: str | None) -> int:
-    if not s:
-        return 0
-    neg = s.strip().startswith("-")
-    val = int(re.sub(r"[\$\s\.,\-]", "", s.strip()) or "0")
-    return -val if neg else val
-
-
-def _to_iso(dd_mm_yyyy: str) -> str:
-    return datetime.strptime(dd_mm_yyyy.strip(), "%d/%m/%Y").strftime("%Y-%m-%d")
-
-
-def _clean(desc: str) -> str:
-    return " ".join(desc.split()).strip()
-
-
-def _make_key(date: str, desc: str, monto: int, is_income: int, occ: int) -> str:
-    base = "|".join([date, " ".join(desc.upper().split()), str(monto), str(is_income), str(occ)])
-    return "deb_" + hashlib.sha256(base.encode()).hexdigest()[:28]
 
 
 @dataclass
@@ -160,7 +138,7 @@ def parse_falabella_debit_pdf(file_bytes: bytes | BinaryIO, password: str | None
     saldo_disponible: int | None = None
     m_sdisp = SALDO_DISP_RE.search(first_text)
     if m_sdisp:
-        saldo_disponible = _parse_clp(m_sdisp.group(1))
+        saldo_disponible = parse_clp(m_sdisp.group(1))
 
     # Parse rows
     in_table = False
@@ -181,10 +159,10 @@ def parse_falabella_debit_pdf(file_bytes: bytes | BinaryIO, password: str | None
         m = ROW_RE.match(s)
         if m:
             date_str, desc, cargo_str, abono_str, saldo_str = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
-            iso = _to_iso(date_str)
-            is_income = 1 if abono_str else 0
-            monto = _parse_clp(abono_str if is_income else cargo_str)
-            raw_rows.append((iso, _clean(desc), monto, is_income, _parse_clp(saldo_str)))
+            iso = to_iso_date(date_str)
+            is_income = 1 if abono_str and abono_str != "-" else 0
+            monto = parse_clp(abono_str if is_income else cargo_str)
+            raw_rows.append((iso, clean_description(desc), monto, is_income, parse_clp(saldo_str)))
             pending.clear()
         else:
             if DATE_RE.match(s):
@@ -195,36 +173,34 @@ def parse_falabella_debit_pdf(file_bytes: bytes | BinaryIO, password: str | None
                 m2 = ROW_RE.match(combined)
                 if m2:
                     date_str, desc, cargo_str, abono_str, saldo_str = m2.group(1), m2.group(2), m2.group(3), m2.group(4), m2.group(5)
-                    iso = _to_iso(date_str)
-                    is_income = 1 if abono_str else 0
-                    monto = _parse_clp(abono_str if is_income else cargo_str)
-                    raw_rows.append((iso, _clean(desc), monto, is_income, _parse_clp(saldo_str)))
+                    iso = to_iso_date(date_str)
+                    is_income = 1 if abono_str and abono_str != "-" else 0
+                    monto = parse_clp(abono_str if is_income else cargo_str)
+                    raw_rows.append((iso, clean_description(desc), monto, is_income, parse_clp(saldo_str)))
                     pending.clear()
 
     if saldo_disponible is None and raw_rows:
         saldo_disponible = raw_rows[0][4]
 
-    # Si se descargó hoy una cartola de un mes anterior, usar el mes mayoritario de los movimientos
     if raw_rows:
         month_counts = Counter(r[0][:7] for r in raw_rows)
         billing_cycle = month_counts.most_common(1)[0][0]
 
-    # Assign occurrence indices
     occ_counter: dict[tuple, int] = {}
     transactions: list[DebitTransaction] = []
     for iso, desc, monto, is_income, saldo in raw_rows:
-        sig = (iso, desc.upper(), monto, is_income)
+        sig = (iso, canonical_for_key(desc), monto, is_income)
         occ_counter[sig] = occ_counter.get(sig, 0) + 1
         occ = occ_counter[sig]
         tx_type = _guess_tx_type(desc, is_income)
         transactions.append(DebitTransaction(
-            dedup_key=_make_key(iso, desc, monto, is_income, occ),
+            dedup_key=make_debit_dedup_key(iso, desc, monto, is_income, occ),
             occurrence_index=occ,
             purchase_date=iso,
             purchase_month=iso[:7],
             billing_cycle=iso[:7],
             description_raw=desc,
-            description_clean=desc,
+            description_clean=clean_description(desc),
             monto=monto,
             saldo=saldo,
             is_income=is_income,
