@@ -18,6 +18,9 @@ Guía rápida del repositorio para agentes y subagentes. Léela primero antes de
 - **Tests:**
   - `tests/test_parser_and_app.py`: suite principal y pruebas de migración/lifespan.
   - `tests/test_multi_credit_cards.py`: soporte multi-tarjeta, filtros y compatibilidad histórica.
+- **Anclas clave (para buscar con `rg -n` en archivos grandes, sin leer completos):**
+  - `app/main.py`: `lifespan`, `upload_pdf`, `upload_debit_pdf`, `list_transactions`, `update_transaction`, `analytics_summary`, `analytics_category_matrix`, `get_projections`, `get_net_worth`, `list_credit_cards`, `list_fixed_expenses`.
+  - `app/static/app.js`: `applySnapshotToState`, `syncFilterControlsFromState`, `switchTab`, `loadDashboard`, `loadHistory`, `loadTransactions`, `renderTransactionsTable`, `loadProjections`, `loadRules`, `loadSettings`, `init`.
 
 ## Comandos de Verificación
 ```bash
