@@ -3,7 +3,7 @@ from __future__ import annotations
 import calendar
 import sqlite3
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime
 
 
 def add_months(ym: str, offset: int) -> str:
@@ -14,25 +14,57 @@ def add_months(ym: str, offset: int) -> str:
     return f"{new_year:04d}-{new_month:02d}"
 
 
+def _parse_purchase_date(purchase_date: str | date) -> date:
+    """Parse a YYYY-MM-DD string or date/datetime into a date object."""
+    if isinstance(purchase_date, datetime):
+        return purchase_date.date()
+    if isinstance(purchase_date, date):
+        return purchase_date
+    if isinstance(purchase_date, str):
+        return date.fromisoformat(purchase_date.strip())
+    raise TypeError(f"Unsupported purchase_date type: {type(purchase_date).__name__}")
+
+
+def clamp_day_to_month(year: int, month: int, billing_day: int) -> int:
+    """Clamp a billing day (1..31) to the valid day range of (year, month)."""
+    days_in_month = calendar.monthrange(year, month)[1]
+    return max(1, min(int(billing_day), days_in_month))
+
+
+def resolve_billing_cycle(purchase_date: str | date, billing_day: int | None) -> str:
+    """Resolve the YYYY-MM billing cycle for a purchase date given a card's billing_day."""
+    parsed = _parse_purchase_date(purchase_date)
+    ym = f"{parsed.year:04d}-{parsed.month:02d}"
+    if billing_day is None:
+        return ym
+    if billing_day < 1 or billing_day > 31:
+        raise ValueError(f"billing_day must be between 1 and 31, got {billing_day}")
+    effective_day = clamp_day_to_month(parsed.year, parsed.month, billing_day)
+    if parsed.day <= effective_day:
+        return ym
+    return add_months(ym, 1)
+
+
 def resolve_salary_billing_cycle(
-    purchase_date: str,
-    description: str,
-    tx_type: str,
-    is_income: int,
+    purchase_date: str | date,
+    description: str | None,
+    tx_type: str | None,
+    is_income: int | bool,
     default_cycle: str,
 ) -> str:
     """Sueldo / remuneración recibida desde el día 24 corresponde al mes siguiente."""
-    if not (is_income == 1 or tx_type == "ingreso"):
+    tx_norm = (tx_type or "").strip().lower()
+    if not (bool(is_income) or tx_norm == "ingreso"):
         return default_cycle
     try:
-        day = int(purchase_date[8:10])
-    except (ValueError, IndexError):
+        parsed = _parse_purchase_date(purchase_date)
+    except (ValueError, TypeError):
         return default_cycle
-    if day < 24:
+    if parsed.day < 24:
         return default_cycle
     desc_low = (description or "").lower()
     if "remuneracion" in desc_low or "remuneración" in desc_low or "sueldo" in desc_low:
-        return add_months(purchase_date[:7], 1)
+        return add_months(f"{parsed.year:04d}-{parsed.month:02d}", 1)
     return default_cycle
 
 
