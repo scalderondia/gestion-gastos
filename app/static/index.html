@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Gestión Gastos — Finanzas Personales</title>
-  <link rel="stylesheet" href="/static/styles.css?v=24" />
+  <link rel="stylesheet" href="/static/styles.css?v=25" />
 </head>
 
 <body>
@@ -113,7 +113,7 @@
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
                   <strong style="color:#be123c;font-size:13px;">Me falta pagar</strong>
                   <div style="display:flex;align-items:center;gap:8px;">
-                    <button type="button" id="importFixedPayableBtn" class="btn btn-secondary btn-sm" style="padding:2px 8px;font-size:11px;" title="Importar automáticamente los gastos fijos activos de este mes">+ Traer gastos fijos</button>
+                    <button type="button" id="importFixedPayableBtn" class="btn btn-secondary btn-sm btn-quick-inline" title="Importar automáticamente los gastos fijos activos de este mes">+ Traer gastos fijos</button>
                     <span id="pendingPayableTotal" style="font-weight:700;color:#be123c;font-size:13px;">$0</span>
                   </div>
                 </div>
@@ -128,7 +128,7 @@
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
                   <strong style="color:#047857;font-size:13px;">Falta que me paguen</strong>
                   <div style="display:flex;align-items:center;gap:8px;">
-                    <button type="button" id="importThirdPartyPendingBtn" class="btn btn-secondary btn-sm" style="padding:2px 8px;font-size:11px;" title="Importar automáticamente las cuotas de terceros vigentes este mes">+ Traer terceros</button>
+                    <button type="button" id="importThirdPartyPendingBtn" class="btn btn-secondary btn-sm btn-quick-inline" title="Importar automáticamente las cuotas de terceros vigentes este mes">+ Traer terceros</button>
                     <span id="pendingReceivableTotal" style="font-weight:700;color:#047857;font-size:13px;">$0</span>
                   </div>
                 </div>
@@ -373,7 +373,7 @@
               Solo sin categorizar
             </label>
           </div>
-          <div class="filter-group" style="display:flex;flex-direction:row;gap:8px;align-items:flex-end;">
+          <div class="filter-group tx-toolbar-actions">
             <button class="btn btn-secondary" id="openManualTxBtn">+ Gasto manual</button>
             <button class="btn btn-secondary" id="exportCsvBtn" title="Descargar movimientos filtrados en CSV compatible con Excel">Exportar CSV</button>
           </div>
@@ -595,7 +595,7 @@
           </div>
           <datalist id="thirdPartySuggestions"></datalist>
           <div class="table-scroll">
-            <table class="data-table">
+            <table class="data-table table-active-plans">
               <thead>
                 <tr>
                   <th>Fecha compra</th>
@@ -673,7 +673,7 @@
             <input type="text" id="ruleSearchInput" class="input" placeholder="Filtrar reglas..." />
           </div>
           <div class="table-scroll">
-            <table class="data-table">
+            <table class="data-table table-rules">
               <thead>
                 <tr>
                   <th>Patrón</th>
@@ -708,18 +708,18 @@
               <p class="dropzone-sub" id="settingsDropzoneSub">Detección automática: Tarjeta CMR (Crédito) o Cuenta
                 Corriente (Débito)</p>
             </div>
-            <div class="password-row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-              <select id="uploadCreditCardSelect" class="input" style="flex:1;min-width:210px;" title="Tarjeta de crédito destino para cartolas CMR">
+            <div class="password-row">
+              <select id="uploadCreditCardSelect" class="input" title="Tarjeta de crédito destino para cartolas CMR">
                 <option value="">Detección automática (por últimos 4 dígitos)</option>
               </select>
-              <input type="password" id="pdfPasswordInput" class="input" style="flex:1;min-width:200px;"
+              <input type="password" id="pdfPasswordInput" class="input"
                 placeholder="Contraseña del PDF (opcional, si tiene)" />
             </div>
             <div id="uploadResultBox" class="upload-result hidden"></div>
 
             <h4 class="section-mini-title">Historial de cargas</h4>
             <div class="table-scroll">
-              <table class="data-table compact">
+              <table class="data-table compact table-uploads">
                 <thead>
                   <tr>
                     <th>Archivo</th>
@@ -777,7 +777,7 @@
             <button type="button" id="openCreditCardModalBtn" class="btn btn-primary">+ Nueva Tarjeta de Crédito</button>
           </div>
           <div class="table-scroll">
-            <table class="data-table compact">
+            <table class="data-table compact table-credit-cards">
               <thead>
                 <tr>
                   <th>Tarjeta</th>
@@ -1099,7 +1099,7 @@
   </div>
 
   <div id="chartTooltip" class="chart-tooltip hidden"></div>
-  <script src="/static/app.js?v=62"></script>
+  <script src="/static/app.js?v=63"></script>
 </body>
 
 </html>

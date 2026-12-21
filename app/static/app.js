@@ -971,13 +971,13 @@ function renderMonthForecastBand(month, closingBalance, forecast) {
     : "";
 
   const uncatNoteHtml = uncat1c > 0
-    ? `<div style="margin-top:8px;font-size:11.5px;color:#92400e;">⚠ Hay <strong>${fmtCLP(uncat1c)}</strong> en gastos sin categorizar este mes (ya descontados del Neto, pero aún no rebajados de sus variables). <button type="button" id="forecastGoUncatBtn" class="btn btn-secondary btn-sm" style="padding:1px 7px;font-size:11px;margin-left:4px;">Categorizar →</button></div>`
+    ? `<div style="margin-top:8px;font-size:11.5px;color:#92400e;">⚠ Hay <strong>${fmtCLP(uncat1c)}</strong> en gastos sin categorizar este mes (ya descontados del Neto, pero aún no rebajados de sus variables). <button type="button" id="forecastGoUncatBtn" class="btn btn-secondary btn-sm btn-quick-inline" style="margin-left:4px;">Categorizar →</button></div>`
     : "";
 
   el.innerHTML = `
     <div class="forecast-band-head">
       <div class="forecast-band-title">📈 Cómo va ${fmtMonth(month)} — Proyección de cierre (Día ${forecast.day_of_month} de ${forecast.days_in_month})</div>
-      <button type="button" id="toggleForecastBreakdownBtn" class="btn btn-secondary btn-sm" style="padding:2px 9px;font-size:11.5px;">
+      <button type="button" id="toggleForecastBreakdownBtn" class="btn btn-secondary btn-sm btn-quick-inline">
         ${expanded ? "Ocultar desglose ▴" : `Ver desglose variables (${cats.length}) ▾`}
       </button>
     </div>
@@ -1467,7 +1467,7 @@ function renderKPIs(k) {
             ? "Cupo Tarjetas de Crédito"
             : "Cupo Tarjeta CMR";
         })()}</span>
-        <button type="button" class="btn btn-secondary btn-sm" id="editCmrLimitInlineBtn" style="padding:2px 8px;font-size:11px;">${limitBtnLabel}</button>
+        <button type="button" class="btn btn-secondary btn-sm btn-quick-inline" id="editCmrLimitInlineBtn">${limitBtnLabel}</button>
       </div>
       <div class="kpi-value" style="color:${availCmr !== null && availCmr < 0 ? "#e11d48" : "#4f46e5"}">${limit > 0 ? fmtCLP(availCmr) : fmtCLP(used)}</div>
       ${limit > 0 ? `<div class="progress-track"><div class="progress-fill" style="width:${Math.min(pctCmr, 100)}%;background:${barColorCmr}"></div></div>` : ""}
@@ -1702,7 +1702,7 @@ function renderBudgetBars(byCat) {
         ? `<span class="pill" style="font-size:10px;padding:1px 6px;background:#eef2ff;color:#4338ca;border:1px solid #c7d2fe;" title="Tope ajustado solo para ${fmtMonth(selectedMonth)} (base: ${fmtCLP(c.base_budget)})">Solo ${esc(fmtMonth(selectedMonth).slice(0, 3))}</span>`
         : "";
       const editMonthBtnHtml = selectedMonth && c.category_id != null
-        ? `<button type="button" class="btn-icon budget-edit-month-btn" data-cat-id="${c.category_id}" data-cat-name="${esc(c.name)}" data-cur-budget="${c.budget}" data-base-budget="${c.base_budget ?? c.budget}" title="Ajustar tope solo para ${fmtMonth(selectedMonth)} (base: ${fmtCLP(c.base_budget ?? c.budget)})" style="border:none;background:transparent;cursor:pointer;color:#94a3b8;font-size:12px;padding:0 3px;">✎</button>`
+        ? `<button type="button" class="btn-icon btn-icon-inline budget-edit-month-btn" data-cat-id="${c.category_id}" data-cat-name="${esc(c.name)}" data-cur-budget="${c.budget}" data-base-budget="${c.base_budget ?? c.budget}" title="Ajustar tope solo para ${fmtMonth(selectedMonth)} (base: ${fmtCLP(c.base_budget ?? c.budget)})">✎</button>`
         : "";
 
       return `
@@ -3745,7 +3745,7 @@ function renderFixedItems(list, activeTotal, listElId, subElId) {
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
             <strong style="color:#0f766e;font-size:13.5px;">${fmtCLP(baseCatTotal)}</strong>
-            <button type="button" id="toggleProjVarCatsBtn" class="btn btn-secondary btn-sm" style="padding:2px 8px;font-size:11px;">${expanded ? "Ocultar ▴" : "Editar ▾"}</button>
+            <button type="button" id="toggleProjVarCatsBtn" class="btn btn-secondary btn-sm btn-quick-inline">${expanded ? "Ocultar ▴" : "Editar ▾"}</button>
           </div>
         </div>
         ${catRowsHtml}
@@ -4342,7 +4342,7 @@ function selectProjMonth(ym) {
       ? `
       <h4 style="margin:14px 0 8px">Cuotas CMR en ${fmtMonth(ym)} (${bucket.items.length})</h4>
       <div class="table-scroll">
-        <table class="data-table compact">
+        <table class="data-table compact table-proj-detail">
           <thead>
             <tr>
               <th>Compra</th>
@@ -4357,11 +4357,11 @@ function selectProjMonth(ym) {
               .map(
                 (it) => `
                 <tr>
-                  <td><strong>${esc(it.description)}</strong> <span style="color:#64748b">(${it.purchase_date})</span>${it.credit_card_name ? ` <span class="cc-badge"><i class="cc-dot" style="background:${esc(it.credit_card_color || "#64748b")}"></i>${esc(it.credit_card_last4 ? `${it.credit_card_name} #${it.credit_card_last4}` : it.credit_card_name)}</span>` : ""}</td>
-                  <td><span class="pill ${it.tx_type === "terceros" ? "pill-teal" : "pill-info"}">${it.tx_type === "terceros" ? "Terceros" : "Propio"}</span></td>
-                  <td>${it.tx_type === "terceros" ? esc(it.third_party_name || "Por cobrar") : esc(it.category_name || "Sin categorizar")}</td>
-                  <td class="num">${it.cuota_actual_en_mes} / ${it.cuotas_pendientes_base}</td>
-                  <td class="num"><strong>${fmtCLP(it.valor_cuota)}</strong></td>
+                  <td data-label="Compra"><strong>${esc(it.description)}</strong> <span style="color:#64748b">(${it.purchase_date})</span>${it.credit_card_name ? ` <span class="cc-badge"><i class="cc-dot" style="background:${esc(it.credit_card_color || "#64748b")}"></i>${esc(it.credit_card_last4 ? `${it.credit_card_name} #${it.credit_card_last4}` : it.credit_card_name)}</span>` : ""}</td>
+                  <td data-label="Tipo"><span class="pill ${it.tx_type === "terceros" ? "pill-teal" : "pill-info"}">${it.tx_type === "terceros" ? "Terceros" : "Propio"}</span></td>
+                  <td data-label="Categoría / Tercero">${it.tx_type === "terceros" ? esc(it.third_party_name || "Por cobrar") : esc(it.category_name || "Sin categorizar")}</td>
+                  <td class="num" data-label="Cuota">${it.cuota_actual_en_mes} / ${it.cuotas_pendientes_base}</td>
+                  <td class="num" data-label="Valor"><strong>${fmtCLP(it.valor_cuota)}</strong></td>
                 </tr>
               `
               )
@@ -4491,25 +4491,25 @@ function renderActivePlans(plans, totalActiveInterest = 0) {
         : esc(p.category_name || "Sin categorizar");
       return `
       <tr data-plan-id="${p.id}">
-        <td>${p.purchase_date}</td>
-        <td>
+        <td data-label="Fecha">${p.purchase_date}</td>
+        <td class="col-plan-desc" data-label="Compra">
           <strong>${esc(p.description)}</strong>${p.credit_card_name ? ` <span class="cc-badge"><i class="cc-dot" style="background:${esc(p.credit_card_color || "#64748b")}"></i>${esc(p.credit_card_last4 ? `${p.credit_card_name} #${p.credit_card_last4}` : p.credit_card_name)}</span>` : ""}
           <div class="tx-note-wrap">${p.notes
             ? `<button type="button" class="tx-note-chip" title="Clic para editar nota (se aplica a todas las cuotas)">🏷 ${esc(p.notes)}</button>`
             : `<button type="button" class="tx-note-add" title="Agregar etiqueta para recordar qué compra es">+ Nota</button>`}</div>
         </td>
-        <td>
+        <td class="col-plan-inputs" data-label="Tipo">
           <select class="inline-select plan-type" style="width:auto;min-width:96px;">
             <option value="gasto" ${!isThird ? "selected" : ""}>Propio</option>
             <option value="terceros" ${isThird ? "selected" : ""}>Terceros</option>
           </select>
         </td>
-        <td>${thirdCell}</td>
-        <td style="white-space:nowrap;">${finPill}</td>
-        <td class="num">${p.cuotas_pendientes}</td>
-        <td>${fmtMonth(p.end_month)}</td>
-        <td class="num"><strong>${fmtCLP(p.valor_cuota)}</strong></td>
-        <td class="num">${fmtCLP(p.valor_cuota * p.cuotas_pendientes)}</td>
+        <td class="col-plan-inputs" data-label="Categoría / Quién paga">${thirdCell}</td>
+        <td data-label="Financiamiento" style="white-space:nowrap;">${finPill}</td>
+        <td class="num" data-label="Cuotas Rest.">${p.cuotas_pendientes}</td>
+        <td data-label="Último mes">${fmtMonth(p.end_month)}</td>
+        <td class="num" data-label="Valor Cuota"><strong>${fmtCLP(p.valor_cuota)}</strong></td>
+        <td class="num" data-label="Saldo Restante">${fmtCLP(p.valor_cuota * p.cuotas_pendientes)}</td>
       </tr>
     `;
     })
@@ -4678,14 +4678,14 @@ function renderRulesTable() {
       }
       return `
       <tr>
-        <td><code>${esc(r.pattern)}</code></td>
-        <td>${esc(r.match_type)}</td>
-        <td><span class="pill ${r.tx_type === "terceros" || r.tx_type === "pago_anticipado" ? "pill-teal" : r.tx_type === "pago_tarjeta" ? "pill-warn" : "pill-info"}">${esc(r.tx_type)}</span></td>
-        <td>${r.category_name ? `<span class="dot" style="background:${r.category_color}"></span> ${esc(r.category_name)}` : "-"}</td>
-        <td>${esc(r.third_party_name || r.subcategory_name || "-")}</td>
-        <td style="white-space:nowrap;font-size:12px;color:#475569">${rangeTxt}</td>
-        <td class="num">${r.priority}</td>
-        <td style="white-space:nowrap">
+        <td data-label="Patrón"><code>${esc(r.pattern)}</code></td>
+        <td data-label="Coincidencia">${esc(r.match_type)}</td>
+        <td data-label="Tipo"><span class="pill ${r.tx_type === "terceros" || r.tx_type === "pago_anticipado" ? "pill-teal" : r.tx_type === "pago_tarjeta" ? "pill-warn" : "pill-info"}">${esc(r.tx_type)}</span></td>
+        <td data-label="Categoría">${r.category_name ? `<span class="dot" style="background:${r.category_color}"></span> ${esc(r.category_name)}` : "-"}</td>
+        <td data-label="Subcategoría / Tercero">${esc(r.third_party_name || r.subcategory_name || "-")}</td>
+        <td data-label="Rango $" style="white-space:nowrap;font-size:12px;color:#475569">${rangeTxt}</td>
+        <td class="num" data-label="Prioridad">${r.priority}</td>
+        <td class="col-actions" style="white-space:nowrap">
           <button class="btn btn-secondary btn-sm" data-edit-rule="${r.id}" title="Editar regla">Editar</button>
           <button class="btn-danger-ghost" data-del-rule="${r.id}" title="Eliminar regla">✕</button>
         </td>
@@ -4758,12 +4758,12 @@ async function loadSettings() {
         .map(
           (u) => `
         <tr>
-          <td><strong>${esc(u.filename)}</strong></td>
-          <td><span class="pill ${u.account_type === "debit_checking" ? "pill-ok" : "pill-info"}">${u.account_type === "debit_checking" ? "Débito" : "CMR"}</span></td>
-          <td>${fmtMonth(u.billing_cycle)}</td>
-          <td class="num">${u.total_rows}</td>
-          <td class="num" style="color:#047857;font-weight:700">+${u.inserted_rows}</td>
-          <td class="num" style="color:#64748b">${u.skipped_rows}</td>
+          <td data-label="Archivo"><strong>${esc(u.filename)}</strong></td>
+          <td data-label="Cuenta"><span class="pill ${u.account_type === "debit_checking" ? "pill-ok" : "pill-info"}">${u.account_type === "debit_checking" ? "Débito" : "CMR"}</span></td>
+          <td data-label="Ciclo">${fmtMonth(u.billing_cycle)}</td>
+          <td class="num" data-label="Leídos">${u.total_rows}</td>
+          <td class="num" data-label="Nuevos" style="color:#047857;font-weight:700">+${u.inserted_rows}</td>
+          <td class="num" data-label="Omitidos" style="color:#64748b">${u.skipped_rows}</td>
         </tr>
       `
         )
@@ -4789,18 +4789,18 @@ function renderCreditCardsManager() {
       const color = c.color || "#ef4444";
       return `
         <tr data-card-id="${c.id}" class="${isActive ? "" : "cc-row-archived"}">
-          <td>
+          <td data-label="Tarjeta">
             <span class="card-badge" style="--card-color:${esc(color)}">
               <span class="card-badge-dot"></span>${esc(c.name)}
             </span>
           </td>
-          <td>${esc(c.bank || "Falabella")}</td>
-          <td>${c.last4 ? `•••• ${esc(c.last4)}` : "<span style='color:#94a3b8'>--</span>"}</td>
-          <td class="num">${c.credit_limit > 0 ? fmtCLP(c.credit_limit) : "<span style='color:#94a3b8'>--</span>"}</td>
-          <td>
+          <td data-label="Banco">${esc(c.bank || "Falabella")}</td>
+          <td data-label="Últimos 4">${c.last4 ? `•••• ${esc(c.last4)}` : "<span style='color:#94a3b8'>--</span>"}</td>
+          <td class="num" data-label="Cupo">${c.credit_limit > 0 ? fmtCLP(c.credit_limit) : "<span style='color:#94a3b8'>--</span>"}</td>
+          <td data-label="Estado">
             <span class="pill ${isActive ? "pill-ok" : "pill-warn"}">${isActive ? "Activa" : "Archivada"}</span>
           </td>
-          <td style="text-align:right;white-space:nowrap;">
+          <td class="col-actions" style="text-align:right;white-space:nowrap;">
             <button type="button" class="btn btn-secondary btn-sm btn-edit-cc">Editar</button>
             <button type="button" class="btn btn-secondary btn-sm btn-toggle-cc">${isActive ? "Archivar" : "Activar"}</button>
           </td>
