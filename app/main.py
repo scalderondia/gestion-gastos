@@ -24,6 +24,7 @@ from app.projections import (
     build_installment_projections,
     compute_credit_cards_usage,
     get_plan_variable_expenses,
+    resolve_billing_cycle,
     resolve_salary_billing_cycle,
     sync_variable_expenses_from_history,
 )
@@ -1549,9 +1550,6 @@ def create_manual_transaction(payload: ManualTransactionCreate):
     desc_clean = clean_description(desc_raw)
     purchase_month = payload.purchase_date[:7]
     is_income_val = (1 if payload.is_income else 0) if payload.is_income is not None else (1 if payload.tx_type == "ingreso" else 0)
-    billing_cycle = payload.billing_cycle or resolve_salary_billing_cycle(
-        payload.purchase_date, desc_clean, payload.tx_type, is_income_val, purchase_month
-    )
 
     with get_conn() as conn:
         if payload.account_type == "credit_cmr":
@@ -1560,6 +1558,25 @@ def create_manual_transaction(payload: ManualTransactionCreate):
             resolved_card_id = _resolve_credit_card_id(conn, explicit_card_id=payload.credit_card_id)
         else:
             resolved_card_id = None
+
+        if payload.billing_cycle:
+            billing_cycle = payload.billing_cycle
+        else:
+            billing_day = None
+            if resolved_card_id is not None:
+                card_row = conn.execute(
+                    "SELECT billing_day FROM credit_cards WHERE id = ?",
+                    (resolved_card_id,),
+                ).fetchone()
+                if card_row is not None:
+                    billing_day = card_row["billing_day"]
+            try:
+                base_cycle = resolve_billing_cycle(payload.purchase_date, billing_day)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Fecha de compra inválida: {exc}") from exc
+            billing_cycle = resolve_salary_billing_cycle(
+                payload.purchase_date, desc_clean, payload.tx_type, is_income_val, base_cycle
+            )
 
         existing_cnt = conn.execute(
             """
