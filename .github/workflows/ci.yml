@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/issue-10-frontend-tests]
   pull_request:
     branches: [main]
 
@@ -21,7 +21,10 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
 
-      - name: Run tests
+      - name: Install Playwright Browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Backend Pytest Tests
         run: python -m pytest -q
 
       - name: Set up Node.js
@@ -31,3 +34,9 @@ jobs:
 
       - name: Check frontend JS syntax
         run: node --check app/static/app.js
+
+      - name: Run Frontend Unit Tests
+        run: node --test tests/frontend/unit.test.js
+
+      - name: Run Playwright Smoke Tests
+        run: python -m pytest -q tests/frontend/test_smoke.py
