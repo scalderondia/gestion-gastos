@@ -1,0 +1,114 @@
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime
+
+SPANISH_MONTHS = {
+    "enero": 1,
+    "january": 1,
+    "febrero": 2,
+    "february": 2,
+    "marzo": 3,
+    "march": 3,
+    "abril": 4,
+    "april": 4,
+    "mayo": 5,
+    "may": 5,
+    "junio": 6,
+    "june": 6,
+    "julio": 7,
+    "july": 7,
+    "agosto": 8,
+    "august": 8,
+    "septiembre": 9,
+    "setiembre": 9,
+    "september": 9,
+    "octubre": 10,
+    "october": 10,
+    "noviembre": 11,
+    "november": 11,
+    "diciembre": 12,
+    "december": 12,
+}
+
+
+def parse_clp(amount_str: str | None) -> int:
+    """Parsea una cantidad de dinero en CLP (ej. '$11.320', '-$2.424.930', '1.300.000') a entero."""
+    if not amount_str:
+        return 0
+    cleaned = str(amount_str).strip()
+    neg = cleaned.startswith("-")
+    # Remover $, puntos, comas, espacios y guiones intermedios para extraer el valor numérico
+    val_str = cleaned.replace("$", "").replace(".", "").replace(",", "").replace("-", "").strip()
+    if not val_str:
+        return 0
+    try:
+        val = int(val_str)
+    except ValueError:
+        val = 0
+    return -val if neg else val
+
+
+def to_iso_date(dd_mm_yyyy: str) -> str:
+    """Convierte una fecha DD/MM/YYYY a formato ISO YYYY-MM-DD."""
+    dt = datetime.strptime(dd_mm_yyyy.strip(), "%d/%m/%Y")
+    return dt.strftime("%Y-%m-%d")
+
+
+def clean_description(desc: str) -> str:
+    """Limpia la descripción de una transacción eliminando espacios múltiples y prefijos redundantes (ej. COMPRA )."""
+    if not desc:
+        return ""
+    text = " ".join(str(desc).split()).strip()
+    if text.upper().startswith("COMPRA "):
+        text = text[7:].strip()
+    return text
+
+
+def canonical_for_key(desc: str) -> str:
+    """Normaliza en mayúsculas y espacios colapsados una descripción para uso en llaves de deduplicación."""
+    if not desc:
+        return ""
+    return " ".join(str(desc).upper().split()).strip()
+
+
+def make_dedup_key(
+    purchase_date: str,
+    description_raw: str,
+    titular_adicional: str,
+    monto: int,
+    valor_cuota: int,
+    occurrence_index: int,
+    credit_card_id: int | None = None,
+) -> str:
+    """Genera una clave de deduplicación SHA-256 robusta para transacciones de tarjeta de crédito."""
+    parts = [
+        str(purchase_date or ""),
+        canonical_for_key(description_raw),
+        str(titular_adicional or "").strip().lower(),
+        str(int(monto or 0)),
+        str(int(valor_cuota or 0)),
+        str(int(occurrence_index or 0)),
+    ]
+    if credit_card_id is not None:
+        parts.append(f"cc:{credit_card_id}")
+    base = "|".join(parts)
+    return hashlib.sha256(base.encode("utf-8")).hexdigest()[:32]
+
+
+def make_debit_dedup_key(
+    purchase_date: str,
+    description_raw: str,
+    monto: int,
+    is_income: int,
+    occurrence_index: int,
+) -> str:
+    """Genera una clave de deduplicación SHA-256 robusta para transacciones de débito/cuenta corriente."""
+    base = "|".join([
+        str(purchase_date or ""),
+        canonical_for_key(description_raw),
+        str(int(monto or 0)),
+        str(int(is_income or 0)),
+        str(int(occurrence_index or 0)),
+    ])
+    return "deb_" + hashlib.sha256(base.encode("utf-8")).hexdigest()[:28]
