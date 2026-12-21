@@ -3,7 +3,8 @@ const PREF_KEYS = {
   month: "gestion_gastos_filter_month",
   displayMode: "gestion_gastos_display_mode",
   activeCard: "gestion_gastos_active_card",
-  titular: "gestion_gastos_filter_titular"
+  titular: "gestion_gastos_filter_titular",
+  projHorizon: "gestion_gastos_proj_horizon",
 };
 
 function readPref(key, fallback) {
@@ -5277,7 +5278,10 @@ async function init() {
     if (f.search) qs.set("search", f.search);
     window.location.href = `/api/export/transactions.csv?${qs}`;
   });
-  document.getElementById("projHorizonSelect").addEventListener("change", loadProjections);
+  document.getElementById("projHorizonSelect").addEventListener("change", (e) => {
+    writePref(PREF_KEYS.projHorizon, e.target.value);
+    loadProjections();
+  });
   document.getElementById("projTitularSelect").addEventListener("change", loadProjections);
   document.getElementById("projCreditCardSelect")?.addEventListener("change", (e) => {
     state.projCreditCardId = e.target.value || "all";
@@ -5700,6 +5704,12 @@ async function init() {
   });
 
   await Promise.all([loadCategories(), loadCreditCards()]);
+
+  const savedProjHorizon = readPref(PREF_KEYS.projHorizon, null);
+  const projHorizonEl = document.getElementById("projHorizonSelect");
+  if (projHorizonEl && savedProjHorizon && ["6", "12", "18"].includes(savedProjHorizon)) {
+    projHorizonEl.value = savedProjHorizon;
+  }
 
   if (!window.location.hash) {
     state.dash.month = readPref(PREF_KEYS.month, state.dash.month);
