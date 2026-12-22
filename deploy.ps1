@@ -2,7 +2,8 @@ param(
     [string]$Branch = "main",
     [int]$Port = 8000,
     [switch]$SkipTests,
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,23 +23,32 @@ if ($dirty) {
 $dbPath = Join-Path $PSScriptRoot "data\gastos.db"
 if (Test-Path $dbPath) {
     $backupDir = Join-Path $PSScriptRoot "data\backups"
-    New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
     $stamp = Get-Date -Format "yyyyMMdd_HHmmss"
     $backupPath = Join-Path $backupDir "pre-deploy_$stamp.db"
-    Copy-Item -Path $dbPath -Destination $backupPath -Force
-    Write-Step "Backup creado: $backupPath"
+    if ($DryRun) {
+        Write-Step "[DRY-RUN] Crearia backup de $dbPath en $backupPath"
+    } else {
+        New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+        Copy-Item -Path $dbPath -Destination $backupPath -Force
+        Write-Step "Backup creado: $backupPath"
+    }
 }
 
 # 3. Pull latest release branch
 $prevHead = (git rev-parse HEAD).Trim()
-Write-Step "Actualizando desde origin/$Branch..."
+Write-Step "Consultando origin/$Branch..."
 git fetch --tags origin
 if ($LASTEXITCODE -ne 0) { throw "git fetch fallo" }
-git checkout $Branch
-if ($LASTEXITCODE -ne 0) { throw "git checkout $Branch fallo" }
-git pull --ff-only origin $Branch
-if ($LASTEXITCODE -ne 0) { throw "git pull --ff-only fallo" }
-$newHead = (git rev-parse HEAD).Trim()
+if ($DryRun) {
+    Write-Step "[DRY-RUN] Omitiendo git checkout $Branch y git pull --ff-only origin $Branch"
+    $newHead = $prevHead
+} else {
+    git checkout $Branch
+    if ($LASTEXITCODE -ne 0) { throw "git checkout $Branch fallo" }
+    git pull --ff-only origin $Branch
+    if ($LASTEXITCODE -ne 0) { throw "git pull --ff-only fallo" }
+    $newHead = (git rev-parse HEAD).Trim()
+}
 
 # 4. Ensure .venv exists and update dependencies if requirements.txt changed
 $pythonExe = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -71,6 +81,18 @@ if (-not $SkipTests) {
 
 # 6. Stop existing server listening on $Port
 $listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+if ($DryRun) {
+    if ($listeners) {
+        $pids = ($listeners | Select-Object -ExpandProperty OwningProcess -Unique) -join ", "
+        Write-Step "[DRY-RUN] Detendria proceso(s) en puerto $Port (PID: $pids)"
+    } else {
+        Write-Step "[DRY-RUN] No hay procesos escuchando en puerto $Port"
+    }
+    Write-Step "[DRY-RUN] Iniciaria uvicorn en http://127.0.0.1:$Port y verificaria /api/version"
+    Write-Host "Dry-run OK -> Sin cambios productivos aplicados." -ForegroundColor Green
+    exit 0
+}
+
 if ($listeners) {
     $pids = $listeners | Select-Object -ExpandProperty OwningProcess -Unique
     foreach ($procId in $pids) {
