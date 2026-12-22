@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+from datetime import datetime as _dt
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
+
+from app.db import get_conn
+from app.helpers import (
+    _import_fixed_expenses_for_month,
+    _import_third_party_for_month,
+    ensure_month_pending_items_seeded,
+)
+from app.projections import (
+    add_months,
+    build_installment_projections,
+    sync_variable_expenses_from_history,
+)
+from app.schemas import PartnerIncomeSet, PendingItemCreate, PendingItemPatch
+
+router = APIRouter(tags=["projections", "pending-items"])
+
+
+def _is_open_in_month(row: dict, ym: str) -> bool:
+    """Devuelve True si el pendiente seguía abierto al cierre del mes `ym`."""
+    if not row.get("is_done"):
+        return True
+    settled = (row.get("settled_month") or "").strip()
+    return bool(settled and settled > ym)
+
+
+@router.get("/api/projections")
+def get_projections(
+    months_ahead: int = Query(default=12, ge=1, le=36),
+    titular: Literal["all", "Titular", "Adicional"] = "all",
+    reference_cycle: str | None = None,
+    scenario: Literal["plan", "history"] = "plan",
+    credit_card_id: int | None = None,
+):
+    with get_conn() as conn:
+        return build_installment_projections(
+            conn,
+            reference_cycle=reference_cycle,
+            months_ahead=months_ahead,
+            titular_filter=titular,
+            scenario=scenario,
+            credit_card_id=credit_card_id,
+        )
+
+
+@router.put("/api/projections/partner-income/{month}")
+def set_partner_income(month: str, payload: PartnerIncomeSet):
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO projection_partner_incomes (month, amount) VALUES (?, ?) "
+            "ON CONFLICT(month) DO UPDATE SET amount = excluded.amount",
+            (month.strip(), payload.amount),
+        )
+    return {"month": month.strip(), "amount": payload.amount}
+
+
+@router.post("/api/projections/sync-variable-history")
+def sync_variable_history(reference_cycle: str | None = None):
+    with get_conn() as conn:
+        items = sync_variable_expenses_from_history(conn, reference_cycle=reference_cycle)
+        return {"status": "ok", "synced_count": len(items), "items": items}
+
+
+@router.get("/api/pending-items")
+def list_pending_items(month: str = Query(...)):
+    ym = month.strip()
+    current_ym = _dt.now().strftime("%Y-%m")
+    next_ym = add_months(current_ym, 1)
+    with get_conn() as conn:
+        if ym in (current_ym, next_ym):
+            has_tx = conn.execute("SELECT 1 FROM transactions LIMIT 1").fetchone() is not None
+            if has_tx:
+                ensure_month_pending_items_seeded(conn, ym)
+        rows = conn.execute(
+            "SELECT * FROM pending_items WHERE month = ? ORDER BY amount DESC, id ASC",
+            (ym,),
+        ).fetchall()
+        carryover_rows = []
+        if ym <= current_ym:
+            carryover_rows = conn.execute(
+                """
+                SELECT * FROM pending_items
+                WHERE month < ? AND (is_done = 0 OR settled_month >= ?)
+                ORDER BY month DESC, amount DESC, id ASC
+                """,
+                (ym, ym),
+            ).fetchall()
+
+    carryover_items = []
+    for r in carryover_rows:
+        d = dict(r)
+        d["is_carryover"] = True
+        d["origin_month"] = d["month"]
+        d["is_open_in_view"] = _is_open_in_month(d, ym)
+        carryover_items.append(d)
+    carryover_items.sort(key=lambda x: (0 if x["is_open_in_view"] else 1, -(int(x["amount"])), x["id"]))
+
+    own_items = []
+    for r in rows:
+        d = dict(r)
+        d["is_carryover"] = False
+        d["origin_month"] = d["month"]
+        d["is_open_in_view"] = _is_open_in_month(d, ym)
+        own_items.append(d)
+    own_items.sort(key=lambda x: (0 if x["is_open_in_view"] else 1, -(int(x["amount"])), x["id"]))
+
+    items = carryover_items + own_items
+    payable_total = sum(int(r["amount"]) for r in items if r["direction"] == "payable" and r["is_open_in_view"])
+    receivable_total = sum(int(r["amount"]) for r in items if r["direction"] == "receivable" and r["is_open_in_view"])
+    carryover_payable_total = sum(
+        int(r["amount"]) for r in items if r["is_carryover"] and r["direction"] == "payable" and r["is_open_in_view"]
+    )
+    carryover_receivable_total = sum(
+        int(r["amount"]) for r in items if r["is_carryover"] and r["direction"] == "receivable" and r["is_open_in_view"]
+    )
+    return {
+        "month": ym,
+        "items": items,
+        "payable_total": payable_total,
+        "receivable_total": receivable_total,
+        "carryover_payable_total": carryover_payable_total,
+        "carryover_receivable_total": carryover_receivable_total,
+    }
+
+
+@router.post("/api/pending-items")
+def create_pending_item(payload: PendingItemCreate):
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO pending_items (month, name, amount, direction, is_done, notes) VALUES (?, ?, ?, ?, 0, ?)",
+            (payload.month.strip(), payload.name.strip(), payload.amount, payload.direction, payload.notes),
+        )
+        row = conn.execute("SELECT * FROM pending_items WHERE id=?", (cur.lastrowid,)).fetchone()
+    return dict(row)
+
+
+@router.patch("/api/pending-items/{item_id}")
+def update_pending_item(item_id: int, payload: PendingItemPatch):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM pending_items WHERE id=?", (item_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Pendiente no encontrado.")
+        name = payload.name.strip() if payload.name is not None else row["name"]
+        amount = payload.amount if payload.amount is not None else row["amount"]
+        is_done = (1 if payload.is_done else 0) if payload.is_done is not None else row["is_done"]
+        if payload.is_done is True:
+            settled_month = (payload.settled_month or "").strip() or row["month"]
+        elif payload.is_done is False:
+            settled_month = None
+        elif "settled_month" in payload.model_fields_set:
+            settled_month = (payload.settled_month or "").strip() or None
+        else:
+            settled_month = row["settled_month"]
+        notes = payload.notes if payload.notes is not None else row["notes"]
+        conn.execute(
+            "UPDATE pending_items SET name=?, amount=?, is_done=?, settled_month=?, notes=? WHERE id=?",
+            (name, amount, is_done, settled_month, notes, item_id),
+        )
+        updated = conn.execute("SELECT * FROM pending_items WHERE id=?", (item_id,)).fetchone()
+    return dict(updated)
+
+
+@router.delete("/api/pending-items/{item_id}")
+def delete_pending_item(item_id: int):
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM pending_items WHERE id=?", (item_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Pendiente no encontrado.")
+    return {"deleted": True}
+
+
+@router.post("/api/pending-items/import-third-party")
+def import_third_party_pending_items(month: str = Query(...)):
+    """Importa a pending_items (Por Cobrar) las cuotas de terceros vigentes en el mes indicado sin duplicar."""
+    ym = month.strip()
+    with get_conn() as conn:
+        return _import_third_party_for_month(conn, ym)
+
+
+@router.post("/api/pending-items/import-fixed-expenses")
+def import_fixed_expenses_pending_items(month: str = Query(...)):
+    """Importa a pending_items (Por Pagar) los gastos fijos activos del mes, marcando como pagados los que ya aparecen en movimientos."""
+    ym = month.strip()
+    with get_conn() as conn:
+        return _import_fixed_expenses_for_month(conn, ym)
