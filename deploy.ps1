@@ -2,7 +2,8 @@ param(
     [string]$Branch = "main",
     [int]$Port = 8000,
     [switch]$SkipTests,
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
@@ -18,27 +19,55 @@ if ($dirty) {
     Write-Error "Hay cambios locales sin commitear en archivos tracked. Haz commit o stash antes de desplegar.`n$dirty"
 }
 
-# 2. Backup local SQLite DB before updating
+# 2. Consistent SQLite backup + integrity check before updating
 $dbPath = Join-Path $PSScriptRoot "data\gastos.db"
+$pythonExe = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
+$pipExe = Join-Path $PSScriptRoot ".venv\Scripts\pip.exe"
 if (Test-Path $dbPath) {
-    $backupDir = Join-Path $PSScriptRoot "data\backups"
-    New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
-    $stamp = Get-Date -Format "yyyyMMdd_HHmmss"
-    $backupPath = Join-Path $backupDir "pre-deploy_$stamp.db"
-    Copy-Item -Path $dbPath -Destination $backupPath -Force
-    Write-Step "Backup creado: $backupPath"
+    if ($DryRun) {
+        Write-Step "[DRY-RUN] Crearia backup consistente (sqlite3.backup + PRAGMA integrity_check) de $dbPath en data\backups\ (keep=15)"
+    } else {
+        $backupRunner = if (Test-Path $pythonExe) { $pythonExe } else { "python" }
+        $pyScript = @'
+from pathlib import Path
+import sqlite3, sys
+from app.db import backup_database
+db = Path(sys.argv[1])
+dst = backup_database(db_path=db, reason="pre_deploy", keep=15)
+if dst is None:
+    raise SystemExit("Backup devolvio None")
+conn = sqlite3.connect(str(dst))
+try:
+    res = conn.execute("PRAGMA integrity_check").fetchone()[0]
+finally:
+    conn.close()
+if res != "ok":
+    raise SystemExit(f"PRAGMA integrity_check fallo: {res}")
+print(dst)
+'@
+        $backupPath = $pyScript | & $backupRunner - $dbPath
+        if ($LASTEXITCODE -ne 0 -or -not $backupPath) {
+            throw "Fallo el backup consistente o la verificacion de integridad de $dbPath. Se aborta el deploy."
+        }
+        Write-Step "Backup verificado (integrity_check=ok): $backupPath"
+    }
 }
 
 # 3. Pull latest release branch
 $prevHead = (git rev-parse HEAD).Trim()
-Write-Step "Actualizando desde origin/$Branch..."
+Write-Step "Consultando origin/$Branch..."
 git fetch --tags origin
 if ($LASTEXITCODE -ne 0) { throw "git fetch fallo" }
-git checkout $Branch
-if ($LASTEXITCODE -ne 0) { throw "git checkout $Branch fallo" }
-git pull --ff-only origin $Branch
-if ($LASTEXITCODE -ne 0) { throw "git pull --ff-only fallo" }
-$newHead = (git rev-parse HEAD).Trim()
+if ($DryRun) {
+    Write-Step "[DRY-RUN] Omitiendo git checkout $Branch y git pull --ff-only origin $Branch"
+    $newHead = $prevHead
+} else {
+    git checkout $Branch
+    if ($LASTEXITCODE -ne 0) { throw "git checkout $Branch fallo" }
+    git pull --ff-only origin $Branch
+    if ($LASTEXITCODE -ne 0) { throw "git pull --ff-only fallo" }
+    $newHead = (git rev-parse HEAD).Trim()
+}
 
 # 4. Ensure .venv exists and update dependencies if requirements.txt changed
 $pythonExe = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -71,6 +100,18 @@ if (-not $SkipTests) {
 
 # 6. Stop existing server listening on $Port
 $listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+if ($DryRun) {
+    if ($listeners) {
+        $pids = ($listeners | Select-Object -ExpandProperty OwningProcess -Unique) -join ", "
+        Write-Step "[DRY-RUN] Detendria proceso(s) en puerto $Port (PID: $pids)"
+    } else {
+        Write-Step "[DRY-RUN] No hay procesos escuchando en puerto $Port"
+    }
+    Write-Step "[DRY-RUN] Iniciaria uvicorn en http://127.0.0.1:$Port y verificaria /api/version"
+    Write-Host "Dry-run OK -> Sin cambios productivos aplicados." -ForegroundColor Green
+    exit 0
+}
+
 if ($listeners) {
     $pids = $listeners | Select-Object -ExpandProperty OwningProcess -Unique
     foreach ($procId in $pids) {

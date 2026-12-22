@@ -81,7 +81,7 @@ def test_incremental_upload_dedup_and_projections(client: TestClient):
     stmt1 = parse_falabella_lines(SAMPLE_LINES[:17], metadata_text="\n".join(SAMPLE_LINES[:8]))
     stmt2 = parse_falabella_lines(SAMPLE_LINES, metadata_text="\n".join(SAMPLE_LINES[:8]))
 
-    with patch("app.main.parse_falabella_pdf", return_value=stmt1):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt1):
         r1 = client.post("/api/uploads/pdf", files={"file": ("corte1.pdf", b"%PDF-1.4", "application/pdf")})
     assert r1.status_code == 200
     d1 = r1.json()
@@ -89,7 +89,7 @@ def test_incremental_upload_dedup_and_projections(client: TestClient):
     assert d1["skipped_rows"] == 0
 
     # Subir PDF más completo: solo agrega los movimientos nuevos sin duplicar los anteriores
-    with patch("app.main.parse_falabella_pdf", return_value=stmt2):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt2):
         r2 = client.post("/api/uploads/pdf", files={"file": ("corte2.pdf", b"%PDF-1.4", "application/pdf")})
     assert r2.status_code == 200
     d2 = r2.json()
@@ -106,7 +106,7 @@ def test_incremental_upload_dedup_and_projections(client: TestClient):
         "08/10/2026 COMPRA FALABELLA.COM Titular $236.980 4 $44.585",
     ]
     stmt3 = parse_falabella_lines(next_month_lines)
-    with patch("app.main.parse_falabella_pdf", return_value=stmt3):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt3):
         r3 = client.post("/api/uploads/pdf", files={"file": ("dic.pdf", b"%PDF-1.4", "application/pdf")})
     assert r3.status_code == 200
     assert r3.json()["inserted_rows"] == 1
@@ -229,13 +229,13 @@ def test_debit_upload_dedup_and_account_filtering(client: TestClient):
         ],
     )
 
-    with patch("app.main.parse_falabella_debit_pdf", return_value=debit_stmt):
+    with patch("app.routers.uploads.parse_falabella_debit_pdf", return_value=debit_stmt):
         res1 = client.post("/api/uploads/pdf/debit", files={"file": ("cartola.pdf", b"%PDF-1.4", "application/pdf")})
     assert res1.status_code == 200
     assert res1.json()["inserted_rows"] == 3
 
     # Re-subir el mismo PDF -> 0 nuevos, 3 omitidos
-    with patch("app.main.parse_falabella_debit_pdf", return_value=debit_stmt):
+    with patch("app.routers.uploads.parse_falabella_debit_pdf", return_value=debit_stmt):
         res2 = client.post("/api/uploads/pdf/debit", files={"file": ("cartola.pdf", b"%PDF-1.4", "application/pdf")})
     assert res2.status_code == 200
     assert res2.json()["inserted_rows"] == 0
@@ -268,8 +268,8 @@ def test_debit_upload_dedup_and_account_filtering(client: TestClient):
     assert mp_sum["kpis"]["cash_balance"] == 70000
 
     # Auto-detección vía /api/uploads/pdf cuando es PDF de débito
-    with patch("app.main._detect_pdf_account_type", return_value="debit_checking"), patch(
-        "app.main.parse_falabella_debit_pdf", return_value=debit_stmt
+    with patch("app.routers.uploads._detect_pdf_account_type", return_value="debit_checking"), patch(
+        "app.routers.uploads.parse_falabella_debit_pdf", return_value=debit_stmt
     ):
         auto_res = client.post("/api/uploads/pdf", files={"file": ("auto_debito.pdf", b"%PDF-1.4", "application/pdf")})
     assert auto_res.status_code == 200
@@ -299,11 +299,11 @@ def test_billed_october_period_and_installment_dedup(client: TestClient):
     stmt_oct = parse_falabella_lines(oct_lines)
     assert stmt_oct.billing_cycle == "2026-10"
 
-    with patch("app.main.parse_falabella_pdf", return_value=stmt_nov):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt_nov):
         r_nov = client.post("/api/uploads/pdf", files={"file": ("nov.pdf", b"%PDF-1.4", "application/pdf")})
     assert r_nov.json()["inserted_rows"] == 1
 
-    with patch("app.main.parse_falabella_pdf", return_value=stmt_oct):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt_oct):
         r_oct = client.post("/api/uploads/pdf", files={"file": ("oct.pdf", b"%PDF-1.4", "application/pdf")})
     assert r_oct.status_code == 200
     # Tanto UNIMARC como la cuota de octubre de MERCADO LIBRE se insertan en 2026-10;
@@ -329,7 +329,7 @@ def test_refunds_and_early_payments_affect_summary_and_credit_used(client: TestC
         "02/10/2026 PAGO TARJETA CMR Titular $500.000 0 -$500.000",
     ]
     stmt = parse_falabella_lines(lines)
-    with patch("app.main.parse_falabella_pdf", return_value=stmt):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt):
         res = client.post("/api/uploads/pdf", files={"file": ("oct_refund.pdf", b"%PDF-1.4", "application/pdf")})
     assert res.status_code == 200
     assert res.json()["inserted_rows"] == 5
@@ -397,7 +397,7 @@ def test_amount_range_rules_split_same_merchant(client: TestClient):
         "14/11/2026 COMPRA MUEVO COPEC Titular $35.000 0 $35.000",
     ]
     stmt = parse_falabella_lines(lines)
-    with patch("app.main.parse_falabella_pdf", return_value=stmt):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt):
         res = client.post("/api/uploads/pdf", files={"file": ("copec.pdf", b"%PDF-1.4", "application/pdf")})
     assert res.status_code == 200
 
@@ -671,7 +671,7 @@ def test_cmr_pending_star_to_settled_reconciliation_prevents_duplicates(client: 
         "27/11/2026 COMPRA PedidosYa*Propina* Titular $800 0 $800",
     ]
     stmt1 = parse_falabella_lines(first_pdf_lines)
-    with patch("app.main.parse_falabella_pdf", return_value=stmt1):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt1):
         r1 = client.post("/api/uploads/pdf", files={"file": ("cmr-2026-12.pdf", b"%PDF-1.4", "application/pdf")})
     assert r1.status_code == 200
     assert r1.json()["inserted_rows"] == 6
@@ -702,7 +702,7 @@ def test_cmr_pending_star_to_settled_reconciliation_prevents_duplicates(client: 
         "27/11/2026 COMPRA DL*GOOGLE YOUTUBE Titular $5.400 0 $5.400",
     ]
     stmt2 = parse_falabella_lines(second_pdf_lines)
-    with patch("app.main.parse_falabella_pdf", return_value=stmt2):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt2):
         r2 = client.post("/api/uploads/pdf", files={"file": ("Diciembre.pdf", b"%PDF-1.4", "application/pdf")})
     assert r2.status_code == 200
     d2 = r2.json()
@@ -736,7 +736,7 @@ def test_cmr_pending_star_to_settled_reconciliation_prevents_duplicates(client: 
     assert sorted(t["purchase_date"] for t in propinas) == ["2026-11-28", "2026-11-29", "2026-11-29"]
 
     # Re-subir el PDF antiguo (con '*') no debe duplicar ni sobrescribir las filas ya confirmadas
-    with patch("app.main.parse_falabella_pdf", return_value=stmt1):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt1):
         r3 = client.post("/api/uploads/pdf", files={"file": ("cmr-2026-12-viejo.pdf", b"%PDF-1.4", "application/pdf")})
     assert r3.status_code == 200
     d3 = r3.json()
@@ -774,7 +774,7 @@ def test_import_fixed_expenses_pending_items_marks_already_paid(client: TestClie
         "27/11/2026 COMPRA DL*GOOGLE YOUTUBE Titular $5.400 0 $5.400",
     ]
     stmt = parse_falabella_lines(lines)
-    with patch("app.main.parse_falabella_pdf", return_value=stmt):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt):
         assert client.post("/api/uploads/pdf", files={"file": ("dic.pdf", b"%PDF-1.4", "application/pdf")}).status_code == 200
 
     res = client.post("/api/pending-items/import-fixed-expenses?month=2026-12")
@@ -816,9 +816,9 @@ def test_third_party_summary_and_plan_propagation(client: TestClient):
         "07/10/2026 AVANCE EN CUOTAS TRANSFERENCIAS Titular $1.200.000 13 $112.890",
         "08/10/2026 EN CUOTAS FALABELLA.COM Titular $200.000 4 $44.585",
     ]
-    with patch("app.main.parse_falabella_pdf", return_value=parse_falabella_lines(nov_lines)):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=parse_falabella_lines(nov_lines)):
         assert client.post("/api/uploads/pdf", files={"file": ("nov.pdf", b"%PDF-1.4", "application/pdf")}).status_code == 200
-    with patch("app.main.parse_falabella_pdf", return_value=parse_falabella_lines(dec_lines)):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=parse_falabella_lines(dec_lines)):
         assert client.post("/api/uploads/pdf", files={"file": ("dic.pdf", b"%PDF-1.4", "application/pdf")}).status_code == 200
 
     dec_txs = client.get("/api/transactions?month=2026-12").json()
@@ -1104,7 +1104,7 @@ def test_audit_regression_fixes_dedup_networth_filters_and_rules(client: TestCli
             ),
         ],
     )
-    with patch("app.main.parse_falabella_debit_pdf", return_value=deb_stmt):
+    with patch("app.routers.uploads.parse_falabella_debit_pdf", return_value=deb_stmt):
         up_res = client.post("/api/uploads/pdf/debit", files={"file": ("deb_trf.pdf", b"%PDF-1.4", "application/pdf")})
     assert up_res.status_code == 200
     assert up_res.json()["uncategorized_new"] == 1
@@ -1279,7 +1279,7 @@ def test_cmr_pending_reconciliation_handles_preauth_amount_adjustments(client: T
         "02/12/2026 COMPRA Red Movilidad Santiago* Titular $700 0 $700",
     ]
     stmt1 = parse_falabella_lines(first_pdf_lines)
-    with patch("app.main.parse_falabella_pdf", return_value=stmt1):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt1):
         r1 = client.post("/api/uploads/pdf", files={"file": ("cmr-2026-12-05.pdf", b"%PDF-1.4", "application/pdf")})
     assert r1.status_code == 200
     assert r1.json()["inserted_rows"] == 4
@@ -1307,7 +1307,7 @@ def test_cmr_pending_reconciliation_handles_preauth_amount_adjustments(client: T
         "03/12/2026 COMPRA UBER Titular $15.987 0 $15.987",
     ]
     stmt2 = parse_falabella_lines(second_pdf_lines)
-    with patch("app.main.parse_falabella_pdf", return_value=stmt2):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt2):
         r2 = client.post("/api/uploads/pdf", files={"file": ("cmr-2026-12-08.pdf", b"%PDF-1.4", "application/pdf")})
     assert r2.status_code == 200
     d2 = r2.json()
@@ -1335,7 +1335,7 @@ def test_cmr_pending_reconciliation_handles_preauth_amount_adjustments(client: T
     assert sorted(t["monto"] for t in unimarcs) == [4248, 7540]
 
     # Re-subir el PDF antiguo con '*' y montos preautorizados NO debe duplicar ni revertir montos
-    with patch("app.main.parse_falabella_pdf", return_value=stmt1):
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt1):
         r3 = client.post("/api/uploads/pdf", files={"file": ("cmr-2026-12-05-reupload.pdf", b"%PDF-1.4", "application/pdf")})
     assert r3.status_code == 200
     d3 = r3.json()

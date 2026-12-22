@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+TxType = Literal[
+    "gasto",
+    "terceros",
+    "pago_tarjeta",
+    "pago_anticipado",
+    "ingreso",
+    "transferencia",
+    "ahorro_inversion",
+    "traspaso_propio",
+]
+AccountType = Literal["credit_cmr", "debit_checking", "mercado_pago", "cash"]
+AccountFilter = Literal["all", "credit_cmr", "debit_checking", "mercado_pago", "cash"]
+
+
+class TransactionPatch(BaseModel):
+    tx_type: TxType | None = None
+    category_id: int | None = None
+    subcategory_id: int | None = None
+    clear_category: bool = False
+    clear_subcategory: bool = False
+    third_party_name: str | None = None
+    cuotas_pendientes: int | None = Field(default=None, ge=0)
+    billing_cycle: str | None = None
+    notes: str | None = None
+    exclude_from_summary: bool | None = None
+    save_rule: bool = False
+    rule_pattern: str | None = None
+    rule_match_type: Literal["contains", "exact", "regex"] = "contains"
+    rule_titular_filter: Literal["all", "Titular", "Adicional"] = "all"
+    rule_priority: int = 40
+    apply_rule_to_existing: bool = True
+    propagate_plan: bool = False
+
+
+class ManualTransactionCreate(BaseModel):
+    purchase_date: str
+    description: str
+    account_type: AccountType = "credit_cmr"
+    credit_card_id: int | None = None
+    titular_adicional: Literal["Titular", "Adicional"] = "Titular"
+    monto: int
+    cuotas_pendientes: int = 0
+    valor_cuota: int | None = None
+    tx_type: TxType = "gasto"
+    is_income: bool | None = None
+    billing_cycle: str | None = None
+    category_id: int | None = None
+    subcategory_id: int | None = None
+    third_party_name: str | None = None
+    notes: str | None = None
+
+
+class CategoryCreate(BaseModel):
+    name: str
+    color: str = "#64748b"
+    monthly_budget: int = 0
+
+
+class CategoryPatch(BaseModel):
+    name: str | None = None
+    color: str | None = None
+    monthly_budget: int | None = Field(default=None, ge=0)
+
+
+class SubcategoryCreate(BaseModel):
+    name: str
+
+
+class RuleCreate(BaseModel):
+    pattern: str
+    match_type: Literal["contains", "exact", "regex"] = "contains"
+    titular_filter: Literal["all", "Titular", "Adicional"] = "all"
+    tx_type: TxType = "gasto"
+    category_id: int | None = None
+    subcategory_id: int | None = None
+    third_party_name: str | None = None
+    min_amount: int | None = Field(default=None, ge=0)
+    max_amount: int | None = Field(default=None, ge=0)
+    priority: int = 30
+    exclude_from_summary: bool = False
+    apply_now: bool = True
+
+
+class RulePatch(BaseModel):
+    pattern: str | None = None
+    match_type: Literal["contains", "exact", "regex"] | None = None
+    titular_filter: Literal["all", "Titular", "Adicional"] | None = None
+    tx_type: TxType | None = None
+    category_id: int | None = None
+    subcategory_id: int | None = None
+    clear_category: bool = False
+    clear_subcategory: bool = False
+    third_party_name: str | None = None
+    min_amount: int | None = Field(default=None, ge=0)
+    max_amount: int | None = Field(default=None, ge=0)
+    clear_amount_range: bool = False
+    priority: int | None = None
+    exclude_from_summary: bool | None = None
+
+
+class SettingsPatch(BaseModel):
+    cmr_credit_limit: int | None = Field(default=None, ge=0)
+    initial_balance_mercado_pago: int | None = None
+    initial_balance_cash: int | None = None
+    investment_balance_fintual: int | None = Field(default=None, ge=0)
+    emergency_fund_target_months: int | None = Field(default=None, ge=1, le=24)
+
+
+class FixedExpenseCreate(BaseModel):
+    name: str
+    amount: int = Field(ge=0)
+    entry_type: Literal["expense", "income", "variable"] = "expense"
+    is_active: bool = True
+    active_months: str | None = None
+    notes: str | None = None
+
+
+class FixedExpensePatch(BaseModel):
+    name: str | None = None
+    amount: int | None = Field(default=None, ge=0)
+    is_active: bool | None = None
+    active_months: str | None = None
+    notes: str | None = None
+
+
+class CreditCardCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    bank: str = Field(default="Falabella", min_length=1, max_length=50)
+    last4: str | None = Field(default=None, pattern=r"^\d{4}$")
+    credit_limit: int = Field(default=0, ge=0)
+    billing_day: int | None = Field(default=None, ge=1, le=31)
+    due_day: int | None = Field(default=None, ge=1, le=31)
+    color: str = Field(default="#ef4444", pattern=r"^#[0-9a-fA-F]{6}$")
+    is_active: int = Field(default=1, ge=0, le=1)
+
+
+class CreditCardUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    bank: str | None = Field(default=None, min_length=1, max_length=50)
+    last4: str | None = Field(default=None, pattern=r"^\d{4}$")
+    credit_limit: int | None = Field(default=None, ge=0)
+    billing_day: int | None = Field(default=None, ge=1, le=31)
+    due_day: int | None = Field(default=None, ge=1, le=31)
+    color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+    is_active: int | None = Field(default=None, ge=0, le=1)
+
+
+class PendingItemCreate(BaseModel):
+    month: str
+    name: str
+    amount: int = Field(ge=0)
+    direction: Literal["payable", "receivable"] = "payable"
+    notes: str | None = None
+
+
+class PendingItemPatch(BaseModel):
+    name: str | None = None
+    amount: int | None = Field(default=None, ge=0)
+    is_done: bool | None = None
+    settled_month: str | None = None
+    notes: str | None = None
+
+
+class PartnerIncomeSet(BaseModel):
+    amount: int = Field(ge=0)
+
+
+class MonthlyBudgetSet(BaseModel):
+    budget: int = Field(ge=0)

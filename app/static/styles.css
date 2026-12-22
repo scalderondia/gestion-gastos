@@ -1562,10 +1562,14 @@ select.input {
 .password-row {
   margin-top: 12px;
   display: flex;
-  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .password-row .input {
+  flex: 1 1 200px;
+  min-width: 200px;
   width: 100%;
 }
 
@@ -2518,5 +2522,324 @@ select.input {
 
   .cc-breakdown-card {
     padding: 14px 16px;
+  }
+}
+
+/* Base helper classes extracted from inline styles */
+.btn-quick-inline {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.btn-icon-inline {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: #94a3b8;
+  font-size: 12px;
+  padding: 0 3px;
+}
+
+.tx-toolbar-actions {
+  display: flex;
+  flex-direction: row;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+/* Narrow mobile (< 480px): 44x44px touch targets & responsive secondary tables */
+@media (max-width: 480px) {
+  .container {
+    padding: 10px 8px 40px;
+  }
+  .card {
+    padding: 12px;
+  }
+  .topbar-inner {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+  .topbar-actions .btn {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 8px 12px;
+    font-size: 12.5px;
+  }
+
+  /* 44x44px minimum touch targets for buttons & icon controls */
+  .btn,
+  .btn-sm,
+  .btn-quick-inline,
+  .btn-danger-ghost,
+  .icon-btn,
+  .btn-icon-inline {
+    min-height: 44px;
+    min-width: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .btn,
+  .btn-sm,
+  .btn-quick-inline {
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+  .btn-danger-ghost,
+  .icon-btn,
+  .btn-icon-inline {
+    padding: 10px;
+  }
+
+  /* Navigation, segmented controls & toggles */
+  .nav-tab {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 10px 14px;
+    font-size: 13px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .seg-btn {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 8px 10px;
+    font-size: 12.5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .dash-filters-toggle,
+  .pending-toggle-btn {
+    min-height: 44px;
+    height: auto;
+    padding: 10px 12px;
+  }
+
+  /* Inputs, selects & checkboxes */
+  .input,
+  select.input,
+  .inline-select,
+  .inline-input,
+  .input-color,
+  #tab-transactions .data-table td.col-date .tx-cycle {
+    min-height: 44px;
+  }
+  .checkbox-label {
+    min-height: 44px;
+    padding: 6px 0;
+    gap: 10px;
+  }
+  .checkbox-label input[type="checkbox"],
+  input[type="checkbox"].pend-done,
+  input[type="checkbox"].fx-toggle,
+  #txOnlyUncat {
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+  }
+
+  /* Chips, tags & small swatches */
+  .subcat-chip,
+  .cat-chip-toggle,
+  .chip-quick-btn,
+  .tx-note-chip,
+  .tx-note-add {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 8px 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .sub-pill {
+    padding: 4px 6px 4px 12px;
+    gap: 4px;
+  }
+  .sub-pill button.btn-del-sub {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+  }
+  .cc-color-presets {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .cc-color-swatch {
+    width: 44px;
+    height: 44px;
+    padding: 10px;
+    background-clip: content-box;
+    border-width: 2px;
+  }
+
+  /* Narrow layout adjustments */
+  .tx-filter-bar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .tx-toolbar-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+  .tx-toolbar-actions .btn {
+    width: 100%;
+  }
+  #tab-transactions .data-table td.col-actions {
+    flex-wrap: wrap;
+    justify-content: stretch;
+  }
+  .modal-footer .btn {
+    flex: 1;
+    min-height: 44px;
+  }
+  .password-row .input {
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+  .closing-summary-grid,
+  .proj-detail-kpis {
+    gap: 8px;
+  }
+  .closing-summary-grid > *,
+  .proj-detail-kpis > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* Secondary tables -> responsive stacked cards */
+  .table-rules,
+  .table-rules tbody,
+  .table-uploads,
+  .table-uploads tbody,
+  .table-credit-cards,
+  .table-credit-cards tbody,
+  .table-active-plans,
+  .table-active-plans tbody,
+  .table-proj-detail,
+  .table-proj-detail tbody {
+    display: block;
+    width: 100%;
+  }
+  .table-rules thead,
+  .table-uploads thead,
+  .table-credit-cards thead,
+  .table-active-plans thead,
+  .table-proj-detail thead {
+    display: none;
+  }
+  .table-rules tbody tr,
+  .table-uploads tbody tr,
+  .table-credit-cards tbody tr,
+  .table-active-plans tbody tr,
+  .table-proj-detail tbody tr {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    margin-bottom: 10px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: #ffffff;
+  }
+  .table-rules tbody td,
+  .table-uploads tbody td,
+  .table-credit-cards tbody td,
+  .table-active-plans tbody td,
+  .table-proj-detail tbody td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 0;
+    border: none;
+    text-align: right;
+    white-space: normal !important;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .table-rules tbody td[data-label]::before,
+  .table-uploads tbody td[data-label]::before,
+  .table-credit-cards tbody td[data-label]::before,
+  .table-active-plans tbody td[data-label]::before,
+  .table-proj-detail tbody td[data-label]::before {
+    content: attr(data-label);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    text-align: left;
+    flex-shrink: 0;
+  }
+  .table-active-plans tbody td.col-plan-desc,
+  .table-active-plans tbody td.col-plan-inputs {
+    flex-direction: column;
+    align-items: stretch;
+    text-align: left;
+  }
+  .table-active-plans .plan-type,
+  .table-active-plans .plan-third {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+  .table-rules tbody td.col-actions,
+  .table-credit-cards tbody td.col-actions {
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+    margin-top: 2px;
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+  .table-rules tbody td[colspan],
+  .table-uploads tbody td[colspan],
+  .table-credit-cards tbody td[colspan],
+  .table-active-plans tbody td[colspan],
+  .table-proj-detail tbody td[colspan] {
+    display: block;
+    text-align: center;
+  }
+  .table-rules tbody td[colspan]::before,
+  .table-uploads tbody td[colspan]::before,
+  .table-credit-cards tbody td[colspan]::before,
+  .table-active-plans tbody td[colspan]::before,
+  .table-proj-detail tbody td[colspan]::before {
+    content: none;
+  }
+
+  /* History category matrix: keep tabular with horizontal scroll, compact sticky col & 44px cell buttons */
+  #categoryMatrixContainer .matrix-table th:first-child,
+  #categoryMatrixContainer .matrix-table td:first-child {
+    min-width: 118px;
+    max-width: 140px;
+    font-size: 12px;
+    padding: 8px 6px;
+  }
+  #categoryMatrixContainer .matrix-table th,
+  #categoryMatrixContainer .matrix-table td {
+    padding: 6px 8px;
+  }
+  #categoryMatrixContainer .matrix-cell-btn {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 8px 6px;
+    margin: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+  }
+}
+
+@media (max-width: 359px) {
+  .closing-summary-grid,
+  .proj-detail-kpis {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
