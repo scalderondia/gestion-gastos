@@ -1,0 +1,114 @@
+param(
+    [string]$Branch = "main",
+    [int]$Port = 8000,
+    [switch]$SkipTests,
+    [switch]$NoBrowser
+)
+
+$ErrorActionPreference = "Stop"
+Set-Location $PSScriptRoot
+
+function Write-Step($Message) {
+    Write-Host "==> $Message" -ForegroundColor Cyan
+}
+
+# 1. Verify clean working tree (tracked files)
+$dirty = git status --porcelain --untracked-files=no
+if ($dirty) {
+    Write-Error "Hay cambios locales sin commitear en archivos tracked. Haz commit o stash antes de desplegar.`n$dirty"
+}
+
+# 2. Backup local SQLite DB before updating
+$dbPath = Join-Path $PSScriptRoot "data\gastos.db"
+if (Test-Path $dbPath) {
+    $backupDir = Join-Path $PSScriptRoot "data\backups"
+    New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+    $stamp = Get-Date -Format "yyyyMMdd_HHmmss"
+    $backupPath = Join-Path $backupDir "pre-deploy_$stamp.db"
+    Copy-Item -Path $dbPath -Destination $backupPath -Force
+    Write-Step "Backup creado: $backupPath"
+}
+
+# 3. Pull latest release branch
+$prevHead = (git rev-parse HEAD).Trim()
+Write-Step "Actualizando desde origin/$Branch..."
+git fetch --tags origin
+if ($LASTEXITCODE -ne 0) { throw "git fetch fallo" }
+git checkout $Branch
+if ($LASTEXITCODE -ne 0) { throw "git checkout $Branch fallo" }
+git pull --ff-only origin $Branch
+if ($LASTEXITCODE -ne 0) { throw "git pull --ff-only fallo" }
+$newHead = (git rev-parse HEAD).Trim()
+
+# 4. Ensure .venv exists and update dependencies if requirements.txt changed
+$pythonExe = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
+$pipExe = Join-Path $PSScriptRoot ".venv\Scripts\pip.exe"
+if (-not (Test-Path $pythonExe)) {
+    Write-Step "Creando .venv e instalando dependencias..."
+    python -m venv .venv
+    & $pipExe install -r requirements.txt
+    if ($LASTEXITCODE -ne 0) { throw "pip install fallo" }
+} elseif ($prevHead -ne $newHead) {
+    $changedFiles = git diff --name-only $prevHead $newHead
+    if ($changedFiles -contains "requirements.txt") {
+        Write-Step "requirements.txt cambio; actualizando dependencias..."
+        & $pipExe install -r requirements.txt
+        if ($LASTEXITCODE -ne 0) { throw "pip install fallo" }
+    }
+}
+
+# 5. Run verification tests before restarting service
+if (-not $SkipTests) {
+    Write-Step "Ejecutando tests de verificacion..."
+    & $pythonExe -m pytest -q --ignore=tests/frontend/test_smoke.py
+    if ($LASTEXITCODE -ne 0) { throw "pytest fallo; se aborta el reinicio del servidor." }
+
+    if (Get-Command node -ErrorAction SilentlyContinue) {
+        node --check app/static/app.js
+        if ($LASTEXITCODE -ne 0) { throw "node --check app/static/app.js fallo." }
+    }
+}
+
+# 6. Stop existing server listening on $Port
+$listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+if ($listeners) {
+    $pids = $listeners | Select-Object -ExpandProperty OwningProcess -Unique
+    foreach ($procId in $pids) {
+        if ($procId -and $procId -ne 0) {
+            Write-Step "Deteniendo proceso previo en puerto $Port (PID $procId)..."
+            Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Start-Sleep -Milliseconds 800
+}
+
+# 7. Start uvicorn in a minimized window and verify health
+Write-Step "Iniciando Gestion Gastos en http://127.0.0.1:$Port ..."
+$uvicornArgs = "-m uvicorn app.main:app --host 0.0.0.0 --port $Port"
+Start-Process -FilePath $pythonExe -ArgumentList $uvicornArgs -WorkingDirectory $PSScriptRoot -WindowStyle Minimized | Out-Null
+
+$healthUrl = "http://127.0.0.1:$Port/api/version"
+$ready = $false
+$deployedVersion = "desconocida"
+for ($i = 0; $i -lt 30; $i++) {
+    Start-Sleep -Milliseconds 500
+    try {
+        $resp = Invoke-RestMethod -Uri $healthUrl -Method Get -TimeoutSec 2
+        if ($resp.version) {
+            $deployedVersion = $resp.version
+            $ready = $true
+            break
+        }
+    } catch {
+        # Still starting up
+    }
+}
+
+if (-not $ready) {
+    throw "El servidor no respondio en $healthUrl tras 15 segundos."
+}
+
+Write-Host "Deploy local OK -> Version $deployedVersion activa en http://127.0.0.1:$Port" -ForegroundColor Green
+if (-not $NoBrowser) {
+    Start-Process "http://127.0.0.1:$Port"
+}
