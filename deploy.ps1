@@ -19,18 +19,37 @@ if ($dirty) {
     Write-Error "Hay cambios locales sin commitear en archivos tracked. Haz commit o stash antes de desplegar.`n$dirty"
 }
 
-# 2. Backup local SQLite DB before updating
+# 2. Consistent SQLite backup + integrity check before updating
 $dbPath = Join-Path $PSScriptRoot "data\gastos.db"
+$pythonExe = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
+$pipExe = Join-Path $PSScriptRoot ".venv\Scripts\pip.exe"
 if (Test-Path $dbPath) {
-    $backupDir = Join-Path $PSScriptRoot "data\backups"
-    $stamp = Get-Date -Format "yyyyMMdd_HHmmss"
-    $backupPath = Join-Path $backupDir "pre-deploy_$stamp.db"
     if ($DryRun) {
-        Write-Step "[DRY-RUN] Crearia backup de $dbPath en $backupPath"
+        Write-Step "[DRY-RUN] Crearia backup consistente (sqlite3.backup + PRAGMA integrity_check) de $dbPath en data\backups\ (keep=15)"
     } else {
-        New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
-        Copy-Item -Path $dbPath -Destination $backupPath -Force
-        Write-Step "Backup creado: $backupPath"
+        $backupRunner = if (Test-Path $pythonExe) { $pythonExe } else { "python" }
+        $pyScript = @'
+from pathlib import Path
+import sqlite3, sys
+from app.db import backup_database
+db = Path(sys.argv[1])
+dst = backup_database(db_path=db, reason="pre_deploy", keep=15)
+if dst is None:
+    raise SystemExit("Backup devolvio None")
+conn = sqlite3.connect(str(dst))
+try:
+    res = conn.execute("PRAGMA integrity_check").fetchone()[0]
+finally:
+    conn.close()
+if res != "ok":
+    raise SystemExit(f"PRAGMA integrity_check fallo: {res}")
+print(dst)
+'@
+        $backupPath = $pyScript | & $backupRunner - $dbPath
+        if ($LASTEXITCODE -ne 0 -or -not $backupPath) {
+            throw "Fallo el backup consistente o la verificacion de integridad de $dbPath. Se aborta el deploy."
+        }
+        Write-Step "Backup verificado (integrity_check=ok): $backupPath"
     }
 }
 
