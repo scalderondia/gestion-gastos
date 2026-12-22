@@ -32,6 +32,7 @@ EXPECTED_ROUTES = {
     (("GET",), "/api/settings"),
     (("GET",), "/api/transactions"),
     (("GET",), "/api/uploads"),
+    (("GET",), "/api/version"),
     (("PATCH",), "/api/categories/{cat_id}"),
     (("PATCH",), "/api/credit-cards/{card_id}"),
     (("PATCH",), "/api/fixed-expenses/{fx_id}"),

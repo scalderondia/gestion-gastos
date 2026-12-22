@@ -13,6 +13,19 @@ from app.routers import analytics, categories, projections, settings, transactio
 from app.seed_data import seed_initial_data, sync_missing_rules
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+VERSION_FILE = Path(__file__).resolve().parent.parent / "VERSION"
+
+
+def _read_app_version() -> str:
+    """Read the semantic version from the repository VERSION file."""
+    try:
+        value = VERSION_FILE.read_text(encoding="utf-8").strip()
+        return value or "0.0.0-dev"
+    except OSError:
+        return "0.0.0-dev"
+
+
+APP_VERSION = _read_app_version()
 
 
 @asynccontextmanager
@@ -24,8 +37,15 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="Gestión Gastos", lifespan=lifespan)
+app = FastAPI(title="Gestión Gastos", version=APP_VERSION, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/api/version")
+def get_version() -> dict[str, str]:
+    """Return the active application version."""
+    return {"version": APP_VERSION}
+
 
 
 @app.get("/")

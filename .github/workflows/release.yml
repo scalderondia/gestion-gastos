@@ -1,0 +1,97 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: "!contains(github.event.head_commit.message, '[skip ci]') && !contains(github.event.head_commit.message, '[skip release]')"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next SemVer version
+        id: semver
+        shell: python
+        run: |
+          import os
+          import re
+          import subprocess
+
+          def run(cmd: list[str]) -> str:
+              return subprocess.check_output(cmd, text=True).strip()
+
+          tags = run(["git", "tag", "--list", "v*", "--sort=-v:refname"]).splitlines()
+          last_tag = tags[0] if tags else ""
+
+          if not last_tag:
+              version_file = "VERSION"
+              base = "0.1.0"
+              if os.path.exists(version_file):
+                  content = open(version_file, encoding="utf-8").read().strip()
+                  if re.match(r"^\d+\.\d+\.\d+$", content):
+                      base = content
+              next_version = base
+              should_release = True
+          else:
+              m = re.match(r"^v(\d+)\.(\d+)\.(\d+)$", last_tag)
+              if not m:
+                  raise SystemExit(f"Unsupported tag format: {last_tag}")
+              major, minor, patch = map(int, m.groups())
+              log_output = run(["git", "log", f"{last_tag}..HEAD", "--format=%s%n%b---END---"])
+              commits = [c.strip() for c in log_output.split("---END---") if c.strip()]
+              commits = [c for c in commits if "[skip release]" not in c and "[skip ci]" not in c]
+              if not commits:
+                  should_release = False
+                  next_version = f"{major}.{minor}.{patch}"
+              else:
+                  should_release = True
+                  is_major = any(
+                      "BREAKING CHANGE" in c or re.match(r"^[a-zA-Z]+(\([^)]+\))?!:", c)
+                      for c in commits
+                  )
+                  is_minor = any(re.match(r"^feat(\([^)]+\))?:", c) for c in commits)
+                  if is_major:
+                      major += 1
+                      minor = 0
+                      patch = 0
+                  elif is_minor:
+                      minor += 1
+                      patch = 0
+                  else:
+                      patch += 1
+                  next_version = f"{major}.{minor}.{patch}"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"should_release={'true' if should_release else 'false'}\n")
+              out.write(f"version={next_version}\n")
+              out.write(f"tag=v{next_version}\n")
+
+      - name: Commit VERSION, tag, and create GitHub Release
+        if: steps.semver.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_VERSION: ${{ steps.semver.outputs.version }}
+          NEXT_TAG: ${{ steps.semver.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          printf "%s\n" "$NEXT_VERSION" > VERSION
+          if ! git diff --quiet VERSION; then
+            git add VERSION
+            git commit -m "chore(release): ${NEXT_TAG} [skip ci]"
+            git push origin HEAD:main
+          fi
+
+          git tag -a "$NEXT_TAG" -m "Release ${NEXT_TAG}"
+          git push origin "$NEXT_TAG"
+          gh release create "$NEXT_TAG" --title "$NEXT_TAG" --generate-notes
