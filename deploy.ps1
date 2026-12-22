@@ -89,7 +89,7 @@ if (-not (Test-Path $pythonExe)) {
 # 5. Run verification tests before restarting service
 if (-not $SkipTests) {
     Write-Step "Ejecutando tests de verificacion..."
-    & $pythonExe -m pytest -q --ignore=tests/frontend/test_smoke.py
+    & $pythonExe -m pytest -q --ignore=tests/frontend
     if ($LASTEXITCODE -ne 0) { throw "pytest fallo; se aborta el reinicio del servidor." }
 
     if (Get-Command node -ErrorAction SilentlyContinue) {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+import subprocess
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
@@ -17,7 +18,18 @@ VERSION_FILE = Path(__file__).resolve().parent.parent / "VERSION"
 
 
 def _read_app_version() -> str:
-    """Read the semantic version from the repository VERSION file."""
+    """Read the semantic version from the latest git v* tag, or fallback to VERSION."""
+    repo_root = Path(__file__).resolve().parent.parent
+    try:
+        tag = subprocess.check_output(
+            ["git", "-C", str(repo_root), "describe", "--tags", "--match", "v*", "--abbrev=0"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if tag:
+            return tag.lstrip("v")
+    except (OSError, subprocess.SubprocessError):
+        pass
     try:
         value = VERSION_FILE.read_text(encoding="utf-8").strip()
         return value or "0.0.0-dev"

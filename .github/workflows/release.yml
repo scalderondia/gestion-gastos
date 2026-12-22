@@ -55,10 +55,14 @@ jobs:
               else:
                   should_release = True
                   is_major = any(
-                      "BREAKING CHANGE" in c or re.match(r"^[a-zA-Z]+(\([^)]+\))?!:", c)
+                      "BREAKING CHANGE" in c
+                      or re.search(r"(?m)^(?:-\s+)?`?[a-zA-Z]+(\([^)]+\))?!:", c)
                       for c in commits
                   )
-                  is_minor = any(re.match(r"^feat(\([^)]+\))?:", c) for c in commits)
+                  is_minor = any(
+                      re.search(r"(?m)^(?:-\s+)?`?feat(\([^)]+\))?`?:", c)
+                      for c in commits
+                  )
                   if is_major:
                       major += 1
                       minor = 0
@@ -75,22 +79,14 @@ jobs:
               out.write(f"version={next_version}\n")
               out.write(f"tag=v{next_version}\n")
 
-      - name: Commit VERSION, tag, and create GitHub Release
+      - name: Create tag and GitHub Release
         if: steps.semver.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          NEXT_VERSION: ${{ steps.semver.outputs.version }}
           NEXT_TAG: ${{ steps.semver.outputs.tag }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          printf "%s\n" "$NEXT_VERSION" > VERSION
-          if ! git diff --quiet VERSION; then
-            git add VERSION
-            git commit -m "chore(release): ${NEXT_TAG} [skip ci]"
-            git push origin HEAD:main
-          fi
 
           git tag -a "$NEXT_TAG" -m "Release ${NEXT_TAG}"
           git push origin "$NEXT_TAG"
