@@ -39,3 +39,21 @@ Luego abrir `http://127.0.0.1:8000` en el navegador.
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
 ```
+
+## PostgreSQL / Alembic / RLS (fundación, opt-in)
+
+SQLite sigue siendo el backend por defecto. La capa PostgreSQL (`app/pg.py`) solo se activa con `DATABASE_URL`.
+
+- `DATABASE_URL`: p. ej. `postgresql+psycopg://user:pass@localhost:5432/gastos` (nunca commitear `.env`).
+- `GASTOS_DB_PATH`: ruta SQLite (sin cambios).
+- Esquema PG gestionado por Alembic (no se ejecuta al iniciar la app):
+
+```bash
+docker run -d --name gastos-pg -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=gastos -p 5432:5432 postgres:16
+export DATABASE_URL=postgresql+psycopg://postgres:pw@localhost:5432/gastos
+alembic upgrade head      # downgrade: alembic downgrade base
+TEST_DATABASE_URL=$DATABASE_URL pytest -q tests/test_pg_foundation.py
+```
+
+- Multi-tenant: cada tabla tiene `user_id UUID`; RLS (`ENABLE` + `FORCE`) con política `tenant_isolation` sobre `app.current_user_id`. Use `pg_conn(user_id)`; sin usuario no se ven filas. La app debe conectarse con un rol no superusuario ni dueño (`gastos_app`, creado en la migración 0002; asigne login/contraseña y `GRANT gastos_app TO <login>`).
+- Aviso: el esquema SQLite (`SCHEMA_SQL`) y el de Alembic coexisten y pueden divergir hasta retirar SQLite. Portar consultas a PG es trabajo futuro.

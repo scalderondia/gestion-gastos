@@ -1,0 +1,118 @@
+import { MONTH_SHORT } from "./state.js";
+import { MONTH_NAMES } from "./state.js";
+
+export function fmtCLP(val) {
+  const n = Math.round(Number(val) || 0);
+  const sign = n < 0 ? "-" : "";
+  return `${sign}$${Math.abs(n).toLocaleString("es-CL")}`;
+}
+
+export function fmtMonth(ym) {
+  if (!ym || !ym.includes("-")) return ym || "";
+  const [y, m] = ym.split("-");
+  const idx = parseInt(m, 10) - 1;
+  return `${MONTH_NAMES[idx] || m} ${y}`;
+}
+
+export function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function toast(msg, isError = false) {
+  const c = document.getElementById("toastContainer");
+  const el = document.createElement("div");
+  el.className = `toast${isError ? " error" : ""}`;
+  el.textContent = msg;
+  c.appendChild(el);
+  setTimeout(() => el.remove(), 3800);
+}
+
+export async function api(url, options = {}) {
+  const res = await fetch(url, options);
+  if (!res.ok) {
+    let detail = `Error ${res.status}`;
+    try {
+      const data = await res.json();
+      detail = data.detail || detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+/* ---------------- Navigation & Browser History ---------------- */
+
+
+export function showTooltip(evt, html) {
+  const tooltipEl = document.getElementById("chartTooltip");
+  tooltipEl.innerHTML = html;
+  tooltipEl.classList.remove("hidden");
+  const pad = 12;
+  const rect = tooltipEl.getBoundingClientRect();
+  let left = evt.clientX + 12;
+  let top = evt.clientY - 12;
+  if (left + rect.width + pad > window.innerWidth) {
+    left = Math.max(pad, window.innerWidth - rect.width - pad);
+  }
+  if (top + rect.height + pad > window.innerHeight) {
+    top = Math.max(pad, evt.clientY - rect.height - 12);
+  }
+  if (top < pad) top = pad;
+  tooltipEl.style.left = `${left}px`;
+  tooltipEl.style.top = `${top}px`;
+}
+
+export function hideTooltip() {
+  const tooltipEl = document.getElementById("chartTooltip");
+  tooltipEl.classList.add("hidden");
+}
+
+/* ---------------- Categories & Dropdown Helpers ---------------- */
+
+export function fmtShortCLP(val) {
+  const n = Math.round(Number(val) || 0);
+  const abs = Math.abs(n);
+  const sign = n < 0 ? "-" : "";
+  if (abs >= 1000000) return `${sign}$${(abs / 1000000).toFixed(1)}M`;
+  if (abs >= 1000) return `${sign}$${Math.round(abs / 1000)}k`;
+  return `${sign}$${abs}`;
+}
+
+export function suggestPattern(descClean) {
+  let s = descClean.replace(/\*+$/g, "").trim();
+  for (const prefix of ["MERPAGO*", "TUU*", "DL*", "PAYU *", "CUOTAS SIN INTERES ", "REDGLOBA*"]) {
+    if (s.toUpperCase().startsWith(prefix)) {
+      s = s.slice(prefix.length).trim();
+    }
+  }
+  return s;
+}
+
+export function formatActiveMonths(am) {
+  if (!am) return "Todos";
+  return am
+    .split(",")
+    .map((m) => MONTH_SHORT[Number(m.trim())] || m.trim())
+    .join(", ");
+}
+
+export const GENERIC_THIRD_PARTY_NAMES = new Set(["", "avance por cobrar", "por cobrar"]);
+
+export function isGenericThirdPartyName(name) {
+  return GENERIC_THIRD_PARTY_NAMES.has((name || "").trim().toLowerCase());
+}
+
+export function appliesToMonth(item, ym) {
+  if (!item || !item.is_active) return false;
+  const am = (item.active_months || "").trim();
+  if (!am) return true;
+  const calMonth = String(Number(ym.split("-")[1]));
+  return am
+    .split(",")
+    .map((p) => p.trim())
+    .includes(calMonth);
+}

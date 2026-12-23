@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 
-// Mock browser globals for testing pure helper logic in app.js
+// Mock browser globals for testing pure helper logic in app/static/js modules
 global.window = {
   location: { hash: "" },
   history: {
@@ -39,41 +39,20 @@ global.localStorage = {
 };
 global.fetch = async () => ({ ok: true, json: async () => ([]) });
 
-const fs = require("fs");
 const path = require("path");
-const appJsCode = fs.readFileSync(path.join(__dirname, "../../app/static/app.js"), "utf8");
+const { pathToFileURL } = require("url");
+const jsDir = path.join(__dirname, "../../app/static/js");
+const load = (name) => import(pathToFileURL(path.join(jsDir, name)).href);
 
-const sandboxCode = `
-${appJsCode}
-module.exports = {
-  fmtCLP,
-  fmtMonth,
-  esc,
-  buildHistorySnapshot,
-  buildHashFromSnapshot,
-  parseHashToSnapshot,
-  applySnapshotToState,
-  state,
-  VALID_TABS
-};
-`;
+let fmtCLP, fmtMonth, esc, buildHistorySnapshot, buildHashFromSnapshot,
+  parseHashToSnapshot, applySnapshotToState, state, VALID_TABS;
 
-const mod = {};
-const fn = new Function("module", "exports", "require", "__dirname", "__filename", sandboxCode);
-const fakeModule = { exports: mod };
-fn(fakeModule, fakeModule.exports, require, path.join(__dirname, "../../app/static"), "app.js");
-
-const {
-  fmtCLP,
-  fmtMonth,
-  esc,
-  buildHistorySnapshot,
-  buildHashFromSnapshot,
-  parseHashToSnapshot,
-  applySnapshotToState,
-  state,
-  VALID_TABS
-} = fakeModule.exports;
+test.before(async () => {
+  ({ fmtCLP, fmtMonth, esc } = await load("utils.js"));
+  ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState } =
+    await load("navigation.js"));
+  ({ state, VALID_TABS } = await load("state.js"));
+});
 
 test.describe("Frontend Unit Tests - Formatting & Escaping", () => {
   test("fmtCLP formats currency correctly", () => {
