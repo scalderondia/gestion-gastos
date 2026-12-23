@@ -93,8 +93,10 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw "pytest fallo; se aborta el reinicio del servidor." }
 
     if (Get-Command node -ErrorAction SilentlyContinue) {
-        node --check app/static/app.js
-        if ($LASTEXITCODE -ne 0) { throw "node --check app/static/app.js fallo." }
+        Get-ChildItem app/static/js/*.js | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "node --check $($_.Name) fallo." }
+        }
     }
 }
 
