@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.db import init_db
 from app.migrations import migrate
+from app.pg import check_pg_health, dispose_engine, is_postgres_enabled
 from app.routers import analytics, categories, projections, settings, transactions, uploads
 from app.seed_data import seed_initial_data, sync_missing_rules
 
@@ -47,6 +48,8 @@ async def lifespan(_: FastAPI):
     migrate()
     sync_missing_rules()
     yield
+    if is_postgres_enabled():
+        dispose_engine()
 
 
 app = FastAPI(title="Gestión Gastos", version=APP_VERSION, lifespan=lifespan)
@@ -70,7 +73,10 @@ def serve_index():
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok"}
+    payload = {"status": "ok"}
+    if is_postgres_enabled():
+        payload["postgres"] = "ok" if check_pg_health() else "unreachable"
+    return payload
 
 
 app.include_router(settings.router)
