@@ -33,7 +33,8 @@ jobs:
           node-version: "20"
 
       - name: Check frontend JS syntax
-        run: node --check app/static/app.js
+        run: |
+          for f in app/static/js/*.js; do node --check "$f" || exit 1; done
 
       - name: Run Frontend Unit Tests
         run: node --test tests/frontend/unit.test.js

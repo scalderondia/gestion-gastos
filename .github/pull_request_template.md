@@ -6,7 +6,7 @@
 
 ## Cómo se probó
 - [ ] `.venv/bin/python -m pytest -q`
-- [ ] `node --check app/static/app.js`
+- [ ] `for f in app/static/js/*.js; do node --check "$f"; done`
 - [ ] Verificación manual / UI (si aplica)
 
 ## Deuda técnica e invariantes

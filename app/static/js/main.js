@@ -1,0 +1,747 @@
+import { loadDashboard, renderBudgetBars, updateUncategorizedBadge } from "./dashboard.js";
+import { loadHistory, loadMonthClosing } from "./history.js";
+import { renderCategoryAverages, renderCategoryMatrix } from "./matrix.js";
+import { applySnapshotToState, closeModal, handlePopState, openModal, parseHashToSnapshot, replaceHistoryState, switchTab, syncFilterControlsFromState } from "./navigation.js";
+import { renderActivePlans, renderThirdPartySummary, syncActivePlansFilterButtons } from "./plans.js";
+import { loadProjections } from "./projections.js";
+import { loadRules, renderRulesTable, toggleEditRuleFields } from "./rules.js";
+import { loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter } from "./selects.js";
+import { openCreditCardModal, renderCategoriesManager, renderCreditCardsManager, wireDropzone } from "./settings.js";
+import { PREF_KEYS, historyNav, readPref, state, writePref } from "./state.js";
+import { loadTransactions, renderTransactionsTable, toggleModalFields } from "./transactions.js";
+import { api, toast } from "./utils.js";
+
+async function init() {
+  document.querySelectorAll(".nav-tab").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+
+  document.getElementById("quickUploadBtn").addEventListener("click", () => switchTab("settings"));
+
+  // Dashboard filters
+  document.getElementById("dashMonthSelect").addEventListener("change", (e) => {
+    state.dash.month = e.target.value;
+    replaceHistoryState();
+    loadDashboard();
+  });
+  document.getElementById("historyCategorySelect").addEventListener("change", (e) => {
+    state.dash.historyCategory = e.target.value;
+    state.dash.historySubcategory = "all";
+    replaceHistoryState();
+    renderCategoryMatrix(state.dash.matrix, state.dash.month);
+  });
+  document.getElementById("historySubcategorySelect")?.addEventListener("change", (e) => {
+    state.dash.historySubcategory = e.target.value;
+    replaceHistoryState();
+    renderCategoryMatrix(state.dash.matrix, state.dash.month);
+  });
+  document.getElementById("matrixSubcatCategory")?.addEventListener("change", (e) => {
+    state.dash.matrixSubcatCategory = e.target.value;
+    state.dash.activeMatrixSubs = null;
+    replaceHistoryState();
+    renderCategoryMatrix(state.dash.matrix, state.dash.month);
+  });
+  document.getElementById("matrixViewToggle")?.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById("matrixViewToggle").querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.dash.matrixView = btn.dataset.val;
+      replaceHistoryState();
+      renderCategoryMatrix(state.dash.matrix, state.dash.month);
+    });
+  });
+  document.getElementById("togglePendingListsBtn")?.addEventListener("click", () => {
+    state.dash.pendingExpanded = !state.dash.pendingExpanded;
+    const wrap = document.getElementById("pendingListsWrap");
+    const btn = document.getElementById("togglePendingListsBtn");
+    if (wrap) wrap.classList.toggle("hidden", !state.dash.pendingExpanded);
+    if (btn) {
+      btn.textContent = btn.textContent.replace(/[▾▴]$/, state.dash.pendingExpanded ? "▴" : "▾");
+    }
+  });
+  document.getElementById("toggleDashFiltersBtn")?.addEventListener("click", () => {
+    const sec = document.getElementById("dashSecondaryFilters");
+    const btn = document.getElementById("toggleDashFiltersBtn");
+    if (!sec) return;
+    const isOpen = sec.classList.toggle("open");
+    if (btn) btn.textContent = `⚙ Filtros ${isOpen ? "▴" : "▾"}`;
+  });
+  document.getElementById("budgetModeToggle")?.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById("budgetModeToggle").querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.dash.budgetMode = btn.dataset.val;
+      if (state.dash.data?.by_category) {
+        renderBudgetBars(state.dash.data.by_category);
+      }
+    });
+  });
+  document.getElementById("categoryAvgModeToggle")?.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById("categoryAvgModeToggle").querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.dash.avgMode = btn.dataset.val;
+      replaceHistoryState();
+      renderCategoryAverages(state.dash.matrix);
+    });
+  });
+
+  [
+    ["dashAccountType", "accountType"],
+    ["dashTitularFilter", "titular"],
+  ].forEach(([id, key]) => {
+    document.getElementById(id)?.querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.dash[key] = btn.dataset.val;
+        syncSharedFilterButtons();
+        replaceHistoryState();
+        loadDashboard();
+      });
+    });
+  });
+
+  [
+    ["histAmountMode", "amountMode"],
+    ["histAccountType", "accountType"],
+    ["histTitularFilter", "titular"],
+  ].forEach(([id, key]) => {
+    document.getElementById(id)?.querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.dash[key] = btn.dataset.val;
+        syncSharedFilterButtons();
+        replaceHistoryState();
+        loadHistory();
+      });
+    });
+  });
+
+  document.getElementById("dashCreditCardSelect")?.addEventListener("change", (e) => {
+    state.dash.creditCardId = e.target.value || "all";
+    syncSharedFilterButtons();
+    replaceHistoryState();
+    loadDashboard();
+  });
+
+  document.getElementById("histCreditCardSelect")?.addEventListener("change", (e) => {
+    state.dash.creditCardId = e.target.value || "all";
+    syncSharedFilterButtons();
+    replaceHistoryState();
+    loadHistory();
+  });
+
+  // Transactions filters
+  document.getElementById("txMonthSelect").addEventListener("change", (e) => {
+    state.txFilters.month = e.target.value;
+    replaceHistoryState();
+    loadTransactions();
+  });
+  document.getElementById("txAccountSelect").addEventListener("change", (e) => {
+    state.txFilters.accountType = e.target.value;
+    replaceHistoryState();
+    loadTransactions();
+  });
+  document.getElementById("txCreditCardSelect")?.addEventListener("change", (e) => {
+    state.txFilters.creditCardId = e.target.value || "all";
+    replaceHistoryState();
+    loadTransactions();
+  });
+  document.getElementById("txTypeSelect").addEventListener("change", (e) => {
+    state.txFilters.txType = e.target.value;
+    replaceHistoryState();
+    loadTransactions();
+  });
+  document.getElementById("txTitularSelect").addEventListener("change", (e) => {
+    state.txFilters.titular = e.target.value;
+    replaceHistoryState();
+    loadTransactions();
+  });
+  document.getElementById("txCategorySelect").addEventListener("change", (e) => {
+    state.txFilters.categoryId = e.target.value;
+    syncTxSubcategoryFilter("");
+    replaceHistoryState();
+    loadTransactions();
+  });
+  document.getElementById("txSubcategorySelect").addEventListener("change", (e) => {
+    state.txFilters.subcategoryId = e.target.value;
+    replaceHistoryState();
+    loadTransactions();
+  });
+  document.getElementById("txBudgetScopeSelect")?.addEventListener("change", (e) => {
+    state.txFilters.budgetScope = e.target.value;
+    replaceHistoryState();
+    loadTransactions();
+  });
+  document.getElementById("backToDashBtn").addEventListener("click", () => {
+    if (state.cameFromDash && (history.state?.idx ?? historyNav.index) > 0) {
+      history.back();
+    } else {
+      switchTab(state.returnTab || "dashboard");
+    }
+  });
+  document.getElementById("txOnlyUncat").addEventListener("change", (e) => {
+    state.txFilters.onlyUncat = e.target.checked;
+    replaceHistoryState();
+    loadTransactions();
+  });
+  let searchTimer = null;
+  document.getElementById("txSearchInput").addEventListener("input", (e) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.txFilters.search = e.target.value;
+      replaceHistoryState();
+      loadTransactions();
+    }, 220);
+  });
+
+  // Projections filters
+  document.getElementById("projScenarioToggle")?.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById("projScenarioToggle").querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.projScenario = btn.dataset.val;
+      replaceHistoryState();
+      loadProjections();
+    });
+  });
+  document.getElementById("activePlansFilterToggle")?.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.activePlansFilter = btn.dataset.val;
+      if (state.activePlansFilter !== "terceros") {
+        state.activePlansPerson = null;
+      }
+      syncActivePlansFilterButtons();
+      renderThirdPartySummary(
+        state.projections?.third_party_summary || [],
+        state.projections?.reference_cycle || null,
+        state.projections?.months?.[0]?.month || null
+      );
+      renderActivePlans(state.projections?.active_plans || [], state.projections?.total_active_interest || 0);
+    });
+  });
+  document.getElementById("activePlansPersonChip")?.addEventListener("click", () => {
+    state.activePlansPerson = null;
+    renderThirdPartySummary(
+      state.projections?.third_party_summary || [],
+      state.projections?.reference_cycle || null,
+      state.projections?.months?.[0]?.month || null
+    );
+    renderActivePlans(state.projections?.active_plans || [], state.projections?.total_active_interest || 0);
+  });
+  document.getElementById("editFintualInlineBtn")?.addEventListener("click", async () => {
+    const cur = state.netWorth?.assets?.fintual_balance ?? 0;
+    const valStr = prompt("Ingresa tu saldo actual en Fintual / Inversiones (en pesos CLP, sin puntos):", String(cur));
+    if (valStr === null) return;
+    const cleaned = Number(valStr.replace(/[^\d]/g, ""));
+    if (!Number.isFinite(cleaned) || cleaned < 0) {
+      toast("Monto inválido", true);
+      return;
+    }
+    await api("/api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ investment_balance_fintual: cleaned }),
+    });
+    toast("Saldo Fintual actualizado");
+    loadProjections();
+  });
+  document.getElementById("importFixedPayableBtn")?.addEventListener("click", async () => {
+    const m = state.dash.month || new Date().toISOString().slice(0, 7);
+    const res = await api(`/api/pending-items/import-fixed-expenses?month=${encodeURIComponent(m)}`, { method: "POST" });
+    if (res.inserted > 0) {
+      const paidMsg = res.already_paid > 0 ? ` (${res.already_paid} ya marcado${res.already_paid === 1 ? "" : "s"} como pagado)` : "";
+      toast(`${res.inserted} gasto(s) fijo(s) importado(s)${paidMsg}`);
+    } else {
+      toast("Todos los gastos fijos de este mes ya estaban cargados");
+    }
+    loadMonthClosing(m, state.dash.data.kpis);
+  });
+  document.getElementById("importThirdPartyPendingBtn")?.addEventListener("click", async () => {
+    const m = state.dash.month || new Date().toISOString().slice(0, 7);
+    const res = await api(`/api/pending-items/import-third-party?month=${encodeURIComponent(m)}`, { method: "POST" });
+    toast(res.inserted > 0 ? `${res.inserted} cuota(s) de terceros importadas` : "Todas las cuotas de terceros de este mes ya estaban cargadas");
+    loadMonthClosing(m, state.dash.data.kpis);
+  });
+  document.getElementById("exportCsvBtn")?.addEventListener("click", () => {
+    const f = state.txFilters;
+    const qs = new URLSearchParams({
+      month: f.month || "all",
+      month_mode: state.dash.monthMode,
+      account_type: f.accountType || "all",
+      tx_type: f.txType || "all",
+      titular: f.titular || "all",
+      only_uncategorized: f.onlyUncat ? "true" : "false",
+    });
+    if (f.categoryId) qs.set("category_id", f.categoryId);
+    if (f.subcategoryId) qs.set("subcategory_id", f.subcategoryId);
+    if (f.creditCardId && f.creditCardId !== "all") qs.set("credit_card_id", f.creditCardId);
+    if (f.search) qs.set("search", f.search);
+    window.location.href = `/api/export/transactions.csv?${qs}`;
+  });
+  document.getElementById("projHorizonSelect").addEventListener("change", (e) => {
+    writePref(PREF_KEYS.projHorizon, e.target.value);
+    loadProjections();
+  });
+  document.getElementById("projTitularSelect").addEventListener("change", loadProjections);
+  document.getElementById("projCreditCardSelect")?.addEventListener("change", (e) => {
+    state.projCreditCardId = e.target.value || "all";
+    replaceHistoryState();
+    loadProjections();
+  });
+  document.getElementById("newFixedForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await api("/api/fixed-expenses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: document.getElementById("fixedName").value,
+        amount: Number(document.getElementById("fixedAmount").value || 0),
+        entry_type: "expense",
+        is_active: true,
+      }),
+    });
+    e.target.reset();
+    toast("Gasto fijo agregado");
+    loadProjections();
+  });
+  document.getElementById("newVariableForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const season = document.getElementById("variableSeason").value;
+    await api("/api/fixed-expenses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: document.getElementById("variableName").value,
+        amount: Number(document.getElementById("variableAmount").value || 0),
+        entry_type: "variable",
+        is_active: true,
+        active_months: season || null,
+      }),
+    });
+    e.target.reset();
+    toast("Gasto variable agregado");
+    loadProjections();
+  });
+  document.getElementById("newFixedIncomeForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await api("/api/fixed-expenses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: document.getElementById("fixedIncomeName").value,
+        amount: Number(document.getElementById("fixedIncomeAmount").value || 0),
+        entry_type: "income",
+        is_active: true,
+      }),
+    });
+    e.target.reset();
+    toast("Ingreso fijo agregado");
+    loadProjections();
+  });
+
+  // Rule modal
+  document.getElementById("modalTxType").addEventListener("change", toggleModalFields);
+  document.getElementById("modalCategory").addEventListener("change", () => syncSubcategorySelect("modalCategory", "modalSubcategory"));
+  document.getElementById("closeRuleModal").addEventListener("click", () => closeModal("ruleModal"));
+  document.getElementById("cancelRuleModal").addEventListener("click", () => closeModal("ruleModal"));
+  document.getElementById("ruleModal").addEventListener("click", (e) => {
+    if (e.target.id === "ruleModal") closeModal("ruleModal");
+  });
+  document.getElementById("txRuleForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const txId = Number(document.getElementById("modalTxId").value);
+    const txType = document.getElementById("modalTxType").value;
+    const catId = document.getElementById("modalCategory").value;
+    const subId = document.getElementById("modalSubcategory").value;
+    try {
+      const res = await api(`/api/transactions/${txId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tx_type: txType,
+          category_id: (txType === "gasto" || txType === "ingreso" || txType === "transferencia") && catId ? Number(catId) : null,
+          clear_category: !(txType === "gasto" || txType === "ingreso" || txType === "transferencia") || !catId,
+          subcategory_id: (txType === "gasto" || txType === "ingreso" || txType === "transferencia") && subId ? Number(subId) : null,
+          clear_subcategory: !(txType === "gasto" || txType === "ingreso" || txType === "transferencia") || !subId,
+          third_party_name: txType === "terceros" ? document.getElementById("modalThirdParty").value.trim() : null,
+          save_rule: true,
+          rule_pattern: document.getElementById("modalPattern").value.trim(),
+          rule_match_type: document.getElementById("modalMatchType").value,
+          apply_rule_to_existing: document.getElementById("modalApplyExisting").checked,
+        }),
+      });
+      closeModal("ruleModal");
+      toast(`Regla guardada${res.retro_updated > 0 ? ` · ${res.retro_updated} mov(s) clasificados` : ""}`);
+      await loadTransactions();
+      await loadDashboard();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  // Edit rule modal
+  document.getElementById("editRuleTxType").addEventListener("change", toggleEditRuleFields);
+  document.getElementById("editRuleCategory").addEventListener("change", () => syncSubcategorySelect("editRuleCategory", "editRuleSubcategory"));
+  document.getElementById("closeEditRuleModal").addEventListener("click", () => closeModal("editRuleModal"));
+  document.getElementById("cancelEditRuleModal").addEventListener("click", () => closeModal("editRuleModal"));
+  document.getElementById("editRuleModal").addEventListener("click", (e) => {
+    if (e.target.id === "editRuleModal") closeModal("editRuleModal");
+  });
+  document.getElementById("editRuleForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const ruleId = Number(document.getElementById("editRuleId").value);
+    const txType = document.getElementById("editRuleTxType").value;
+    const catId = document.getElementById("editRuleCategory").value;
+    const subId = document.getElementById("editRuleSubcategory").value;
+    const showCats = txType === "gasto" || txType === "ingreso" || txType === "transferencia";
+    const minStr = document.getElementById("editRuleMinAmount").value.trim();
+    const maxStr = document.getElementById("editRuleMaxAmount").value.trim();
+    try {
+      await api(`/api/rules/${ruleId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pattern: document.getElementById("editRulePattern").value.trim(),
+          match_type: document.getElementById("editRuleMatchType").value,
+          titular_filter: document.getElementById("editRuleTitular").value,
+          tx_type: txType,
+          category_id: showCats && catId ? Number(catId) : null,
+          clear_category: !showCats || !catId,
+          subcategory_id: showCats && subId ? Number(subId) : null,
+          clear_subcategory: !showCats || !subId,
+          third_party_name: txType === "terceros" ? document.getElementById("editRuleThirdParty").value.trim() : null,
+          min_amount: minStr !== "" ? Number(minStr) : null,
+          max_amount: maxStr !== "" ? Number(maxStr) : null,
+          priority: Number(document.getElementById("editRulePriority").value || 30),
+        }),
+      });
+      closeModal("editRuleModal");
+      toast("Regla actualizada");
+      loadRules();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  // Manual tx modal
+  document.getElementById("openManualTxBtn").addEventListener("click", () => {
+    document.getElementById("manDate").value = new Date().toISOString().slice(0, 10);
+    const activeAcct = state.txFilters.accountType && state.txFilters.accountType !== "all"
+      ? state.txFilters.accountType
+      : "credit_cmr";
+    document.getElementById("manAccount").value = activeAcct;
+    document.getElementById("manCuotas").disabled = activeAcct !== "credit_cmr";
+    document.getElementById("manTitular").disabled = activeAcct !== "credit_cmr";
+    const manCcWrap = document.getElementById("manCreditCardWrap");
+    if (manCcWrap) manCcWrap.classList.toggle("hidden", activeAcct !== "credit_cmr");
+    openModal("manualModal");
+  });
+  document.getElementById("manAccount").addEventListener("change", (e) => {
+    const isCmr = e.target.value === "credit_cmr";
+    document.getElementById("manCuotas").disabled = !isCmr;
+    document.getElementById("manTitular").disabled = !isCmr;
+    const manCcWrap = document.getElementById("manCreditCardWrap");
+    if (manCcWrap) manCcWrap.classList.toggle("hidden", !isCmr);
+    if (!isCmr) {
+      document.getElementById("manCuotas").value = 0;
+      document.getElementById("manTitular").value = "Titular";
+    }
+  });
+  document.getElementById("manCat").addEventListener("change", () => syncSubcategorySelect("manCat", "manSub"));
+  document.getElementById("closeManualModal").addEventListener("click", () => closeModal("manualModal"));
+  document.getElementById("cancelManualModal").addEventListener("click", () => closeModal("manualModal"));
+  document.getElementById("manualModal").addEventListener("click", (e) => {
+    if (e.target.id === "manualModal") closeModal("manualModal");
+  });
+  document.getElementById("manualTxForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const catId = document.getElementById("manCat").value;
+    const subId = document.getElementById("manSub").value;
+    const acct = document.getElementById("manAccount").value;
+    const rawType = document.getElementById("manTxType").value;
+    const txType = rawType === "transferencia_in" ? "transferencia" : rawType;
+    const isIncome = rawType === "ingreso" || rawType === "transferencia_in";
+    const manCcVal = document.getElementById("manCreditCard")?.value;
+    try {
+      await api("/api/transactions/manual", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          account_type: acct,
+          credit_card_id: acct === "credit_cmr" && manCcVal ? Number(manCcVal) : null,
+          tx_type: txType,
+          is_income: isIncome,
+          purchase_date: document.getElementById("manDate").value,
+          titular_adicional: acct === "credit_cmr" ? document.getElementById("manTitular").value : "Titular",
+          description: document.getElementById("manDesc").value,
+          monto: Number(document.getElementById("manMonto").value),
+          cuotas_pendientes: acct === "credit_cmr" ? Number(document.getElementById("manCuotas").value || 0) : 0,
+          category_id: catId ? Number(catId) : null,
+          subcategory_id: subId ? Number(subId) : null,
+        }),
+      });
+      closeModal("manualModal");
+      e.target.reset();
+      toast("Movimiento manual agregado");
+      loadTransactions();
+      loadDashboard();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  // Rules tab
+  document.getElementById("ruleCat").addEventListener("change", () => syncSubcategorySelect("ruleCat", "ruleSub"));
+  document.getElementById("ruleTxType").addEventListener("change", (e) => {
+    const t = e.target.value;
+    const showCats = t === "gasto" || t === "ingreso" || t === "transferencia";
+    document.getElementById("ruleCat").classList.toggle("hidden", !showCats);
+    document.getElementById("ruleSub").classList.toggle("hidden", !showCats);
+    document.getElementById("ruleThirdParty").classList.toggle("hidden", t !== "terceros");
+  });
+  document.getElementById("newRuleForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const txType = document.getElementById("ruleTxType").value;
+    const catId = document.getElementById("ruleCat").value;
+    const subId = document.getElementById("ruleSub").value;
+    const showCats = txType === "gasto" || txType === "ingreso" || txType === "transferencia";
+    const minAmtStr = document.getElementById("ruleMinAmount").value.trim();
+    const maxAmtStr = document.getElementById("ruleMaxAmount").value.trim();
+    try {
+      const res = await api("/api/rules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pattern: document.getElementById("rulePattern").value,
+          match_type: document.getElementById("ruleMatchType").value,
+          tx_type: txType,
+          category_id: showCats && catId ? Number(catId) : null,
+          subcategory_id: showCats && subId ? Number(subId) : null,
+          third_party_name: txType === "terceros" ? document.getElementById("ruleThirdParty").value.trim() : null,
+          min_amount: minAmtStr !== "" ? Number(minAmtStr) : null,
+          max_amount: maxAmtStr !== "" ? Number(maxAmtStr) : null,
+          priority: Number(document.getElementById("rulePriority").value || 30),
+        }),
+      });
+      e.target.reset();
+      document.getElementById("rulePriority").value = 30;
+      toast(`Regla creada (${res.retro_updated} movs actualizados)`);
+      loadRules();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+  document.getElementById("ruleSearchInput").addEventListener("input", renderRulesTable);
+  document.getElementById("applyRulesBtn").addEventListener("click", async () => {
+    const res = await api("/api/rules/apply?only_uncategorized=true", { method: "POST" });
+    toast(`Diccionario aplicado: ${res.updated} movimientos clasificados`);
+    loadDashboard();
+  });
+
+  // Categories tab
+  document.getElementById("newPayableForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const m = state.dash.month || new Date().toISOString().slice(0, 7);
+    await api("/api/pending-items", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        month: m,
+        name: document.getElementById("newPayableName").value,
+        amount: Number(document.getElementById("newPayableAmount").value || 0),
+        direction: "payable",
+      }),
+    });
+    e.target.reset();
+    loadMonthClosing(m, state.dash.data.kpis);
+  });
+  document.getElementById("newReceivableForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const m = state.dash.month || new Date().toISOString().slice(0, 7);
+    await api("/api/pending-items", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        month: m,
+        name: document.getElementById("newReceivableName").value,
+        amount: Number(document.getElementById("newReceivableAmount").value || 0),
+        direction: "receivable",
+      }),
+    });
+    e.target.reset();
+    loadMonthClosing(m, state.dash.data.kpis);
+  });
+
+  document.getElementById("cmrLimitForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const val = Number(document.getElementById("cmrLimitInput").value || 0);
+    await api("/api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cmr_credit_limit: val }),
+    });
+    const activeCards = (state.creditCards || []).filter((c) => Number(c.is_active) === 1);
+    if (activeCards.length === 1) {
+      await api(`/api/credit-cards/${activeCards[0].id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credit_limit: val }),
+      });
+      await loadCreditCards();
+      renderCreditCardsManager();
+    }
+    toast("Cupo CMR guardado");
+    loadDashboard();
+  });
+  document.getElementById("walletBalancesForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const mp = Number(document.getElementById("initMpInput").value || 0);
+    const cash = Number(document.getElementById("initCashInput").value || 0);
+    const fintual = Number(document.getElementById("initFintualInput")?.value || 0);
+    await api("/api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        initial_balance_mercado_pago: mp,
+        initial_balance_cash: cash,
+        investment_balance_fintual: fintual,
+      }),
+    });
+    toast("Saldos guardados");
+    loadDashboard();
+  });
+  document.getElementById("newCategoryForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/categories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: document.getElementById("newCatName").value,
+          monthly_budget: Number(document.getElementById("newCatBudget").value || 0),
+          color: document.getElementById("newCatColor").value,
+        }),
+      });
+      e.target.reset();
+      toast("Categoría creada");
+      await Promise.all([loadCategories(), loadCreditCards()]);
+      renderCategoriesManager();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  wireDropzone("dashDropzone", "dashFileInput");
+  wireDropzone("settingsDropzone", "settingsFileInput");
+
+  // Credit Cards management modal
+  document.getElementById("openCreditCardModalBtn")?.addEventListener("click", () => openCreditCardModal(null));
+  document.getElementById("closeCreditCardModal")?.addEventListener("click", () => closeModal("creditCardModal"));
+  document.getElementById("cancelCreditCardModal")?.addEventListener("click", () => closeModal("creditCardModal"));
+  document.getElementById("creditCardModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "creditCardModal") closeModal("creditCardModal");
+  });
+  document.getElementById("ccColorPresets")?.querySelectorAll(".cc-color-swatch").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const colorInp = document.getElementById("ccColor");
+      if (colorInp) colorInp.value = btn.dataset.color;
+    });
+  });
+  document.getElementById("creditCardForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const cardId = document.getElementById("ccId").value;
+    const last4 = document.getElementById("ccLast4").value.trim();
+    const limitVal = document.getElementById("ccLimit").value.trim();
+    const billVal = document.getElementById("ccBillingDay").value.trim();
+    const dueVal = document.getElementById("ccDueDay").value.trim();
+    const payload = {
+      name: document.getElementById("ccName").value.trim(),
+      bank: document.getElementById("ccBank").value,
+      last4: last4 || null,
+      color: document.getElementById("ccColor").value || "#ef4444",
+      credit_limit: limitVal !== "" ? Number(limitVal) : 0,
+      billing_day: billVal !== "" ? Number(billVal) : null,
+      due_day: dueVal !== "" ? Number(dueVal) : null,
+    };
+    try {
+      if (cardId) {
+        await api(`/api/credit-cards/${cardId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        toast("Tarjeta actualizada");
+      } else {
+        await api("/api/credit-cards", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        toast("Tarjeta creada");
+      }
+      closeModal("creditCardModal");
+      await loadCreditCards();
+      renderCreditCardsManager();
+      if (state.tab === "transactions") loadTransactions();
+      if (state.tab === "dashboard") loadDashboard();
+    } catch (err) {
+      toast(err.message || "Error al guardar tarjeta", true);
+    }
+  });
+
+  const mobileMql = window.matchMedia("(max-width: 768px)");
+  mobileMql.addEventListener("change", () => {
+    if (state.tab === "transactions" && state.transactions) {
+      renderTransactionsTable(state.transactions);
+    }
+  });
+
+  window.addEventListener("popstate", handlePopState);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.openModal) {
+      closeModal(state.openModal);
+    }
+  });
+
+  await Promise.all([loadCategories(), loadCreditCards()]);
+
+  const savedProjHorizon = readPref(PREF_KEYS.projHorizon, null);
+  const projHorizonEl = document.getElementById("projHorizonSelect");
+  if (projHorizonEl && savedProjHorizon && ["6", "12", "18"].includes(savedProjHorizon)) {
+    projHorizonEl.value = savedProjHorizon;
+  }
+
+  if (!window.location.hash) {
+    state.dash.month = readPref(PREF_KEYS.month, state.dash.month);
+    state.dash.amountMode = readPref(PREF_KEYS.displayMode, state.dash.amountMode);
+    state.dash.creditCardId = readPref(PREF_KEYS.activeCard, state.dash.creditCardId);
+    state.dash.titular = readPref(PREF_KEYS.titular, state.dash.titular);
+    state.txFilters.month = readPref(PREF_KEYS.month, state.txFilters.month);
+    state.txFilters.creditCardId = readPref(PREF_KEYS.activeCard, state.txFilters.creditCardId);
+    state.txFilters.titular = readPref(PREF_KEYS.titular, state.txFilters.titular);
+  }
+
+  const initialSnap = parseHashToSnapshot(window.location.hash);
+  if (initialSnap) {
+    applySnapshotToState(initialSnap);
+    syncFilterControlsFromState();
+    if (initialSnap.tab === "dashboard") {
+      switchTab("dashboard", { historyMode: "replace", fromHistory: true });
+    } else {
+      try {
+        const meta = await api(`/api/analytics/summary?month=${encodeURIComponent(state.dash.month || "latest")}&month_mode=${encodeURIComponent(state.dash.monthMode)}`);
+        syncMonthSelects(meta.available_months || [], meta.selected_month, { preserveTxMonth: true });
+        updateUncategorizedBadge(meta.kpis?.total_uncategorized_count ?? meta.kpis?.uncategorized_count ?? 0);
+      } catch (_) {}
+      syncFilterControlsFromState();
+      switchTab(initialSnap.tab, {
+        historyMode: "replace",
+        fromHistory: true,
+        fromDash: initialSnap.cameFromDash,
+      });
+    }
+  } else {
+    switchTab("dashboard", { historyMode: "replace" });
+  }
+}
+
+init();

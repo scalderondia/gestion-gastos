@@ -108,3 +108,15 @@ def test_routers_have_no_cross_router_or_main_imports():
                     assert not alias.name.startswith("app.routers"), (
                         f"{py_file.name} imports {alias.name}"
                     )
+
+
+def test_frontend_es_module_entry_served(tmp_path, monkeypatch):
+    monkeypatch.setenv("GASTOS_DB_PATH", str(tmp_path / "t.db"))
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    with TestClient(app) as client:
+        r = client.get("/static/js/main.js")
+        assert r.status_code == 200
+        assert "javascript" in r.headers["content-type"]
+        assert 'src="/static/js/main.js' in client.get("/").text

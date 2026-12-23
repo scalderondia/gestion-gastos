@@ -17,7 +17,7 @@ Guía rápida del repositorio para agentes y subagentes. Léela primero antes de
   - `app/pdf_parser.py`: cartolas de tarjeta de crédito (`pdfplumber`).
   - `app/debit_parser.py`: cartolas de débito.
 - **Frontend (Vanilla HTML/CSS/JS, sin build step):**
-  - `app/static/index.html`, `app/static/app.js`, `app/static/styles.css`.
+  - `app/static/index.html`, `app/static/styles.css` y ES Modules nativos en `app/static/js/` (entrada `main.js`; `state.js`, `utils.js`, `navigation.js`, `selects.js`, `dashboard.js`, `history.js`, `matrix.js`, `transactions.js`, `projections.js`, `plans.js`, `rules.js`, `settings.js`). Al cambiar JS, subir `?v=` del `<script type="module">` en `index.html`.
 - **Tests:**
   - `tests/test_parser_and_app.py`: suite principal y pruebas de migración/lifespan.
   - `tests/test_multi_credit_cards.py`: soporte multi-tarjeta, filtros y compatibilidad histórica.
@@ -29,12 +29,14 @@ Guía rápida del repositorio para agentes y subagentes. Léela primero antes de
   - `app/routers/projections.py`: `get_projections`, `list_pending_items`.
   - `app/routers/settings.py`: `get_settings`, `list_credit_cards`, `list_fixed_expenses`.
   - `app/routers/categories.py`: `list_categories`, `list_rules`, `set_monthly_budget_override`.
-  - `app/static/app.js`: `applySnapshotToState`, `syncFilterControlsFromState`, `switchTab`, `loadDashboard`, `loadHistory`, `loadTransactions`, `renderTransactionsTable`, `loadProjections`, `loadRules`, `loadSettings`, `init`.
+  - `app/static/js/navigation.js`: `applySnapshotToState`, `syncFilterControlsFromState`, `switchTab`.
+  - `app/static/js/dashboard.js`: `loadDashboard`; `history.js`: `loadHistory`; `transactions.js`: `loadTransactions`, `renderTransactionsTable`; `projections.js`: `loadProjections`; `rules.js`: `loadRules`; `settings.js`: `loadSettings`; `main.js`: `init`.
 
 ## Comandos de Verificación
 ```bash
 .venv/bin/python -m pytest -q
-node --check app/static/app.js
+for f in app/static/js/*.js; do node --check "$f" || exit 1; done
+node --test tests/frontend/unit.test.js
 ```
 
 ## Invariantes Obligatorios
