@@ -27,6 +27,7 @@ EXPECTED_ROUTES = {
     (("GET",), "/api/export/transactions.csv"),
     (("GET",), "/api/fixed-expenses"),
     (("GET",), "/api/health"),
+    (("GET",), "/api/parsers"),
     (("GET",), "/api/pending-items"),
     (("GET",), "/api/projections"),
     (("GET",), "/api/rules"),
@@ -77,8 +78,17 @@ ROUTER_MODULES = [
 ]
 
 
+PARSER_MODULES = [
+    "app.parsers",
+    "app.parsers.base",
+    "app.parsers.registry",
+    "app.parsers.falabella_cmr",
+    "app.parsers.falabella_debit",
+]
+
+
 def test_modular_packages_importable():
-    for mod_name in ["app.schemas", "app.helpers", "app.routers", *ROUTER_MODULES]:
+    for mod_name in ["app.schemas", "app.helpers", "app.routers", *ROUTER_MODULES, *PARSER_MODULES]:
         mod = importlib.import_module(mod_name)
         assert mod is not None
 

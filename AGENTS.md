@@ -16,8 +16,8 @@ Guía rápida del repositorio para agentes y subagentes. Léela primero antes de
   - `app/analytics.py`: matriz de categorías (`category-matrix`) y patrimonio neto (`net-worth`).
   - `app/categorizer.py`, `app/seed_data.py`: categorización y datos iniciales.
 - **Parsers:**
-  - `app/pdf_parser.py`: cartolas de tarjeta de crédito (`pdfplumber`).
-  - `app/debit_parser.py`: cartolas de débito.
+  - `app/parsers/`: arquitectura extensible multi-banco (`base.py`, `registry.py`, `falabella_cmr.py`, `falabella_debit.py`).
+  - `app/pdf_parser.py` y `app/debit_parser.py`: shims de compatibilidad hacia `app/parsers/`.
 - **Frontend (Vanilla HTML/CSS/JS, sin build step):**
   - `app/static/index.html`, `app/static/styles.css` y ES Modules nativos en `app/static/js/` (entrada `main.js`; `state.js`, `utils.js`, `navigation.js`, `selects.js`, `dashboard.js`, `history.js`, `matrix.js`, `transactions.js`, `projections.js`, `plans.js`, `rules.js`, `settings.js`). Al cambiar JS, subir `?v=` del `<script type="module">` en `index.html`.
 - **Tests:**
