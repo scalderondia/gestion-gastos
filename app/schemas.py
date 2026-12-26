@@ -201,3 +201,30 @@ class AuthUserOut(BaseModel):
     id: str
     email: str
     display_name: str | None = None
+
+
+class UploadDownloadUrlOut(BaseModel):
+    upload_id: int
+    filename: str
+    url: str
+    expires_in: int
+
+
+class ReceiptOut(BaseModel):
+    id: int
+    transaction_id: int | None = None
+    filename: str
+    content_type: str
+    file_size_bytes: int
+    file_sha256: str
+    storage_key: str
+    notes: str | None = None
+    uploaded_at: str
+
+
+class ReceiptDownloadUrlOut(BaseModel):
+    receipt_id: int
+    filename: str
+    content_type: str
+    url: str
+    expires_in: int

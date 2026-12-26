@@ -14,6 +14,7 @@ from app.migrations import migrate
 from app.pg import check_pg_health, dispose_engine, is_postgres_enabled
 from app.routers import analytics, auth, categories, projections, settings, transactions, uploads
 from app.seed_data import seed_initial_data, sync_missing_rules
+from app.storage import check_r2_health, is_r2_enabled, reset_storage_client, validate_storage_config
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 VERSION_FILE = Path(__file__).resolve().parent.parent / "VERSION"
@@ -45,11 +46,13 @@ APP_VERSION = _read_app_version()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     validate_auth_config()
+    validate_storage_config()
     init_db()
     seed_initial_data()
     migrate()
     sync_missing_rules()
     yield
+    reset_storage_client()
     if is_postgres_enabled():
         dispose_engine()
 
@@ -78,6 +81,8 @@ def health():
     payload = {"status": "ok"}
     if is_postgres_enabled():
         payload["postgres"] = "ok" if check_pg_health() else "unreachable"
+    if is_r2_enabled():
+        payload["r2"] = "ok" if check_r2_health() else "unreachable"
     return payload
 
 
