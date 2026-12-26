@@ -1,12 +1,12 @@
 """Billing tables: users.stripe_customer_id, subscriptions (with RLS), stripe_webhook_events.
 
-Revision ID: 0004
-Revises: 0003
+Revision ID: 0005
+Revises: 0004
 """
 from alembic import op
 
-revision = "0004"
-down_revision = "0003"
+revision = "0005"
+down_revision = "0004"
 branch_labels = None
 depends_on = None
 

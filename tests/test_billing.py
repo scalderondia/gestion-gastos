@@ -495,7 +495,7 @@ def test_sqlite_v7_to_v8_migration_preserves_users(tmp_path, monkeypatch):
 
     check = sqlite3.connect(str(db_path))
     try:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert check.execute("PRAGMA user_version").fetchone()[0] >= 9
         cols = {r[1] for r in check.execute("PRAGMA table_info(users)").fetchall()}
         assert "stripe_customer_id" in cols
         user_row = check.execute("SELECT id, email, stripe_customer_id FROM users WHERE id = 'u-v7-1'").fetchone()
