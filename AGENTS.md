@@ -14,7 +14,7 @@ Guía rápida del repositorio para agentes y subagentes. Léela primero antes de
   - `app/migrations.py`: migraciones incrementales no destructivas (`CURRENT_SCHEMA_VERSION = 6`).
   - `app/projections.py`: proyección de cuotas y cupo usado (soporta `credit_card_id` + histórico `credit_cmr`).
   - `app/analytics.py`: matriz de categorías (`category-matrix`) y patrimonio neto (`net-worth`).
-  - `app/categorizer.py`, `app/seed_data.py`: categorización y datos iniciales.
+  - `app/categorizer.py`, `app/seed_data.py`, `app/utils.py`: categorización, datos iniciales y helpers de parseo/hash.
 - **Parsers:**
   - `app/parsers/`: arquitectura extensible multi-banco (`base.py`, `registry.py`, `falabella_cmr.py`, `falabella_debit.py`).
   - `app/pdf_parser.py` y `app/debit_parser.py`: shims de compatibilidad hacia `app/parsers/`.
@@ -50,3 +50,12 @@ node --test tests/frontend/unit.test.js
 3. **Compatibilidad histórica:** Transacciones legadas (`credit_cmr` o débito con `credit_card_id IS NULL`) deben seguir funcionando en resúmenes, proyecciones y analítica.
 4. **Frontend y persistencia:** Cualquier edición (ej. cupo de tarjeta, filtros) debe persistir en backend y reflejarse tras recargar; mantener diseño responsive mobile-first.
 5. **Seguridad Git:** Nunca commitear `*.db`, `*.pdf`, `*.csv`, `.env` ni `.venv/`.
+
+## Decisiones por Subsistema (`docs/decisions/`)
+- Mantener `AGENTS.md` como mapa vivo (`<= 100` líneas, sin historial/changelog; reemplazar in-place).
+- Los "porqués" y trampas estructurales se guardan bajo demanda en **1 archivo vivo por subsistema** (creados solo cuando aplique):
+  - `docs/decisions/db-migrations.md` (`app/db.py`, `app/pg.py`, `app/migrations.py`, `alembic/`)
+  - `docs/decisions/parsers.md` (`app/pdf_parser.py`, `app/debit_parser.py`, `app/utils.py`)
+  - `docs/decisions/analytics-projections.md` (`app/analytics.py`, `app/projections.py`, `app/categorizer.py`)
+  - `docs/decisions/api-routers.md` (`app/main.py`, `app/schemas.py`, `app/helpers.py`, `app/routers/*`)
+  - `docs/decisions/frontend.md` (`app/static/index.html`, `app/static/styles.css`, `app/static/js/*`)
