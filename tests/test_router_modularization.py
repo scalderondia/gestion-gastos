@@ -29,6 +29,7 @@ EXPECTED_ROUTES = {
     (("GET",), "/api/health"),
     (("GET",), "/api/parsers"),
     (("GET",), "/api/pending-items"),
+    (("GET",), "/api/privacy/export"),
     (("GET",), "/api/projections"),
     (("GET",), "/api/rules"),
     (("GET",), "/api/rules/suggestions"),
@@ -56,6 +57,7 @@ EXPECTED_ROUTES = {
     (("POST",), "/api/pending-items"),
     (("POST",), "/api/pending-items/import-fixed-expenses"),
     (("POST",), "/api/pending-items/import-third-party"),
+    (("POST",), "/api/privacy/purge"),
     (("POST",), "/api/projections/sync-variable-history"),
     (("POST",), "/api/rules"),
     (("POST",), "/api/rules/apply"),
@@ -75,6 +77,7 @@ ROUTER_MODULES = [
     "app.routers.categories",
     "app.routers.analytics",
     "app.routers.projections",
+    "app.routers.privacy",
 ]
 
 

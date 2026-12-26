@@ -201,3 +201,16 @@ class AuthUserOut(BaseModel):
     id: str
     email: str
     display_name: str | None = None
+
+
+class AccountPurgeRequest(BaseModel):
+    confirmation: str = Field(..., min_length=1, max_length=32)
+    password: str | None = Field(default=None, max_length=128)
+
+
+class AccountPurgeResponse(BaseModel):
+    purged: bool = True
+    purged_at: str
+    backend: Literal["sqlite", "postgres"]
+    deleted_counts: dict[str, int]
+    backups_removed: int = 0
