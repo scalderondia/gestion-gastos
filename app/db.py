@@ -23,6 +23,8 @@ def get_conn(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute("PRAGMA busy_timeout = 5000;")
     conn.execute("PRAGMA journal_mode = WAL;")
+    if os.environ.get("GASTOS_FAST_TEST") == "1":
+        conn.execute("PRAGMA synchronous = OFF;")
     try:
         yield conn
         conn.commit()
