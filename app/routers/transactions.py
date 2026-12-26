@@ -4,9 +4,10 @@ import csv
 import io
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
+from app.auth import require_auth
 from app.categorizer import apply_rules_to_existing
 from app.db import get_conn
 from app.helpers import _has_fixed_psicologo, _resolve_credit_card_id
@@ -14,7 +15,7 @@ from app.pdf_parser import clean_description, make_dedup_key
 from app.projections import resolve_billing_cycle, resolve_salary_billing_cycle
 from app.schemas import AccountFilter, ManualTransactionCreate, TransactionPatch
 
-router = APIRouter(tags=["transactions"])
+router = APIRouter(tags=["transactions"], dependencies=[Depends(require_auth)])
 
 
 def _compute_tx_budget_status(

@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Gestión Gastos — Finanzas Personales</title>
-  <link rel="stylesheet" href="/static/styles.css?v=25" />
+  <link rel="stylesheet" href="/static/styles.css?v=26" />
 </head>
 
 <body>
@@ -33,6 +33,8 @@
         </nav>
 
         <div class="topbar-actions">
+          <span id="authUserBadge" class="auth-user-pill hidden"></span>
+          <button type="button" class="btn btn-secondary btn-sm hidden" id="logoutBtn">Salir</button>
           <button class="btn btn-primary" id="quickUploadBtn">+ Subir PDF</button>
         </div>
       </div>
@@ -1098,8 +1100,41 @@
     </div>
   </div>
 
+  <div id="authOverlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-logo">GG</div>
+        <div>
+          <h2 id="authTitle">Gestión Gastos</h2>
+          <p class="card-sub">Inicia sesión para acceder a tus finanzas</p>
+        </div>
+      </div>
+      <div class="auth-tabs">
+        <button type="button" id="authTabLogin" class="auth-tab active">Iniciar sesión</button>
+        <button type="button" id="authTabRegister" class="auth-tab">Crear cuenta</button>
+      </div>
+      <div id="authErrorBanner" class="auth-error hidden" role="alert"></div>
+      <form id="loginForm" class="auth-form">
+        <label for="loginEmail">Correo electrónico</label>
+        <input type="email" id="loginEmail" class="input" autocomplete="email" required />
+        <label for="loginPassword">Contraseña</label>
+        <input type="password" id="loginPassword" class="input" autocomplete="current-password" required />
+        <button type="submit" class="btn btn-primary auth-submit">Entrar</button>
+      </form>
+      <form id="registerForm" class="auth-form hidden">
+        <label for="registerName">Nombre (opcional)</label>
+        <input type="text" id="registerName" class="input" autocomplete="name" maxlength="80" />
+        <label for="registerEmail">Correo electrónico</label>
+        <input type="email" id="registerEmail" class="input" autocomplete="email" required />
+        <label for="registerPassword">Contraseña (mín. 10 caracteres)</label>
+        <input type="password" id="registerPassword" class="input" autocomplete="new-password" minlength="10" maxlength="128" required />
+        <button type="submit" class="btn btn-primary auth-submit">Crear cuenta</button>
+      </form>
+    </div>
+  </div>
+
   <div id="chartTooltip" class="chart-tooltip hidden"></div>
-  <script type="module" src="/static/js/main.js?v=64"></script>
+  <script type="module" src="/static/js/main.js?v=65"></script>
 </body>
 
 </html>

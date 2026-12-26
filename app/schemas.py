@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 TxType = Literal[
@@ -174,3 +174,30 @@ class PartnerIncomeSet(BaseModel):
 
 class MonthlyBudgetSet(BaseModel):
     budget: int = Field(ge=0)
+
+
+class AuthRegisterRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    password: str = Field(..., min_length=10, max_length=128)
+    display_name: str | None = Field(default=None, max_length=80)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _strip_email(cls, v: object) -> object:
+        return v.strip() if isinstance(v, str) else v
+
+
+class AuthLoginRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class AuthChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=10, max_length=128)
+
+
+class AuthUserOut(BaseModel):
+    id: str
+    email: str
+    display_name: str | None = None

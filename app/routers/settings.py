@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import sqlite3
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.auth import require_auth
 from app.db import get_conn
 from app.helpers import _read_settings
 from app.schemas import (
@@ -14,7 +15,7 @@ from app.schemas import (
     SettingsPatch,
 )
 
-router = APIRouter(tags=["settings"])
+router = APIRouter(tags=["settings"], dependencies=[Depends(require_auth)])
 
 
 @router.get("/api/settings")

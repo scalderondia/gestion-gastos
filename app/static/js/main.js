@@ -1,3 +1,4 @@
+import { initAuth } from "./auth.js";
 import { loadDashboard, renderBudgetBars, updateUncategorizedBadge } from "./dashboard.js";
 import { loadHistory, loadMonthClosing } from "./history.js";
 import { renderCategoryAverages, renderCategoryMatrix } from "./matrix.js";
@@ -702,45 +703,58 @@ async function init() {
     }
   });
 
-  await Promise.all([loadCategories(), loadCreditCards()]);
-
-  const savedProjHorizon = readPref(PREF_KEYS.projHorizon, null);
-  const projHorizonEl = document.getElementById("projHorizonSelect");
-  if (projHorizonEl && savedProjHorizon && ["6", "12", "18"].includes(savedProjHorizon)) {
-    projHorizonEl.value = savedProjHorizon;
-  }
-
-  if (!window.location.hash) {
-    state.dash.month = readPref(PREF_KEYS.month, state.dash.month);
-    state.dash.amountMode = readPref(PREF_KEYS.displayMode, state.dash.amountMode);
-    state.dash.creditCardId = readPref(PREF_KEYS.activeCard, state.dash.creditCardId);
-    state.dash.titular = readPref(PREF_KEYS.titular, state.dash.titular);
-    state.txFilters.month = readPref(PREF_KEYS.month, state.txFilters.month);
-    state.txFilters.creditCardId = readPref(PREF_KEYS.activeCard, state.txFilters.creditCardId);
-    state.txFilters.titular = readPref(PREF_KEYS.titular, state.txFilters.titular);
-  }
-
-  const initialSnap = parseHashToSnapshot(window.location.hash);
-  if (initialSnap) {
-    applySnapshotToState(initialSnap);
-    syncFilterControlsFromState();
-    if (initialSnap.tab === "dashboard") {
-      switchTab("dashboard", { historyMode: "replace", fromHistory: true });
-    } else {
-      try {
-        const meta = await api(`/api/analytics/summary?month=${encodeURIComponent(state.dash.month || "latest")}&month_mode=${encodeURIComponent(state.dash.monthMode)}`);
-        syncMonthSelects(meta.available_months || [], meta.selected_month, { preserveTxMonth: true });
-        updateUncategorizedBadge(meta.kpis?.total_uncategorized_count ?? meta.kpis?.uncategorized_count ?? 0);
-      } catch (_) {}
-      syncFilterControlsFromState();
-      switchTab(initialSnap.tab, {
-        historyMode: "replace",
-        fromHistory: true,
-        fromDash: initialSnap.cameFromDash,
-      });
+  let appDataLoaded = false;
+  async function loadAppData() {
+    if (appDataLoaded) {
+      loadDashboard();
+      return;
     }
-  } else {
-    switchTab("dashboard", { historyMode: "replace" });
+    appDataLoaded = true;
+    await Promise.all([loadCategories(), loadCreditCards()]);
+
+    const savedProjHorizon = readPref(PREF_KEYS.projHorizon, null);
+    const projHorizonEl = document.getElementById("projHorizonSelect");
+    if (projHorizonEl && savedProjHorizon && ["6", "12", "18"].includes(savedProjHorizon)) {
+      projHorizonEl.value = savedProjHorizon;
+    }
+
+    if (!window.location.hash) {
+      state.dash.month = readPref(PREF_KEYS.month, state.dash.month);
+      state.dash.amountMode = readPref(PREF_KEYS.displayMode, state.dash.amountMode);
+      state.dash.creditCardId = readPref(PREF_KEYS.activeCard, state.dash.creditCardId);
+      state.dash.titular = readPref(PREF_KEYS.titular, state.dash.titular);
+      state.txFilters.month = readPref(PREF_KEYS.month, state.txFilters.month);
+      state.txFilters.creditCardId = readPref(PREF_KEYS.activeCard, state.txFilters.creditCardId);
+      state.txFilters.titular = readPref(PREF_KEYS.titular, state.txFilters.titular);
+    }
+
+    const initialSnap = parseHashToSnapshot(window.location.hash);
+    if (initialSnap) {
+      applySnapshotToState(initialSnap);
+      syncFilterControlsFromState();
+      if (initialSnap.tab === "dashboard") {
+        switchTab("dashboard", { historyMode: "replace", fromHistory: true });
+      } else {
+        try {
+          const meta = await api(`/api/analytics/summary?month=${encodeURIComponent(state.dash.month || "latest")}&month_mode=${encodeURIComponent(state.dash.monthMode)}`);
+          syncMonthSelects(meta.available_months || [], meta.selected_month, { preserveTxMonth: true });
+          updateUncategorizedBadge(meta.kpis?.total_uncategorized_count ?? meta.kpis?.uncategorized_count ?? 0);
+        } catch (_) {}
+        syncFilterControlsFromState();
+        switchTab(initialSnap.tab, {
+          historyMode: "replace",
+          fromHistory: true,
+          fromDash: initialSnap.cameFromDash,
+        });
+      }
+    } else {
+      switchTab("dashboard", { historyMode: "replace" });
+    }
+  }
+
+  const ready = await initAuth(loadAppData);
+  if (ready) {
+    await loadAppData();
   }
 }
 
