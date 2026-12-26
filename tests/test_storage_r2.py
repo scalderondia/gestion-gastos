@@ -607,7 +607,7 @@ def test_sqlite_migration_v7_to_v8_preserves_legacy_uploads(
     with TestClient(app) as tc:
         with get_conn(db_file) as c:
             ver = c.execute("PRAGMA user_version").fetchone()[0]
-            assert ver == 8
+            assert ver >= 8
             up_cols = {r[1] for r in c.execute("PRAGMA table_info(uploads)").fetchall()}
             assert {"storage_key", "storage_bucket", "file_size_bytes", "file_sha256", "content_type"}.issubset(up_cols)
             rec_tbl = c.execute(

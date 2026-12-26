@@ -63,8 +63,18 @@ def test_single_alembic_head_and_chain():
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ROOT / "alembic"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0004"]
-    assert [r.revision for r in script.walk_revisions()] == ["0004", "0003", "0002", "0001"]
+    assert script.get_heads() == ["0005"]
+    assert [r.revision for r in script.walk_revisions()] == ["0005", "0004", "0003", "0002", "0001"]
+
+
+def test_billing_migration_enables_rls_on_subscriptions():
+    import inspect
+
+    m5 = _load("0005_billing_tables")
+    src = inspect.getsource(m5.upgrade)
+    assert "ALTER TABLE subscriptions ENABLE ROW LEVEL SECURITY" in src
+    assert "ALTER TABLE subscriptions FORCE ROW LEVEL SECURITY" in src
+    assert "CREATE POLICY tenant_isolation ON subscriptions" in src
 
 
 def test_every_table_has_rls_and_tenant_column():

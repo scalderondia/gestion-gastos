@@ -177,6 +177,7 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     display_name TEXT,
+    stripe_customer_id TEXT,
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -205,6 +206,33 @@ CREATE TABLE IF NOT EXISTS receipts (
     storage_bucket TEXT NOT NULL,
     notes TEXT,
     uploaded_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    stripe_customer_id TEXT NOT NULL,
+    stripe_subscription_id TEXT NOT NULL UNIQUE,
+    stripe_price_id TEXT NOT NULL,
+    plan_code TEXT NOT NULL,                  -- 'pro_monthly' | 'pro_yearly' | 'unknown'
+    status TEXT NOT NULL,                     -- trialing | active | past_due | canceled | unpaid | incomplete | incomplete_expired | paused
+    current_period_start TEXT,
+    current_period_end TEXT,
+    cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+    canceled_at TEXT,
+    trial_end TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS stripe_webhook_events (
+    event_id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'processing', -- 'processing' | 'processed' | 'failed'
+    payload_hash TEXT NOT NULL,
+    error_message TEXT,
+    received_at TEXT NOT NULL DEFAULT (datetime('now')),
+    processed_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_tx_purchase_month ON transactions(purchase_month);
