@@ -1,6 +1,7 @@
 import { loadBillingSection } from "./billing.js";
 import { loadDashboard } from "./dashboard.js";
 import { openModal } from "./navigation.js";
+import { loadWorkspace } from "./onboarding.js";
 import { loadCategories, loadCreditCards } from "./selects.js";
 import { state } from "./state.js";
 import { api, esc, fmtCLP, fmtMonth, toast } from "./utils.js";
@@ -8,7 +9,7 @@ import { api, esc, fmtCLP, fmtMonth, toast } from "./utils.js";
 export async function loadSettings() {
   let uploads, settings;
   try {
-    [uploads, settings] = await Promise.all([api("/api/uploads"), api("/api/settings")]);
+    [uploads, settings] = await Promise.all([api("/api/uploads"), api("/api/settings"), loadWorkspace()]);
   } catch (err) {
     toast(err.message || "Error al cargar configuración", true);
     return;

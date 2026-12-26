@@ -287,3 +287,60 @@ class AccountPurgeResponse(BaseModel):
     backend: Literal["sqlite", "postgres"]
     deleted_counts: dict[str, int]
     backups_removed: int = 0
+
+
+WorkspaceType = Literal["personal", "household", "business"]
+CurrencyCode = Literal["CLP", "USD", "EUR", "PEN", "COP", "MXN", "ARS"]
+InitialAccountType = Literal["credit_card", "debit_checking", "mercado_pago", "cash"]
+
+
+class WorkspacePatch(BaseModel):
+    workspace_name: str | None = Field(default=None, min_length=1, max_length=80)
+    workspace_type: WorkspaceType | None = None
+    default_currency: CurrencyCode | None = None
+
+    @field_validator("workspace_name", mode="before")
+    @classmethod
+    def _strip_workspace_name(cls, v: object) -> object:
+        if isinstance(v, str):
+            stripped = v.strip()
+            if not stripped:
+                raise ValueError("El nombre del espacio no puede estar vacío.")
+            return stripped
+        return v
+
+
+class OnboardingInitialAccount(BaseModel):
+    account_type: InitialAccountType = "credit_card"
+    name: str | None = Field(default=None, max_length=100)
+    bank: str | None = Field(default="Falabella", max_length=50)
+    last4: str | None = Field(default=None, pattern=r"^\d{4}$")
+    credit_limit: int = Field(default=0, ge=0)
+    billing_day: int | None = Field(default=None, ge=1, le=31)
+    due_day: int | None = Field(default=None, ge=1, le=31)
+    color: str = Field(default="#ef4444", pattern=r"^#[0-9a-fA-F]{6}$")
+    initial_balance: int = Field(default=0)
+
+    @field_validator("name", "bank", mode="before")
+    @classmethod
+    def _strip_optional_text(cls, v: object) -> object:
+        if isinstance(v, str):
+            return v.strip()
+        return v
+
+
+class OnboardingCompleteRequest(BaseModel):
+    workspace_name: str = Field(..., min_length=1, max_length=80)
+    workspace_type: WorkspaceType = "personal"
+    default_currency: CurrencyCode = "CLP"
+    initial_account: OnboardingInitialAccount
+
+    @field_validator("workspace_name", mode="before")
+    @classmethod
+    def _strip_workspace_name(cls, v: object) -> object:
+        if isinstance(v, str):
+            stripped = v.strip()
+            if not stripped:
+                raise ValueError("El nombre del espacio no puede estar vacío.")
+            return stripped
+        return v
