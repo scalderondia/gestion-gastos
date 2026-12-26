@@ -3,8 +3,9 @@ from __future__ import annotations
 from datetime import date
 import hashlib
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
+from app.auth import require_auth
 from app.categorizer import match_transaction
 from app.db import backup_database, get_conn
 from app.debit_parser import parse_falabella_debit_pdf
@@ -12,7 +13,7 @@ from app.helpers import _resolve_credit_card_id
 from app.pdf_parser import make_dedup_key, parse_falabella_pdf
 from app.projections import resolve_salary_billing_cycle
 
-router = APIRouter(tags=["uploads"])
+router = APIRouter(tags=["uploads"], dependencies=[Depends(require_auth)])
 
 
 def _detect_pdf_account_type(content: bytes, password: str | None = None) -> str:

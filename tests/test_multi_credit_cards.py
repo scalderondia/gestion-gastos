@@ -516,9 +516,11 @@ def test_lifespan_upgrades_v5_db_without_credit_card_id_column(tmp_path, monkeyp
         assert len(cards) >= 1
         default_card = next(card for card in cards if "Falabella" in card["name"])
 
+    from app.migrations import CURRENT_SCHEMA_VERSION
+
     check = sqlite3.connect(str(db_path))
     check.row_factory = sqlite3.Row
-    assert check.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert check.execute("PRAGMA user_version").fetchone()[0] == CURRENT_SCHEMA_VERSION
     up = check.execute("SELECT credit_card_id FROM uploads WHERE id = 1").fetchone()
     tx = check.execute("SELECT credit_card_id, monto FROM transactions WHERE id = 1").fetchone()
     idx = check.execute(

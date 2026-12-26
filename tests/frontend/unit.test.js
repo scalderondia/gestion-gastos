@@ -44,11 +44,11 @@ const { pathToFileURL } = require("url");
 const jsDir = path.join(__dirname, "../../app/static/js");
 const load = (name) => import(pathToFileURL(path.join(jsDir, name)).href);
 
-let fmtCLP, fmtMonth, esc, buildHistorySnapshot, buildHashFromSnapshot,
+let fmtCLP, fmtMonth, esc, getCookie, buildRequestHeaders, buildHistorySnapshot, buildHashFromSnapshot,
   parseHashToSnapshot, applySnapshotToState, state, VALID_TABS;
 
 test.before(async () => {
-  ({ fmtCLP, fmtMonth, esc } = await load("utils.js"));
+  ({ fmtCLP, fmtMonth, esc, getCookie, buildRequestHeaders } = await load("utils.js"));
   ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState } =
     await load("navigation.js"));
   ({ state, VALID_TABS } = await load("state.js"));
@@ -112,5 +112,25 @@ test.describe("Frontend Unit Tests - Navigation & Hash Snapshot Serialisation", 
     const hash = "#unknownTab?foo=bar";
     const parsed = parseHashToSnapshot(hash);
     assert.strictEqual(parsed.tab, "dashboard");
+  });
+});
+
+test.describe("Frontend Unit Tests - Auth Cookie & CSRF Header Helpers", () => {
+  test("getCookie parses cookie values and handles missing cookies", () => {
+    global.document.cookie = "foo=bar; gg_csrf_token=tok%2B123; other=1";
+    assert.strictEqual(getCookie("gg_csrf_token"), "tok+123");
+    assert.strictEqual(getCookie("missing"), null);
+    global.document.cookie = "";
+  });
+
+  test("buildRequestHeaders attaches X-CSRF-Token only on mutating methods", () => {
+    global.document.cookie = "gg_csrf_token=secret-csrf";
+    const getHeaders = buildRequestHeaders("GET", { Accept: "application/json" });
+    assert.strictEqual(getHeaders["X-CSRF-Token"], undefined);
+
+    const postHeaders = buildRequestHeaders("POST", { "Content-Type": "application/json" });
+    assert.strictEqual(postHeaders["X-CSRF-Token"], "secret-csrf");
+    assert.strictEqual(postHeaders["Content-Type"], "application/json");
+    global.document.cookie = "";
   });
 });

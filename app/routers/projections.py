@@ -3,8 +3,9 @@ from __future__ import annotations
 from datetime import datetime as _dt
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.auth import require_auth
 from app.db import get_conn
 from app.helpers import (
     _import_fixed_expenses_for_month,
@@ -18,7 +19,7 @@ from app.projections import (
 )
 from app.schemas import PartnerIncomeSet, PendingItemCreate, PendingItemPatch
 
-router = APIRouter(tags=["projections", "pending-items"])
+router = APIRouter(tags=["projections", "pending-items"], dependencies=[Depends(require_auth)])
 
 
 def _is_open_in_month(row: dict, ym: str) -> bool:
