@@ -11,6 +11,7 @@ from app.parsers.base import (
     StatementContext,
     extract_pdf_lines,
 )
+from app.parsers.common import has_other_bank_brand
 from app.utils import (
     SPANISH_MONTHS,
     canonical_for_key,
@@ -235,6 +236,8 @@ class FalabellaCMRParser(BaseStatementParser):
 
     def can_parse(self, ctx: StatementContext) -> float:
         if ctx.file_format != "pdf" or not ctx.text_preview:
+            return 0.0
+        if has_other_bank_brand(ctx.text_preview, self.bank_id):
             return 0.0
 
         txt = ctx.text_preview.upper()

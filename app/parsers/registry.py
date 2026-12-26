@@ -4,6 +4,7 @@ import io
 
 import pdfplumber
 
+from app.parsers.banco_chile import BancoChileCreditParser, BancoChileDebitParser
 from app.parsers.base import (
     AnyParsedStatement,
     BaseStatementParser,
@@ -13,8 +14,10 @@ from app.parsers.base import (
     UnsupportedStatementError,
     is_pdf_password_error,
 )
+from app.parsers.bci import BCICreditParser, BCIDebitParser
 from app.parsers.falabella_cmr import FalabellaCMRParser
 from app.parsers.falabella_debit import FalabellaDebitParser
+from app.parsers.santander import SantanderCreditParser, SantanderDebitParser
 
 
 def _infer_file_format(content: bytes, filename: str = "") -> FileFormat:
@@ -23,6 +26,9 @@ def _infer_file_format(content: bytes, filename: str = "") -> FileFormat:
         return "csv"
     if lower_name.endswith(".pdf") or content.lstrip().startswith(b"%PDF-"):
         return "pdf"
+    preview = content[:1024]
+    if b";" in preview or b"," in preview or b"\t" in preview:
+        return "csv"
     return "pdf"
 
 
@@ -187,6 +193,12 @@ def create_default_registry() -> ParserRegistry:
     registry = ParserRegistry()
     registry.register(FalabellaCMRParser())
     registry.register(FalabellaDebitParser())
+    registry.register(BancoChileCreditParser())
+    registry.register(BancoChileDebitParser())
+    registry.register(SantanderCreditParser())
+    registry.register(SantanderDebitParser())
+    registry.register(BCICreditParser())
+    registry.register(BCIDebitParser())
     return registry
 
 
