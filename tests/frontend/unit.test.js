@@ -45,13 +45,15 @@ const jsDir = path.join(__dirname, "../../app/static/js");
 const load = (name) => import(pathToFileURL(path.join(jsDir, name)).href);
 
 let fmtCLP, fmtMonth, esc, getCookie, buildRequestHeaders, buildHistorySnapshot, buildHashFromSnapshot,
-  parseHashToSnapshot, applySnapshotToState, state, VALID_TABS, isPurgeConfirmationValid;
+  parseHashToSnapshot, applySnapshotToState, state, VALID_TABS, renderBillingCard, handleBillingReturnQueryParams,
+  isPurgeConfirmationValid;
 
 test.before(async () => {
   ({ fmtCLP, fmtMonth, esc, getCookie, buildRequestHeaders } = await load("utils.js"));
   ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState } =
     await load("navigation.js"));
   ({ state, VALID_TABS } = await load("state.js"));
+  ({ renderBillingCard, handleBillingReturnQueryParams } = await load("billing.js"));
   ({ isPurgeConfirmationValid } = await load("privacy.js"));
 });
 
@@ -133,6 +135,45 @@ test.describe("Frontend Unit Tests - Auth Cookie & CSRF Header Helpers", () => {
     assert.strictEqual(postHeaders["X-CSRF-Token"], "secret-csrf");
     assert.strictEqual(postHeaders["Content-Type"], "application/json");
     global.document.cookie = "";
+  });
+});
+
+test.describe("Frontend Unit Tests - Billing UI Helpers", () => {
+  test("renderBillingCard hides card when billing disabled or user missing", () => {
+    let hidden = false;
+    const prevGetEl = global.document.getElementById;
+    global.document.getElementById = (id) => {
+      if (id === "billingSettingsCard") {
+        return { classList: { add: (c) => { if (c === "hidden") hidden = true; }, remove: () => { hidden = false; } } };
+      }
+      return null;
+    };
+    state.billing.enabled = false;
+    state.auth.user = { id: "u1" };
+    renderBillingCard();
+    assert.strictEqual(hidden, true);
+    global.document.getElementById = prevGetEl;
+  });
+
+  test("handleBillingReturnQueryParams cleans billing and session_id params", async () => {
+    let replacedUrl = null;
+    const prevReplace = global.window.history.replaceState;
+    global.window.history.replaceState = (_st, _t, url) => { replacedUrl = url; };
+    global.window.location.pathname = "/";
+    global.window.location.search = "?billing=canceled&session_id=cs_123&foo=bar";
+    global.window.location.hash = "#settings";
+
+    const prevGetEl = global.document.getElementById;
+    const prevSetTimeout = global.setTimeout;
+    global.setTimeout = (fn) => { return 0; };
+    global.document.getElementById = () => ({ appendChild() {}, classList: { add() {}, remove() {}, toggle() {} } });
+    await handleBillingReturnQueryParams();
+    global.document.getElementById = prevGetEl;
+    global.setTimeout = prevSetTimeout;
+    assert.strictEqual(replacedUrl, "/?foo=bar#settings");
+
+    global.window.location.search = "";
+    global.window.history.replaceState = prevReplace;
   });
 });
 

@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from datetime import date
 import hashlib
+import logging
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 
-from app.auth import require_auth
+from app.auth import AuthUser, require_auth
 from app.categorizer import match_transaction
 from app.db import backup_database, get_conn
 from app.debit_parser import parse_falabella_debit_pdf
@@ -13,8 +14,71 @@ from app.helpers import _resolve_credit_card_id
 from app.parsers import PasswordProtectedPDFError, UnsupportedStatementError, default_registry
 from app.pdf_parser import make_dedup_key, parse_falabella_pdf
 from app.projections import resolve_salary_billing_cycle
+from app.schemas import ReceiptDownloadUrlOut, ReceiptOut, UploadDownloadUrlOut
+from app.storage import (
+    StorageError,
+    StorageValidationError,
+    StoredObject,
+    build_object_key,
+    get_max_pdf_bytes,
+    get_max_receipt_bytes,
+    get_storage_client,
+    is_r2_enabled,
+    validate_pdf_bytes,
+    validate_receipt_bytes,
+)
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["uploads"], dependencies=[Depends(require_auth)])
+
+
+def _validate_pdf_or_raise(content: bytes) -> None:
+    try:
+        validate_pdf_bytes(content, max_bytes=get_max_pdf_bytes())
+    except StorageValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+def _archive_pdf_to_r2(
+    content: bytes,
+    *,
+    filename: str,
+    tenant_id: str | None,
+    account_type: str,
+    billing_cycle: str | None,
+) -> StoredObject | None:
+    if not is_r2_enabled():
+        return None
+    sha256 = hashlib.sha256(content).hexdigest()
+    client = get_storage_client()
+    key = build_object_key(
+        "statement",
+        tenant_id=tenant_id,
+        filename=filename,
+        content_sha256=sha256,
+        prefix=client.config.key_prefix,
+    )
+    try:
+        return client.put_object(
+            key,
+            content,
+            content_type="application/pdf",
+            metadata={"account_type": account_type, "billing_cycle": billing_cycle or ""},
+        )
+    except StorageError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="No se pudo archivar el PDF en almacenamiento de objetos.",
+        ) from exc
+
+
+def _cleanup_r2_orphan(stored: StoredObject | None) -> None:
+    if stored is None:
+        return
+    try:
+        get_storage_client().delete_object(stored.key)
+    except Exception as exc:
+        logger.warning("Failed to clean up orphan R2 object %s: %s", stored.key, exc)
 
 
 def _detect_pdf_account_type(content: bytes, password: str | None = None) -> str:
@@ -68,11 +132,15 @@ def _resolve_pdf_parser(
     return default_registry.get(fallback_id)
 
 
-def _ingest_debit_statement(conn, filename: str, statement) -> dict:
+def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject | None = None) -> dict:
     upload_cur = conn.execute(
         """
-        INSERT INTO uploads (filename, account_type, statement_date, billing_cycle, account_number, saldo_disponible, total_rows)
-        VALUES (?, 'debit_checking', ?, ?, ?, ?, ?)
+        INSERT INTO uploads (
+            filename, account_type, statement_date, billing_cycle, account_number,
+            saldo_disponible, total_rows, storage_key, storage_bucket, file_size_bytes,
+            file_sha256, content_type
+        )
+        VALUES (?, 'debit_checking', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             filename,
@@ -81,6 +149,11 @@ def _ingest_debit_statement(conn, filename: str, statement) -> dict:
             statement.account_number,
             statement.saldo_disponible,
             len(statement.transactions),
+            stored.key if stored else None,
+            stored.bucket if stored else None,
+            stored.size_bytes if stored else None,
+            stored.sha256 if stored else None,
+            stored.content_type if stored else None,
         ),
     )
     upload_id = upload_cur.lastrowid
@@ -315,11 +388,13 @@ async def upload_pdf(
     credit_card_id: int | None = Form(default=None),
     parser_id: str | None = Form(default=None),
     bank_id: str | None = Form(default=None),
+    current_user: AuthUser | None = Depends(require_auth),
 ):
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="El archivo debe ser un PDF (.pdf).")
 
     content = await file.read()
+    _validate_pdf_or_raise(content)
     parser = _resolve_pdf_parser(
         content,
         filename=file.filename,
@@ -361,10 +436,23 @@ async def upload_pdf(
                 detail="No se detectaron movimientos en la cartola de Cuenta Corriente.",
             )
         backup_database(reason="pre_upload_debit")
-        with get_conn() as conn:
-            result = _ingest_debit_statement(conn, file.filename, statement)
+        stored = _archive_pdf_to_r2(
+            content,
+            filename=file.filename,
+            tenant_id=current_user.id if current_user else None,
+            account_type="debit_checking",
+            billing_cycle=statement.billing_cycle,
+        )
+        try:
+            with get_conn() as conn:
+                result = _ingest_debit_statement(conn, file.filename, statement, stored=stored)
+        except Exception:
+            _cleanup_r2_orphan(stored)
+            raise
         result["parser_id"] = getattr(statement, "parser_id", None) or parser.parser_id
         result["bank_id"] = getattr(statement, "bank_id", None) or parser.bank_id
+        result["storage_key"] = stored.key if stored else None
+        result["stored_in_r2"] = bool(stored)
         return result
 
     if not statement.transactions:
@@ -374,501 +462,522 @@ async def upload_pdf(
         )
 
     backup_database(reason="pre_upload")
-    with get_conn() as conn:
-        resolved_card_id = _resolve_credit_card_id(
-            conn,
-            explicit_card_id=credit_card_id,
-            card_last4=statement.card_last4,
-        )
-        upload_cur = conn.execute(
-            """
-            INSERT INTO uploads (filename, statement_date, next_billing_date, billing_cycle, card_last4, credit_card_id, total_rows)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                file.filename,
-                statement.statement_date,
-                statement.next_billing_date,
-                statement.billing_cycle,
-                statement.card_last4,
-                resolved_card_id,
-                len(statement.transactions),
-            ),
-        )
-        upload_id = upload_cur.lastrowid
-
-        inserted_rows = 0
-        updated_rows = 0
-        skipped_rows = 0
-        uncategorized_new = 0
-        new_items: list[dict] = []
-
-        def _card_dedup_key(tx_item) -> str:
-            if resolved_card_id is None:
-                return tx_item.dedup_key
-            return make_dedup_key(
-                tx_item.purchase_date,
-                tx_item.description_raw,
-                tx_item.titular_adicional,
-                tx_item.monto,
-                tx_item.valor_cuota,
-                tx_item.occurrence_index,
-                credit_card_id=resolved_card_id,
+    stored = _archive_pdf_to_r2(
+        content,
+        filename=file.filename,
+        tenant_id=current_user.id if current_user else None,
+        account_type="credit_cmr",
+        billing_cycle=statement.billing_cycle,
+    )
+    try:
+        with get_conn() as conn:
+            resolved_card_id = _resolve_credit_card_id(
+                conn,
+                explicit_card_id=credit_card_id,
+                card_last4=statement.card_last4,
             )
+            upload_cur = conn.execute(
+                """
+                INSERT INTO uploads (
+                    filename, statement_date, next_billing_date, billing_cycle, card_last4,
+                    credit_card_id, total_rows, storage_key, storage_bucket, file_size_bytes,
+                    file_sha256, content_type
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    file.filename,
+                    statement.statement_date,
+                    statement.next_billing_date,
+                    statement.billing_cycle,
+                    statement.card_last4,
+                    resolved_card_id,
+                    len(statement.transactions),
+                    stored.key if stored else None,
+                    stored.bucket if stored else None,
+                    stored.size_bytes if stored else None,
+                    stored.sha256 if stored else None,
+                    stored.content_type if stored else None,
+                ),
+            )
+            upload_id = upload_cur.lastrowid
 
-        # Pasada 1: coincidencias exactas (dedup_key o cuotas en el mismo ciclo).
-        # Consumimos sus IDs antes de reconciliar compras pendientes (*), para no mezclar
-        # compras ya registradas con compras nuevas similares en fechas cercanas.
-        consumed_db_ids: set[int] = set()
-        unmatched_txs = []
+            inserted_rows = 0
+            updated_rows = 0
+            skipped_rows = 0
+            uncategorized_new = 0
+            new_items: list[dict] = []
 
-        for tx in statement.transactions:
-            card_dedup_key = _card_dedup_key(tx)
-            if tx.cuotas_pendientes >= 1:
-                existing = conn.execute(
-                    """
-                    SELECT id, cuotas_pendientes, billing_cycle FROM transactions
-                    WHERE account_type = 'credit_cmr'
-                      AND credit_card_id IS ?
-                      AND billing_cycle = ?
-                      AND (
-                        dedup_key = ?
-                        OR dedup_key = ?
-                        OR (
-                          cuotas_pendientes >= 1
-                          AND monto = ?
-                          AND titular_adicional = ?
-                          AND ABS(valor_cuota - ?) <= 2
-                          AND ABS(julianday(purchase_date) - julianday(?)) <= 3
-                          AND occurrence_index = ?
+            def _card_dedup_key(tx_item) -> str:
+                if resolved_card_id is None:
+                    return tx_item.dedup_key
+                return make_dedup_key(
+                    tx_item.purchase_date,
+                    tx_item.description_raw,
+                    tx_item.titular_adicional,
+                    tx_item.monto,
+                    tx_item.valor_cuota,
+                    tx_item.occurrence_index,
+                    credit_card_id=resolved_card_id,
+                )
+
+            # Pasada 1: coincidencias exactas (dedup_key o cuotas en el mismo ciclo).
+            # Consumimos sus IDs antes de reconciliar compras pendientes (*), para no mezclar
+            # compras ya registradas con compras nuevas similares en fechas cercanas.
+            consumed_db_ids: set[int] = set()
+            unmatched_txs = []
+
+            for tx in statement.transactions:
+                card_dedup_key = _card_dedup_key(tx)
+                if tx.cuotas_pendientes >= 1:
+                    existing = conn.execute(
+                        """
+                        SELECT id, cuotas_pendientes, billing_cycle FROM transactions
+                        WHERE account_type = 'credit_cmr'
+                          AND credit_card_id IS ?
+                          AND billing_cycle = ?
+                          AND (
+                            dedup_key = ?
+                            OR dedup_key = ?
+                            OR (
+                              cuotas_pendientes >= 1
+                              AND monto = ?
+                              AND titular_adicional = ?
+                              AND ABS(valor_cuota - ?) <= 2
+                              AND ABS(julianday(purchase_date) - julianday(?)) <= 3
+                              AND occurrence_index = ?
+                            )
+                          )
+                        ORDER BY id DESC LIMIT 1
+                        """,
+                        (
+                            resolved_card_id,
+                            tx.billing_cycle,
+                            card_dedup_key,
+                            tx.dedup_key,
+                            tx.monto,
+                            tx.titular_adicional,
+                            tx.valor_cuota,
+                            tx.purchase_date,
+                            tx.occurrence_index,
+                        ),
+                    ).fetchone()
+                else:
+                    existing = conn.execute(
+                        """
+                        SELECT id, cuotas_pendientes, billing_cycle FROM transactions
+                        WHERE dedup_key = ? OR (dedup_key = ? AND credit_card_id IS ?)
+                        LIMIT 1
+                        """,
+                        (card_dedup_key, tx.dedup_key, resolved_card_id),
+                    ).fetchone()
+
+                if existing:
+                    consumed_db_ids.add(existing["id"])
+                    # Si dentro del mismo ciclo cambió cuotas_pendientes (ej. corte parcial vs cierre), actualizamos.
+                    if (
+                        tx.billing_cycle == existing["billing_cycle"]
+                        and tx.cuotas_pendientes != existing["cuotas_pendientes"]
+                    ):
+                        conn.execute(
+                            """
+                            UPDATE transactions
+                            SET cuotas_pendientes = ?, upload_id = ?, updated_at = datetime('now')
+                            WHERE id = ?
+                            """,
+                            (tx.cuotas_pendientes, upload_id, existing["id"]),
                         )
-                      )
-                    ORDER BY id DESC LIMIT 1
-                    """,
-                    (
-                        resolved_card_id,
-                        tx.billing_cycle,
-                        card_dedup_key,
-                        tx.dedup_key,
-                        tx.monto,
-                        tx.titular_adicional,
-                        tx.valor_cuota,
-                        tx.purchase_date,
-                        tx.occurrence_index,
-                    ),
-                ).fetchone()
-            else:
-                existing = conn.execute(
-                    """
-                    SELECT id, cuotas_pendientes, billing_cycle FROM transactions
-                    WHERE dedup_key = ? OR (dedup_key = ? AND credit_card_id IS ?)
-                    LIMIT 1
-                    """,
-                    (card_dedup_key, tx.dedup_key, resolved_card_id),
-                ).fetchone()
+                        updated_rows += 1
+                    else:
+                        skipped_rows += 1
+                    continue
 
-            if existing:
-                consumed_db_ids.add(existing["id"])
-                # Si dentro del mismo ciclo cambió cuotas_pendientes (ej. corte parcial vs cierre), actualizamos.
-                if (
-                    tx.billing_cycle == existing["billing_cycle"]
-                    and tx.cuotas_pendientes != existing["cuotas_pendientes"]
-                ):
+                unmatched_txs.append(tx)
+
+            def _apply_pending_upgrade(best_cand_row, incoming_tx) -> None:
+                new_dedup_key = _card_dedup_key(incoming_tx)
+                key_collision = conn.execute(
+                    "SELECT 1 FROM transactions WHERE dedup_key = ? AND id != ?",
+                    (new_dedup_key, best_cand_row["id"]),
+                ).fetchone()
+                if key_collision:
+                    new_dedup_key = hashlib.sha256(
+                        f"{incoming_tx.billing_cycle}|{best_cand_row['id']}|{new_dedup_key}".encode("utf-8")
+                    ).hexdigest()[:32]
+
+                if best_cand_row["categorized_by"] == "uncategorized":
+                    match = match_transaction(
+                        conn,
+                        incoming_tx.description_raw,
+                        incoming_tx.description_clean,
+                        incoming_tx.titular_adicional,
+                        incoming_tx.valor_cuota,
+                    )
                     conn.execute(
                         """
                         UPDATE transactions
-                        SET cuotas_pendientes = ?, upload_id = ?, updated_at = datetime('now')
+                        SET dedup_key = ?,
+                            occurrence_index = ?,
+                            purchase_date = ?,
+                            purchase_month = ?,
+                            description_raw = ?,
+                            description_clean = ?,
+                            monto = ?,
+                            valor_cuota = ?,
+                            tx_type = ?,
+                            category_id = ?,
+                            subcategory_id = ?,
+                            third_party_name = ?,
+                            categorized_by = ?,
+                            rule_id = ?,
+                            exclude_from_summary = ?,
+                            upload_id = ?,
+                            updated_at = datetime('now')
                         WHERE id = ?
                         """,
-                        (tx.cuotas_pendientes, upload_id, existing["id"]),
+                        (
+                            new_dedup_key,
+                            incoming_tx.occurrence_index,
+                            incoming_tx.purchase_date,
+                            incoming_tx.purchase_month,
+                            incoming_tx.description_raw,
+                            incoming_tx.description_clean,
+                            incoming_tx.monto,
+                            incoming_tx.valor_cuota,
+                            match.tx_type,
+                            match.category_id,
+                            match.subcategory_id,
+                            match.third_party_name,
+                            match.categorized_by,
+                            match.rule_id,
+                            match.exclude_from_summary,
+                            upload_id,
+                            best_cand_row["id"],
+                        ),
                     )
-                    updated_rows += 1
                 else:
-                    skipped_rows += 1
-                continue
-
-            unmatched_txs.append(tx)
-
-        def _apply_pending_upgrade(best_cand_row, incoming_tx) -> None:
-            new_dedup_key = _card_dedup_key(incoming_tx)
-            key_collision = conn.execute(
-                "SELECT 1 FROM transactions WHERE dedup_key = ? AND id != ?",
-                (new_dedup_key, best_cand_row["id"]),
-            ).fetchone()
-            if key_collision:
-                new_dedup_key = hashlib.sha256(
-                    f"{incoming_tx.billing_cycle}|{best_cand_row['id']}|{new_dedup_key}".encode("utf-8")
-                ).hexdigest()[:32]
-
-            if best_cand_row["categorized_by"] == "uncategorized":
-                match = match_transaction(
-                    conn,
-                    incoming_tx.description_raw,
-                    incoming_tx.description_clean,
-                    incoming_tx.titular_adicional,
-                    incoming_tx.valor_cuota,
-                )
-                conn.execute(
-                    """
-                    UPDATE transactions
-                    SET dedup_key = ?,
-                        occurrence_index = ?,
-                        purchase_date = ?,
-                        purchase_month = ?,
-                        description_raw = ?,
-                        description_clean = ?,
-                        monto = ?,
-                        valor_cuota = ?,
-                        tx_type = ?,
-                        category_id = ?,
-                        subcategory_id = ?,
-                        third_party_name = ?,
-                        categorized_by = ?,
-                        rule_id = ?,
-                        exclude_from_summary = ?,
-                        upload_id = ?,
-                        updated_at = datetime('now')
-                    WHERE id = ?
-                    """,
-                    (
-                        new_dedup_key,
-                        incoming_tx.occurrence_index,
-                        incoming_tx.purchase_date,
-                        incoming_tx.purchase_month,
-                        incoming_tx.description_raw,
-                        incoming_tx.description_clean,
-                        incoming_tx.monto,
-                        incoming_tx.valor_cuota,
-                        match.tx_type,
-                        match.category_id,
-                        match.subcategory_id,
-                        match.third_party_name,
-                        match.categorized_by,
-                        match.rule_id,
-                        match.exclude_from_summary,
-                        upload_id,
-                        best_cand_row["id"],
-                    ),
-                )
-            else:
-                conn.execute(
-                    """
-                    UPDATE transactions
-                    SET dedup_key = ?,
-                        occurrence_index = ?,
-                        purchase_date = ?,
-                        purchase_month = ?,
-                        description_raw = ?,
-                        description_clean = ?,
-                        monto = ?,
-                        valor_cuota = ?,
-                        upload_id = ?,
-                        updated_at = datetime('now')
-                    WHERE id = ?
-                    """,
-                    (
-                        new_dedup_key,
-                        incoming_tx.occurrence_index,
-                        incoming_tx.purchase_date,
-                        incoming_tx.purchase_month,
-                        incoming_tx.description_raw,
-                        incoming_tx.description_clean,
-                        incoming_tx.monto,
-                        incoming_tx.valor_cuota,
-                        upload_id,
-                        best_cand_row["id"],
-                    ),
-                )
-
-        # Pasada 2A: reconciliación pendiente (* o 'COMPRA') <-> confirmada (sin *) con monto exacto.
-        # Se ejecuta antes de la tolerancia de monto para consumir primero coincidencias exactas.
-        still_unmatched_txs = []
-        for tx in sorted(unmatched_txs, key=lambda t: (t.purchase_date, t.occurrence_index)):
-            if tx.cuotas_pendientes == 0:
-                candidates = conn.execute(
-                    """
-                    SELECT id, purchase_date, description_raw, occurrence_index,
-                           monto, valor_cuota, categorized_by
-                    FROM transactions
-                    WHERE account_type = 'credit_cmr'
-                      AND credit_card_id IS ?
-                      AND billing_cycle = ?
-                      AND cuotas_pendientes = 0
-                      AND monto = ?
-                      AND valor_cuota = ?
-                      AND titular_adicional = ?
-                      AND ABS(julianday(purchase_date) - julianday(?)) <= 3
-                    ORDER BY purchase_date ASC, id ASC
-                    """,
-                    (
-                        resolved_card_id,
-                        tx.billing_cycle,
-                        tx.monto,
-                        tx.valor_cuota,
-                        tx.titular_adicional,
-                        tx.purchase_date,
-                    ),
-                ).fetchall()
-
-                tx_dt = date.fromisoformat(tx.purchase_date)
-                best_cand = None
-                best_direction = None
-                best_rank = None
-
-                for cand in candidates:
-                    if cand["id"] in consumed_db_ids:
-                        continue
-                    match_info = _cmr_pending_settled_match_quality(
-                        cand["description_raw"], tx.description_raw
+                    conn.execute(
+                        """
+                        UPDATE transactions
+                        SET dedup_key = ?,
+                            occurrence_index = ?,
+                            purchase_date = ?,
+                            purchase_month = ?,
+                            description_raw = ?,
+                            description_clean = ?,
+                            monto = ?,
+                            valor_cuota = ?,
+                            upload_id = ?,
+                            updated_at = datetime('now')
+                        WHERE id = ?
+                        """,
+                        (
+                            new_dedup_key,
+                            incoming_tx.occurrence_index,
+                            incoming_tx.purchase_date,
+                            incoming_tx.purchase_month,
+                            incoming_tx.description_raw,
+                            incoming_tx.description_clean,
+                            incoming_tx.monto,
+                            incoming_tx.valor_cuota,
+                            upload_id,
+                            best_cand_row["id"],
+                        ),
                     )
-                    if not match_info:
+
+            # Pasada 2A: reconciliación pendiente (* o 'COMPRA') <-> confirmada (sin *) con monto exacto.
+            # Se ejecuta antes de la tolerancia de monto para consumir primero coincidencias exactas.
+            still_unmatched_txs = []
+            for tx in sorted(unmatched_txs, key=lambda t: (t.purchase_date, t.occurrence_index)):
+                if tx.cuotas_pendientes == 0:
+                    candidates = conn.execute(
+                        """
+                        SELECT id, purchase_date, description_raw, occurrence_index,
+                               monto, valor_cuota, categorized_by
+                        FROM transactions
+                        WHERE account_type = 'credit_cmr'
+                          AND credit_card_id IS ?
+                          AND billing_cycle = ?
+                          AND cuotas_pendientes = 0
+                          AND monto = ?
+                          AND valor_cuota = ?
+                          AND titular_adicional = ?
+                          AND ABS(julianday(purchase_date) - julianday(?)) <= 3
+                        ORDER BY purchase_date ASC, id ASC
+                        """,
+                        (
+                            resolved_card_id,
+                            tx.billing_cycle,
+                            tx.monto,
+                            tx.valor_cuota,
+                            tx.titular_adicional,
+                            tx.purchase_date,
+                        ),
+                    ).fetchall()
+
+                    tx_dt = date.fromisoformat(tx.purchase_date)
+                    best_cand = None
+                    best_direction = None
+                    best_rank = None
+
+                    for cand in candidates:
+                        if cand["id"] in consumed_db_ids:
+                            continue
+                        match_info = _cmr_pending_settled_match_quality(
+                            cand["description_raw"], tx.description_raw
+                        )
+                        if not match_info:
+                            continue
+                        direction, desc_score = match_info
+                        cand_dt = date.fromisoformat(cand["purchase_date"])
+                        day_diff = (tx_dt - cand_dt).days
+                        preferred_dir = (
+                            (0 if day_diff >= 0 else 1)
+                            if direction == "upgrade"
+                            else (0 if day_diff <= 0 else 1)
+                        )
+                        rank = (
+                            desc_score,
+                            preferred_dir,
+                            abs(day_diff),
+                            abs(int(cand["occurrence_index"]) - int(tx.occurrence_index)),
+                            cand["id"],
+                        )
+                        if best_rank is None or rank < best_rank:
+                            best_rank = rank
+                            best_cand = cand
+                            best_direction = direction
+
+                    if best_cand is not None:
+                        consumed_db_ids.add(best_cand["id"])
+                        if best_direction == "skip_stale":
+                            skipped_rows += 1
+                            continue
+                        _apply_pending_upgrade(best_cand, tx)
+                        updated_rows += 1
                         continue
-                    direction, desc_score = match_info
-                    cand_dt = date.fromisoformat(cand["purchase_date"])
-                    day_diff = (tx_dt - cand_dt).days
-                    preferred_dir = (
-                        (0 if day_diff >= 0 else 1)
-                        if direction == "upgrade"
-                        else (0 if day_diff <= 0 else 1)
-                    )
-                    rank = (
-                        desc_score,
-                        preferred_dir,
-                        abs(day_diff),
-                        abs(int(cand["occurrence_index"]) - int(tx.occurrence_index)),
-                        cand["id"],
-                    )
-                    if best_rank is None or rank < best_rank:
-                        best_rank = rank
-                        best_cand = cand
-                        best_direction = direction
 
-                if best_cand is not None:
-                    consumed_db_ids.add(best_cand["id"])
-                    if best_direction == "skip_stale":
-                        skipped_rows += 1
+                still_unmatched_txs.append(tx)
+
+            # Pasada 2B: reconciliación pendiente (*) <-> confirmada (sin *) cuando el comercio
+            # ajusta ligeramente el monto al liquidarse (ej. Uber, Red Movilidad $700 -> $815).
+            to_insert_txs = []
+            for tx in still_unmatched_txs:
+                if tx.cuotas_pendientes == 0 and tx.monto > 0 and tx.valor_cuota > 0:
+                    candidates = conn.execute(
+                        """
+                        SELECT id, purchase_date, description_raw, occurrence_index,
+                               monto, valor_cuota, categorized_by
+                        FROM transactions
+                        WHERE account_type = 'credit_cmr'
+                          AND credit_card_id IS ?
+                          AND billing_cycle = ?
+                          AND cuotas_pendientes = 0
+                          AND monto > 0
+                          AND valor_cuota > 0
+                          AND titular_adicional = ?
+                          AND ABS(julianday(purchase_date) - julianday(?)) <= 3
+                        ORDER BY purchase_date ASC, id ASC
+                        """,
+                        (
+                            resolved_card_id,
+                            tx.billing_cycle,
+                            tx.titular_adicional,
+                            tx.purchase_date,
+                        ),
+                    ).fetchall()
+
+                    tx_dt = date.fromisoformat(tx.purchase_date)
+                    tx_base = _strip_compra_prefix(_normalize_cmr_desc(tx.description_raw).rstrip("*").strip())
+                    best_cand = None
+                    best_direction = None
+                    best_rank = None
+
+                    for cand in candidates:
+                        if cand["id"] in consumed_db_ids:
+                            continue
+                        match_info = _cmr_pending_settled_match_quality(
+                            cand["description_raw"], tx.description_raw
+                        )
+                        if not match_info:
+                            continue
+                        direction, desc_score = match_info
+                        # Solo coincidencias exactas de comercio (nunca 'COMPRA' genérica ni prefijos truncados)
+                        if desc_score != 0:
+                            continue
+                        cand_dt = date.fromisoformat(cand["purchase_date"])
+                        day_diff = (tx_dt - cand_dt).days
+                        # Exigir consistencia cronológica: confirmada >= pendiente (hasta +3 días)
+                        if direction == "upgrade" and not (0 <= day_diff <= 3):
+                            continue
+                        if direction == "skip_stale" and not (-3 <= day_diff <= 0):
+                            continue
+                        if not _is_fuzzy_amount_compatible(int(cand["monto"]), int(tx.monto), tx_base):
+                            continue
+                        abs_diff = abs(int(cand["monto"]) - int(tx.monto))
+                        rank = (
+                            abs_diff,
+                            abs(day_diff),
+                            abs(int(cand["occurrence_index"]) - int(tx.occurrence_index)),
+                            cand["id"],
+                        )
+                        if best_rank is None or rank < best_rank:
+                            best_rank = rank
+                            best_cand = cand
+                            best_direction = direction
+
+                    if best_cand is not None:
+                        consumed_db_ids.add(best_cand["id"])
+                        if best_direction == "skip_stale":
+                            skipped_rows += 1
+                            continue
+                        _apply_pending_upgrade(best_cand, tx)
+                        updated_rows += 1
                         continue
-                    _apply_pending_upgrade(best_cand, tx)
-                    updated_rows += 1
-                    continue
 
-            still_unmatched_txs.append(tx)
+                to_insert_txs.append(tx)
 
-        # Pasada 2B: reconciliación pendiente (*) <-> confirmada (sin *) cuando el comercio
-        # ajusta ligeramente el monto al liquidarse (ej. Uber, Red Movilidad $700 -> $815).
-        to_insert_txs = []
-        for tx in still_unmatched_txs:
-            if tx.cuotas_pendientes == 0 and tx.monto > 0 and tx.valor_cuota > 0:
-                candidates = conn.execute(
-                    """
-                    SELECT id, purchase_date, description_raw, occurrence_index,
-                           monto, valor_cuota, categorized_by
-                    FROM transactions
-                    WHERE account_type = 'credit_cmr'
-                      AND credit_card_id IS ?
-                      AND billing_cycle = ?
-                      AND cuotas_pendientes = 0
-                      AND monto > 0
-                      AND valor_cuota > 0
-                      AND titular_adicional = ?
-                      AND ABS(julianday(purchase_date) - julianday(?)) <= 3
-                    ORDER BY purchase_date ASC, id ASC
-                    """,
-                    (
-                        resolved_card_id,
-                        tx.billing_cycle,
-                        tx.titular_adicional,
-                        tx.purchase_date,
-                    ),
-                ).fetchall()
+            # Pasada 3: inserción de movimientos realmente nuevos.
+            for tx in to_insert_txs:
 
-                tx_dt = date.fromisoformat(tx.purchase_date)
-                tx_base = _strip_compra_prefix(_normalize_cmr_desc(tx.description_raw).rstrip("*").strip())
-                best_cand = None
-                best_direction = None
-                best_rank = None
+                store_dedup_key = _card_dedup_key(tx)
+                if tx.cuotas_pendientes >= 1:
+                    collision = conn.execute(
+                        "SELECT 1 FROM transactions WHERE dedup_key = ?",
+                        (store_dedup_key,),
+                    ).fetchone()
+                    if collision:
+                        store_dedup_key = hashlib.sha256(
+                            f"{tx.billing_cycle}|{store_dedup_key}".encode("utf-8")
+                        ).hexdigest()[:32]
 
-                for cand in candidates:
-                    if cand["id"] in consumed_db_ids:
-                        continue
-                    match_info = _cmr_pending_settled_match_quality(
-                        cand["description_raw"], tx.description_raw
-                    )
-                    if not match_info:
-                        continue
-                    direction, desc_score = match_info
-                    # Solo coincidencias exactas de comercio (nunca 'COMPRA' genérica ni prefijos truncados)
-                    if desc_score != 0:
-                        continue
-                    cand_dt = date.fromisoformat(cand["purchase_date"])
-                    day_diff = (tx_dt - cand_dt).days
-                    # Exigir consistencia cronológica: confirmada >= pendiente (hasta +3 días)
-                    if direction == "upgrade" and not (0 <= day_diff <= 3):
-                        continue
-                    if direction == "skip_stale" and not (-3 <= day_diff <= 0):
-                        continue
-                    if not _is_fuzzy_amount_compatible(int(cand["monto"]), int(tx.monto), tx_base):
-                        continue
-                    abs_diff = abs(int(cand["monto"]) - int(tx.monto))
-                    rank = (
-                        abs_diff,
-                        abs(day_diff),
-                        abs(int(cand["occurrence_index"]) - int(tx.occurrence_index)),
-                        cand["id"],
-                    )
-                    if best_rank is None or rank < best_rank:
-                        best_rank = rank
-                        best_cand = cand
-                        best_direction = direction
+                inherited = None
+                if tx.cuotas_pendientes >= 1:
+                    inherited = conn.execute(
+                        """
+                        SELECT tx_type, category_id, subcategory_id, third_party_name, categorized_by, rule_id,
+                               COALESCE(exclude_from_summary, 0) AS exclude_from_summary, notes
+                        FROM transactions
+                        WHERE account_type = 'credit_cmr'
+                          AND credit_card_id IS ?
+                          AND billing_cycle != ?
+                          AND monto = ?
+                          AND titular_adicional = ?
+                          AND ABS(valor_cuota - ?) <= 10
+                          AND ABS(julianday(purchase_date) - julianday(?)) <= 35
+                          AND categorized_by != 'uncategorized'
+                        ORDER BY (CASE WHEN categorized_by = 'manual' THEN 1 ELSE 0 END) DESC,
+                                 billing_cycle DESC,
+                                 id DESC
+                        LIMIT 1
+                        """,
+                        (
+                            resolved_card_id,
+                            tx.billing_cycle,
+                            tx.monto,
+                            tx.titular_adicional,
+                            tx.valor_cuota,
+                            tx.purchase_date,
+                        ),
+                    ).fetchone()
 
-                if best_cand is not None:
-                    consumed_db_ids.add(best_cand["id"])
-                    if best_direction == "skip_stale":
-                        skipped_rows += 1
-                        continue
-                    _apply_pending_upgrade(best_cand, tx)
-                    updated_rows += 1
-                    continue
-
-            to_insert_txs.append(tx)
-
-        # Pasada 3: inserción de movimientos realmente nuevos.
-        for tx in to_insert_txs:
-
-            store_dedup_key = _card_dedup_key(tx)
-            if tx.cuotas_pendientes >= 1:
-                collision = conn.execute(
-                    "SELECT 1 FROM transactions WHERE dedup_key = ?",
-                    (store_dedup_key,),
-                ).fetchone()
-                if collision:
-                    store_dedup_key = hashlib.sha256(
-                        f"{tx.billing_cycle}|{store_dedup_key}".encode("utf-8")
-                    ).hexdigest()[:32]
-
-            inherited = None
-            if tx.cuotas_pendientes >= 1:
-                inherited = conn.execute(
-                    """
-                    SELECT tx_type, category_id, subcategory_id, third_party_name, categorized_by, rule_id,
-                           COALESCE(exclude_from_summary, 0) AS exclude_from_summary, notes
-                    FROM transactions
-                    WHERE account_type = 'credit_cmr'
-                      AND credit_card_id IS ?
-                      AND billing_cycle != ?
-                      AND monto = ?
-                      AND titular_adicional = ?
-                      AND ABS(valor_cuota - ?) <= 10
-                      AND ABS(julianday(purchase_date) - julianday(?)) <= 35
-                      AND categorized_by != 'uncategorized'
-                    ORDER BY (CASE WHEN categorized_by = 'manual' THEN 1 ELSE 0 END) DESC,
-                             billing_cycle DESC,
-                             id DESC
-                    LIMIT 1
-                    """,
-                    (
-                        resolved_card_id,
-                        tx.billing_cycle,
-                        tx.monto,
+                if inherited:
+                    tx_type_val = inherited["tx_type"]
+                    cat_id_val = inherited["category_id"]
+                    sub_id_val = inherited["subcategory_id"]
+                    third_party_val = inherited["third_party_name"]
+                    cat_by_val = inherited["categorized_by"]
+                    rule_id_val = inherited["rule_id"]
+                    excl_sum_val = int(inherited["exclude_from_summary"] or 0)
+                    notes_val = inherited["notes"]
+                else:
+                    match = match_transaction(
+                        conn,
+                        tx.description_raw,
+                        tx.description_clean,
                         tx.titular_adicional,
                         tx.valor_cuota,
+                    )
+                    tx_type_val = match.tx_type
+                    cat_id_val = match.category_id
+                    sub_id_val = match.subcategory_id
+                    third_party_val = match.third_party_name
+                    cat_by_val = match.categorized_by
+                    rule_id_val = match.rule_id
+                    excl_sum_val = match.exclude_from_summary
+                    notes_val = None
+
+                cur = conn.execute(
+                    """
+                    INSERT INTO transactions (
+                        dedup_key, occurrence_index, purchase_date, purchase_month, billing_cycle,
+                        description_raw, description_clean, titular_adicional, monto, cuotas_pendientes,
+                        valor_cuota, tx_type, category_id, subcategory_id, third_party_name,
+                        categorized_by, rule_id, exclude_from_summary, notes, upload_id, credit_card_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        store_dedup_key,
+                        tx.occurrence_index,
                         tx.purchase_date,
+                        tx.purchase_month,
+                        tx.billing_cycle,
+                        tx.description_raw,
+                        tx.description_clean,
+                        tx.titular_adicional,
+                        tx.monto,
+                        tx.cuotas_pendientes,
+                        tx.valor_cuota,
+                        tx_type_val,
+                        cat_id_val,
+                        sub_id_val,
+                        third_party_val,
+                        cat_by_val,
+                        rule_id_val,
+                        excl_sum_val,
+                        notes_val,
+                        upload_id,
+                        resolved_card_id,
                     ),
-                ).fetchone()
-
-            if inherited:
-                tx_type_val = inherited["tx_type"]
-                cat_id_val = inherited["category_id"]
-                sub_id_val = inherited["subcategory_id"]
-                third_party_val = inherited["third_party_name"]
-                cat_by_val = inherited["categorized_by"]
-                rule_id_val = inherited["rule_id"]
-                excl_sum_val = int(inherited["exclude_from_summary"] or 0)
-                notes_val = inherited["notes"]
-            else:
-                match = match_transaction(
-                    conn,
-                    tx.description_raw,
-                    tx.description_clean,
-                    tx.titular_adicional,
-                    tx.valor_cuota,
                 )
-                tx_type_val = match.tx_type
-                cat_id_val = match.category_id
-                sub_id_val = match.subcategory_id
-                third_party_val = match.third_party_name
-                cat_by_val = match.categorized_by
-                rule_id_val = match.rule_id
-                excl_sum_val = match.exclude_from_summary
-                notes_val = None
+                consumed_db_ids.add(cur.lastrowid)
+                inserted_rows += 1
+                if cat_by_val == "uncategorized":
+                    uncategorized_new += 1
 
-            cur = conn.execute(
-                """
-                INSERT INTO transactions (
-                    dedup_key, occurrence_index, purchase_date, purchase_month, billing_cycle,
-                    description_raw, description_clean, titular_adicional, monto, cuotas_pendientes,
-                    valor_cuota, tx_type, category_id, subcategory_id, third_party_name,
-                    categorized_by, rule_id, exclude_from_summary, notes, upload_id, credit_card_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    store_dedup_key,
-                    tx.occurrence_index,
-                    tx.purchase_date,
-                    tx.purchase_month,
-                    tx.billing_cycle,
-                    tx.description_raw,
-                    tx.description_clean,
-                    tx.titular_adicional,
-                    tx.monto,
-                    tx.cuotas_pendientes,
-                    tx.valor_cuota,
-                    tx_type_val,
-                    cat_id_val,
-                    sub_id_val,
-                    third_party_val,
-                    cat_by_val,
-                    rule_id_val,
-                    excl_sum_val,
-                    notes_val,
-                    upload_id,
-                    resolved_card_id,
-                ),
+                new_items.append({
+                    "id": cur.lastrowid,
+                    "purchase_date": tx.purchase_date,
+                    "description": tx.description_clean,
+                    "titular_adicional": tx.titular_adicional,
+                    "monto": tx.monto,
+                    "valor_cuota": tx.valor_cuota,
+                    "cuotas_pendientes": tx.cuotas_pendientes,
+                    "tx_type": tx_type_val,
+                    "categorized_by": cat_by_val,
+                })
+
+            deleted_rows = _cleanup_stale_pending_cmr_transactions(
+                conn,
+                resolved_card_id=resolved_card_id,
+                billing_cycle=statement.billing_cycle,
+                statement_date=statement.statement_date,
+                upload_id=upload_id,
+                consumed_db_ids=consumed_db_ids,
             )
-            consumed_db_ids.add(cur.lastrowid)
-            inserted_rows += 1
-            if cat_by_val == "uncategorized":
-                uncategorized_new += 1
 
-            new_items.append({
-                "id": cur.lastrowid,
-                "purchase_date": tx.purchase_date,
-                "description": tx.description_clean,
-                "titular_adicional": tx.titular_adicional,
-                "monto": tx.monto,
-                "valor_cuota": tx.valor_cuota,
-                "cuotas_pendientes": tx.cuotas_pendientes,
-                "tx_type": tx_type_val,
-                "categorized_by": cat_by_val,
-            })
+            conn.execute(
+                """
+                UPDATE uploads
+                SET inserted_rows = ?, updated_rows = ?, skipped_rows = ?
+                WHERE id = ?
+                """,
+                (inserted_rows, updated_rows, skipped_rows, upload_id),
+            )
 
-        deleted_rows = _cleanup_stale_pending_cmr_transactions(
-            conn,
-            resolved_card_id=resolved_card_id,
-            billing_cycle=statement.billing_cycle,
-            statement_date=statement.statement_date,
-            upload_id=upload_id,
-            consumed_db_ids=consumed_db_ids,
-        )
-
-        conn.execute(
-            """
-            UPDATE uploads
-            SET inserted_rows = ?, updated_rows = ?, skipped_rows = ?
-            WHERE id = ?
-            """,
-            (inserted_rows, updated_rows, skipped_rows, upload_id),
-        )
+    except Exception:
+        _cleanup_r2_orphan(stored)
+        raise
 
     return {
         "upload_id": upload_id,
@@ -887,6 +996,8 @@ async def upload_pdf(
         "deleted_rows": deleted_rows,
         "uncategorized_new": uncategorized_new,
         "new_items": new_items,
+        "storage_key": stored.key if stored else None,
+        "stored_in_r2": bool(stored),
     }
 
 
@@ -908,11 +1019,13 @@ def list_uploads():
 async def upload_debit_pdf(
     file: UploadFile = File(...),
     password: str | None = Form(default=None),
+    current_user: AuthUser | None = Depends(require_auth),
 ):
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="El archivo debe ser un PDF (.pdf).")
 
     content = await file.read()
+    _validate_pdf_or_raise(content)
     try:
         statement = parse_falabella_debit_pdf(content, password=password)
     except Exception as exc:
@@ -928,8 +1041,219 @@ async def upload_debit_pdf(
         )
 
     backup_database(reason="pre_upload_debit")
-    with get_conn() as conn:
-        result = _ingest_debit_statement(conn, file.filename, statement)
+    stored = _archive_pdf_to_r2(
+        content,
+        filename=file.filename,
+        tenant_id=current_user.id if current_user else None,
+        account_type="debit_checking",
+        billing_cycle=statement.billing_cycle,
+    )
+    try:
+        with get_conn() as conn:
+            result = _ingest_debit_statement(conn, file.filename, statement, stored=stored)
+    except Exception:
+        _cleanup_r2_orphan(stored)
+        raise
     result["parser_id"] = getattr(statement, "parser_id", None) or "falabella_debit_checking"
     result["bank_id"] = getattr(statement, "bank_id", None) or "falabella"
+    result["storage_key"] = stored.key if stored else None
+    result["stored_in_r2"] = bool(stored)
     return result
+
+
+@router.get("/api/uploads/{upload_id}/download-url", response_model=UploadDownloadUrlOut)
+def get_upload_download_url(upload_id: int, inline: bool = False):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id, filename, storage_key FROM uploads WHERE id = ?",
+            (upload_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Cartola no encontrada.")
+    if not row["storage_key"]:
+        raise HTTPException(
+            status_code=404,
+            detail="El archivo PDF no está respaldado en almacenamiento de objetos.",
+        )
+    if not is_r2_enabled():
+        raise HTTPException(status_code=503, detail="Almacenamiento R2 no configurado.")
+    client = get_storage_client()
+    url = client.generate_presigned_download_url(
+        row["storage_key"],
+        filename=row["filename"],
+        inline=inline,
+    )
+    return UploadDownloadUrlOut(
+        upload_id=upload_id,
+        filename=row["filename"],
+        url=url,
+        expires_in=client.config.presigned_url_ttl,
+    )
+
+
+@router.post("/api/receipts", status_code=201, response_model=ReceiptOut)
+async def upload_receipt(
+    file: UploadFile = File(...),
+    transaction_id: int | None = Form(default=None),
+    notes: str | None = Form(default=None),
+    current_user: AuthUser | None = Depends(require_auth),
+):
+    if not is_r2_enabled():
+        raise HTTPException(status_code=503, detail="Almacenamiento R2 no configurado.")
+
+    content = await file.read()
+    filename = file.filename or "receipt"
+    try:
+        mime_type = validate_receipt_bytes(
+            content,
+            filename=filename,
+            declared_content_type=file.content_type,
+            max_bytes=get_max_receipt_bytes(),
+        )
+    except StorageValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    if transaction_id is not None:
+        with get_conn() as conn:
+            tx_exists = conn.execute(
+                "SELECT 1 FROM transactions WHERE id = ?",
+                (transaction_id,),
+            ).fetchone()
+        if not tx_exists:
+            raise HTTPException(status_code=404, detail="Transacción no encontrada.")
+
+    client = get_storage_client()
+    sha256 = hashlib.sha256(content).hexdigest()
+    key = build_object_key(
+        "receipt",
+        tenant_id=current_user.id if current_user else None,
+        filename=filename,
+        content_sha256=sha256,
+        prefix=client.config.key_prefix,
+    )
+    try:
+        stored = client.put_object(
+            key,
+            content,
+            content_type=mime_type,
+            metadata={"transaction_id": str(transaction_id) if transaction_id is not None else ""},
+        )
+    except StorageError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="No se pudo subir el comprobante a almacenamiento de objetos.",
+        ) from exc
+
+    try:
+        with get_conn() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO receipts (
+                    transaction_id, filename, content_type, file_size_bytes,
+                    file_sha256, storage_key, storage_bucket, notes
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    transaction_id,
+                    filename,
+                    mime_type,
+                    stored.size_bytes,
+                    stored.sha256,
+                    stored.key,
+                    stored.bucket,
+                    notes,
+                ),
+            )
+            row = conn.execute(
+                """
+                SELECT id, transaction_id, filename, content_type, file_size_bytes,
+                       file_sha256, storage_key, notes, uploaded_at
+                FROM receipts
+                WHERE id = ?
+                """,
+                (cur.lastrowid,),
+            ).fetchone()
+    except Exception:
+        _cleanup_r2_orphan(stored)
+        raise
+
+    return ReceiptOut(**dict(row))
+
+
+@router.get("/api/receipts", response_model=list[ReceiptOut])
+def list_receipts(
+    transaction_id: int | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    with get_conn() as conn:
+        if transaction_id is not None:
+            rows = conn.execute(
+                """
+                SELECT id, transaction_id, filename, content_type, file_size_bytes,
+                       file_sha256, storage_key, notes, uploaded_at
+                FROM receipts
+                WHERE transaction_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (transaction_id, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, transaction_id, filename, content_type, file_size_bytes,
+                       file_sha256, storage_key, notes, uploaded_at
+                FROM receipts
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+    return [ReceiptOut(**dict(r)) for r in rows]
+
+
+@router.get("/api/receipts/{receipt_id}/download-url", response_model=ReceiptDownloadUrlOut)
+def get_receipt_download_url(receipt_id: int, inline: bool = False):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id, filename, content_type, storage_key FROM receipts WHERE id = ?",
+            (receipt_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Comprobante no encontrado.")
+    if not is_r2_enabled():
+        raise HTTPException(status_code=503, detail="Almacenamiento R2 no configurado.")
+    client = get_storage_client()
+    url = client.generate_presigned_download_url(
+        row["storage_key"],
+        filename=row["filename"],
+        inline=inline,
+    )
+    return ReceiptDownloadUrlOut(
+        receipt_id=receipt_id,
+        filename=row["filename"],
+        content_type=row["content_type"],
+        url=url,
+        expires_in=client.config.presigned_url_ttl,
+    )
+
+
+@router.delete("/api/receipts/{receipt_id}")
+def delete_receipt(receipt_id: int):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id, storage_key FROM receipts WHERE id = ?",
+            (receipt_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Comprobante no encontrado.")
+        conn.execute("DELETE FROM receipts WHERE id = ?", (receipt_id,))
+
+    if is_r2_enabled():
+        try:
+            get_storage_client().delete_object(row["storage_key"])
+        except Exception as exc:
+            logger.warning("Failed to delete R2 object %s for receipt %s: %s", row["storage_key"], receipt_id, exc)
+
+    return {"deleted": True, "id": receipt_id}

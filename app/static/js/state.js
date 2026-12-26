@@ -35,6 +35,11 @@ export const state = {
     registrationOpen: true,
     user: null,
   },
+  billing: {
+    enabled: false,
+    plans: [],
+    status: null,
+  },
   categories: [],
   creditCards: [],
   dash: {

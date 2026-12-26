@@ -311,7 +311,7 @@ def test_migration_v6_to_v7_preserves_data(tmp_path, monkeypatch):
 
     with get_conn(db_path) as check_conn:
         ver = check_conn.execute("PRAGMA user_version").fetchone()[0]
-        assert ver == 7
+        assert ver >= 7
         tables = {
             r[0]
             for r in check_conn.execute(
