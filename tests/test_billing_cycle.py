@@ -1,24 +1,11 @@
 from __future__ import annotations
 
-import os
 from datetime import date
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.projections import clamp_day_to_month, resolve_billing_cycle
-
-
-@pytest.fixture()
-def client(tmp_path: Path):
-    db_file = tmp_path / "test_billing_cycle.db"
-    os.environ["GASTOS_DB_PATH"] = str(db_file)
-    from app.main import app
-
-    with TestClient(app) as tc:
-        yield tc
-    os.environ.pop("GASTOS_DB_PATH", None)
 
 
 def _create_card(client: TestClient, *, name: str, last4: str, billing_day: int | None) -> int:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -34,17 +33,6 @@ SAMPLE_LINES = [
     "ELECTRONICA Titular $1.300.000 14 $112.890",
     "Página 1 de 10",
 ]
-
-
-@pytest.fixture()
-def client(tmp_path: Path):
-    db_file = tmp_path / "test_gastos.db"
-    os.environ["GASTOS_DB_PATH"] = str(db_file)
-    from app.main import app
-
-    with TestClient(app) as tc:
-        yield tc
-    os.environ.pop("GASTOS_DB_PATH", None)
 
 
 def test_parse_falabella_lines_handles_multiline_payments_and_duplicates():
@@ -1442,6 +1430,68 @@ def test_budget_inclusion_metadata_and_transactions_scope_filter(client: TestCli
         "Transf. para Consulta Psicologo": "gasto_fijo",
         "ODONTOLOGIA TEST": "cuota",
     }
+
+
+def test_cmr_disappeared_pending_preauth_is_cleaned_up_on_reupload(client: TestClient):
+    """Pre-autorizaciones (*) desaparecidas en una cartola más reciente del mismo ciclo se eliminan automáticamente."""
+    first_pdf_lines = [
+        "18 de diciembre de 2026",
+        "Número de tarjeta ******0000",
+        "Próxima Facturación 29/12/2026",
+        "FECHA DESCRIPCIÓN TITULAR/ADICIONAL MONTO CUOTAS PENDIENTES VALOR CUOTA",
+        "14/12/2026 COMPRA DLUberRides* Titular $3.555 0 $3.555",
+        "15/12/2026 COMPRA UNIMARC CENTRO* Titular $5.000 0 $5.000",
+        "16/12/2026 COMPRA COPEC VITACURA* Titular $12.000 0 $12.000",
+    ]
+    stmt1 = parse_falabella_lines(first_pdf_lines)
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt1):
+        r1 = client.post("/api/uploads/pdf", files={"file": ("cmr-2026-12-18.pdf", b"%PDF-1.4", "application/pdf")})
+    assert r1.status_code == 200
+    assert r1.json()["inserted_rows"] == 3
+    assert r1.json()["deleted_rows"] == 0
+
+    # Transacción manual en el mismo ciclo con '*' en la descripción: nunca debe eliminarse
+    r_manual = client.post(
+        "/api/transactions/manual",
+        json={
+            "account_type": "credit_cmr",
+            "purchase_date": "2026-12-14",
+            "description": "GASTO MANUAL*",
+            "monto": 1000,
+            "tx_type": "gasto",
+        },
+    )
+    assert r_manual.status_code == 200
+
+    # Segunda cartola del mismo ciclo (23/12):
+    # - COMPRA DLUberRides* ($3.555) desaparece (reversada/expirada)
+    # - COMPRA UNIMARC CENTRO* se confirma sin '*'
+    # - COMPRA COPEC VITACURA* sigue pendiente con '*'
+    second_pdf_lines = [
+        "23 de diciembre de 2026",
+        "Número de tarjeta ******0000",
+        "Próxima Facturación 29/12/2026",
+        "FECHA DESCRIPCIÓN TITULAR/ADICIONAL MONTO CUOTAS PENDIENTES VALOR CUOTA",
+        "15/12/2026 COMPRA UNIMARC CENTRO Titular $5.000 0 $5.000",
+        "16/12/2026 COMPRA COPEC VITACURA* Titular $12.000 0 $12.000",
+    ]
+    stmt2 = parse_falabella_lines(second_pdf_lines)
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt2):
+        r2 = client.post("/api/uploads/pdf", files={"file": ("cmr-2026-12-23.pdf", b"%PDF-1.4", "application/pdf")})
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert d2["updated_rows"] == 1
+    assert d2["skipped_rows"] == 1
+    assert d2["deleted_rows"] == 1
+
+    txs = client.get("/api/transactions?month=2026-12").json()
+    raw_descs = {t["description_raw"] for t in txs}
+    assert "COMPRA DLUberRides*" not in raw_descs
+    assert raw_descs == {"COMPRA UNIMARC CENTRO", "COMPRA COPEC VITACURA*", "GASTO MANUAL*"}
+
+    # El total del ciclo debe cuadrar sin el cobro fantasma: 5.000 + 12.000 + 1.000 = 18.000
+    summary = client.get("/api/analytics/summary?month=2026-12").json()
+    assert summary["kpis"]["own_spent"] == 18000
 
 
 

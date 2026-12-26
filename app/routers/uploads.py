@@ -214,6 +214,66 @@ def _is_fuzzy_amount_compatible(existing_monto: int, incoming_monto: int, base_d
     return False
 
 
+def _cleanup_stale_pending_cmr_transactions(
+    conn,
+    *,
+    resolved_card_id: int | None,
+    billing_cycle: str | None,
+    statement_date: str | None,
+    upload_id: int,
+    consumed_db_ids: set[int],
+) -> int:
+    """
+    Elimina pre-autorizaciones pendientes (*) de uploads previos del mismo
+    (credit_card_id, billing_cycle) que desaparecieron en la cartola más reciente.
+    No elimina si se está re-subiendo un PDF más antiguo que otro ya cargado.
+    """
+    if not statement_date or not billing_cycle:
+        return 0
+
+    newer_upload = conn.execute(
+        """
+        SELECT 1 FROM uploads
+        WHERE account_type = 'credit_cmr'
+          AND credit_card_id IS ?
+          AND billing_cycle = ?
+          AND id != ?
+          AND statement_date IS NOT NULL
+          AND statement_date > ?
+        LIMIT 1
+        """,
+        (resolved_card_id, billing_cycle, upload_id, statement_date),
+    ).fetchone()
+    if newer_upload:
+        return 0
+
+    candidates = conn.execute(
+        """
+        SELECT id, description_raw
+        FROM transactions
+        WHERE account_type = 'credit_cmr'
+          AND credit_card_id IS ?
+          AND billing_cycle = ?
+          AND upload_id IS NOT NULL
+          AND upload_id != ?
+          AND purchase_date <= ?
+        """,
+        (resolved_card_id, billing_cycle, upload_id, statement_date),
+    ).fetchall()
+
+    stale_ids = [
+        row["id"]
+        for row in candidates
+        if row["id"] not in consumed_db_ids and _is_pending_star_desc(row["description_raw"])
+    ]
+    if not stale_ids:
+        return 0
+
+    placeholders = ",".join("?" for _ in stale_ids)
+    conn.execute(f"DELETE FROM transactions WHERE id IN ({placeholders})", stale_ids)
+    return len(stale_ids)
+
+
 @router.post("/api/uploads/pdf")
 async def upload_pdf(
     file: UploadFile = File(...),
@@ -742,6 +802,15 @@ async def upload_pdf(
                 "categorized_by": cat_by_val,
             })
 
+        deleted_rows = _cleanup_stale_pending_cmr_transactions(
+            conn,
+            resolved_card_id=resolved_card_id,
+            billing_cycle=statement.billing_cycle,
+            statement_date=statement.statement_date,
+            upload_id=upload_id,
+            consumed_db_ids=consumed_db_ids,
+        )
+
         conn.execute(
             """
             UPDATE uploads
@@ -763,6 +832,7 @@ async def upload_pdf(
         "inserted_rows": inserted_rows,
         "updated_rows": updated_rows,
         "skipped_rows": skipped_rows,
+        "deleted_rows": deleted_rows,
         "uncategorized_new": uncategorized_new,
         "new_items": new_items,
     }
