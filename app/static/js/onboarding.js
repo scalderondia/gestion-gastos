@@ -234,11 +234,21 @@ function renderSummary() {
   const acctDetail = draftState.account_type === "credit_card"
     ? `${draftState.account_name || "Tarjeta"} (${draftState.bank || "Banco"})`
     : acctLabels[draftState.account_type] || draftState.account_type;
-  sumEl.innerHTML = `
-    <div><strong>Espacio:</strong> ${draftState.workspace_name} (${typeLabels[draftState.workspace_type] || "Personal"})</div>
-    <div><strong>Moneda:</strong> ${draftState.default_currency}</div>
-    <div><strong>Cuenta inicial:</strong> ${acctDetail}</div>
-  `;
+  const rows = [
+    ["Espacio:", `${draftState.workspace_name} (${typeLabels[draftState.workspace_type] || "Personal"})`],
+    ["Moneda:", String(draftState.default_currency || "")],
+    ["Cuenta inicial:", acctDetail],
+  ];
+
+  sumEl.textContent = "";
+  for (const [label, value] of rows) {
+    const row = document.createElement("div");
+    const strong = document.createElement("strong");
+    strong.textContent = label;
+    row.appendChild(strong);
+    row.appendChild(document.createTextNode(` ${value}`));
+    sumEl.appendChild(row);
+  }
 }
 
 function readDraftFromDom() {

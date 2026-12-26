@@ -66,6 +66,12 @@ def test_playwright_dashboard_smoke(live_server):
         
         # Check that dashboard month select appears
         page.wait_for_selector("#dashMonthSelect", timeout=5000)
+
+        # Dismiss onboarding wizard shown on fresh DB
+        onboarding_overlay = page.locator("#onboardingOverlay")
+        onboarding_overlay.wait_for(state="visible", timeout=5000)
+        page.locator("#onboardingSkipBtn").click()
+        onboarding_overlay.wait_for(state="hidden", timeout=5000)
         
         # Click Transactions tab and verify URL hash and view change
         tx_tab = page.locator("button[data-tab='transactions']")
