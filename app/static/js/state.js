@@ -30,6 +30,11 @@ export function writePref(key, value) {
 
 export const state = {
   tab: "dashboard",
+  auth: {
+    enabled: false,
+    registrationOpen: true,
+    user: null,
+  },
   categories: [],
   creditCards: [],
   dash: {

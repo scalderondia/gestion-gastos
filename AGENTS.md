@@ -10,13 +10,14 @@ Guía rápida del repositorio para agentes y subagentes. Léela primero antes de
   - `app/routers/`: routers FastAPI (`settings.py`, `uploads.py`, `transactions.py`, `categories.py`, `analytics.py`, `projections.py`).
   - `app/db.py`: conexión SQLite (`GASTOS_DB_PATH`) y `SCHEMA_SQL` base.
   - `app/pg.py`: capa PostgreSQL opt-in (`DATABASE_URL`, `pg_conn(user_id)` con RLS). `alembic/`: esquema PG (0001 baseline, 0002 RLS).
+  - `app/migrate_sqlite_to_pg.py`: migración determinista y atómica de SQLite → PostgreSQL (multi-tenant, validación pre-flight y paridad SHA-256).
   - `app/migrations.py`: migraciones incrementales no destructivas (`CURRENT_SCHEMA_VERSION = 6`).
   - `app/projections.py`: proyección de cuotas y cupo usado (soporta `credit_card_id` + histórico `credit_cmr`).
   - `app/analytics.py`: matriz de categorías (`category-matrix`) y patrimonio neto (`net-worth`).
   - `app/categorizer.py`, `app/seed_data.py`: categorización y datos iniciales.
 - **Parsers:**
-  - `app/pdf_parser.py`: cartolas de tarjeta de crédito (`pdfplumber`).
-  - `app/debit_parser.py`: cartolas de débito.
+  - `app/parsers/`: arquitectura extensible multi-banco (`base.py`, `registry.py`, `falabella_cmr.py`, `falabella_debit.py`).
+  - `app/pdf_parser.py` y `app/debit_parser.py`: shims de compatibilidad hacia `app/parsers/`.
 - **Frontend (Vanilla HTML/CSS/JS, sin build step):**
   - `app/static/index.html`, `app/static/styles.css` y ES Modules nativos en `app/static/js/` (entrada `main.js`; `state.js`, `utils.js`, `navigation.js`, `selects.js`, `dashboard.js`, `history.js`, `matrix.js`, `transactions.js`, `projections.js`, `plans.js`, `rules.js`, `settings.js`). Al cambiar JS, subir `?v=` del `<script type="module">` en `index.html`.
 - **Tests:**

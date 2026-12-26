@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.analytics import suggest_rules_from_manual
+from app.auth import require_auth
 from app.categorizer import apply_rules_to_existing
 from app.db import get_conn
 from app.schemas import (
@@ -16,7 +17,7 @@ from app.schemas import (
     SubcategoryCreate,
 )
 
-router = APIRouter(tags=["categories", "rules", "budgets"])
+router = APIRouter(tags=["categories", "rules", "budgets"], dependencies=[Depends(require_auth)])
 
 
 @router.get("/api/categories")

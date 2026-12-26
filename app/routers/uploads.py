@@ -3,35 +3,69 @@ from __future__ import annotations
 from datetime import date
 import hashlib
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
+from app.auth import require_auth
 from app.categorizer import match_transaction
 from app.db import backup_database, get_conn
 from app.debit_parser import parse_falabella_debit_pdf
 from app.helpers import _resolve_credit_card_id
+from app.parsers import PasswordProtectedPDFError, UnsupportedStatementError, default_registry
 from app.pdf_parser import make_dedup_key, parse_falabella_pdf
 from app.projections import resolve_salary_billing_cycle
 
-router = APIRouter(tags=["uploads"])
+router = APIRouter(tags=["uploads"], dependencies=[Depends(require_auth)])
 
 
 def _detect_pdf_account_type(content: bytes, password: str | None = None) -> str:
     """Detecta automáticamente si el PDF corresponde a Tarjeta CMR o Cuenta Corriente."""
-    import io
-    import pdfplumber
-
     try:
-        with pdfplumber.open(io.BytesIO(content), password=password or "") as pdf:
-            txt = (pdf.pages[0].extract_text(layout=False) or "").upper() if pdf.pages else ""
+        parser = default_registry.detect(content, password=password)
+        return parser.account_type
     except Exception:
         return "credit_cmr"
 
-    if "CARTOLA DE MOVIMIENTOS" in txt or "CUENTA CORRIENTE" in txt or "CUENTA VISTA" in txt:
-        if "CARGO" in txt and "ABONO" in txt:
-            return "debit_checking"
-    if "CARGO" in txt and "ABONO" in txt and "SALDO" in txt and "CUOTAS PENDIENTES" not in txt:
-        return "debit_checking"
-    return "credit_cmr"
+
+def _resolve_pdf_parser(
+    content: bytes,
+    *,
+    filename: str,
+    password: str | None = None,
+    parser_id: str | None = None,
+    bank_id: str | None = None,
+):
+    if parser_id:
+        try:
+            return default_registry.get(parser_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=400, detail=f"Parser desconocido: {parser_id}") from exc
+
+    try:
+        ctx = default_registry.build_context(content, filename=filename, password=password)
+    except PasswordProtectedPDFError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="El PDF está protegido con contraseña. Ingresa tu clave (ej. RUT sin puntos ni guion) e intenta nuevamente.",
+        ) from exc
+
+    if ctx.pdf_read_error is None:
+        try:
+            return default_registry.detect(
+                content,
+                filename=filename,
+                password=password,
+                bank_id=bank_id,
+                ctx=ctx,
+            )
+        except UnsupportedStatementError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="No se reconoció el formato de la cartola. Verifica que corresponda a un banco y formato soportado.",
+            ) from exc
+
+    detected = _detect_pdf_account_type(content, password=password)
+    fallback_id = "falabella_debit_checking" if detected == "debit_checking" else "falabella_cmr_credit"
+    return default_registry.get(fallback_id)
 
 
 def _ingest_debit_statement(conn, filename: str, statement) -> dict:
@@ -279,35 +313,33 @@ async def upload_pdf(
     file: UploadFile = File(...),
     password: str | None = Form(default=None),
     credit_card_id: int | None = Form(default=None),
+    parser_id: str | None = Form(default=None),
+    bank_id: str | None = Form(default=None),
 ):
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="El archivo debe ser un PDF (.pdf).")
 
     content = await file.read()
-    detected = _detect_pdf_account_type(content, password=password)
-
-    if detected == "debit_checking":
-        try:
-            debit_stmt = parse_falabella_debit_pdf(content, password=password)
-        except Exception as exc:
-            msg = str(exc)
-            if "password" in msg.lower() or "encrypted" in msg.lower():
-                raise HTTPException(
-                    status_code=400,
-                    detail="El PDF está protegido con contraseña. Ingresa tu clave e intenta nuevamente.",
-                ) from exc
-            raise HTTPException(status_code=400, detail=f"No se pudo leer el PDF de débito: {msg}") from exc
-        if not debit_stmt.transactions:
-            raise HTTPException(
-                status_code=422,
-                detail="No se detectaron movimientos en la cartola de Cuenta Corriente.",
-            )
-        backup_database(reason="pre_upload_debit")
-        with get_conn() as conn:
-            return _ingest_debit_statement(conn, file.filename, debit_stmt)
+    parser = _resolve_pdf_parser(
+        content,
+        filename=file.filename,
+        password=password,
+        parser_id=parser_id,
+        bank_id=bank_id,
+    )
 
     try:
-        statement = parse_falabella_pdf(content, password=password)
+        if parser.parser_id == "falabella_debit_checking":
+            statement = parse_falabella_debit_pdf(content, password=password)
+        elif parser.parser_id == "falabella_cmr_credit":
+            statement = parse_falabella_pdf(content, password=password)
+        else:
+            statement = parser.parse(content, password=password, filename=file.filename)
+    except PasswordProtectedPDFError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="El PDF está protegido con contraseña. Ingresa tu clave (ej. RUT sin puntos ni guion) e intenta nuevamente.",
+        ) from exc
     except Exception as exc:
         msg = str(exc)
         if "password" in msg.lower() or "encrypted" in msg.lower():
@@ -315,7 +347,25 @@ async def upload_pdf(
                 status_code=400,
                 detail="El PDF está protegido con contraseña. Ingresa tu clave (ej. RUT sin puntos ni guion) e intenta nuevamente.",
             ) from exc
-        raise HTTPException(status_code=400, detail=f"No se pudo leer el PDF: {msg}") from exc
+        prefix = (
+            "No se pudo leer el PDF de débito"
+            if parser.account_type == "debit_checking"
+            else "No se pudo leer el PDF"
+        )
+        raise HTTPException(status_code=400, detail=f"{prefix}: {msg}") from exc
+
+    if parser.account_type == "debit_checking":
+        if not statement.transactions:
+            raise HTTPException(
+                status_code=422,
+                detail="No se detectaron movimientos en la cartola de Cuenta Corriente.",
+            )
+        backup_database(reason="pre_upload_debit")
+        with get_conn() as conn:
+            result = _ingest_debit_statement(conn, file.filename, statement)
+        result["parser_id"] = getattr(statement, "parser_id", None) or parser.parser_id
+        result["bank_id"] = getattr(statement, "bank_id", None) or parser.bank_id
+        return result
 
     if not statement.transactions:
         raise HTTPException(
@@ -823,6 +873,8 @@ async def upload_pdf(
     return {
         "upload_id": upload_id,
         "filename": file.filename,
+        "parser_id": getattr(statement, "parser_id", None) or parser.parser_id,
+        "bank_id": getattr(statement, "bank_id", None) or parser.bank_id,
         "statement_date": statement.statement_date,
         "next_billing_date": statement.next_billing_date,
         "billing_cycle": statement.billing_cycle,
@@ -836,6 +888,11 @@ async def upload_pdf(
         "uncategorized_new": uncategorized_new,
         "new_items": new_items,
     }
+
+
+@router.get("/api/parsers")
+def list_parsers():
+    return [p.describe() for p in default_registry.list_parsers()]
 
 
 @router.get("/api/uploads")
@@ -872,4 +929,7 @@ async def upload_debit_pdf(
 
     backup_database(reason="pre_upload_debit")
     with get_conn() as conn:
-        return _ingest_debit_statement(conn, file.filename, statement)
+        result = _ingest_debit_statement(conn, file.filename, statement)
+    result["parser_id"] = getattr(statement, "parser_id", None) or "falabella_debit_checking"
+    result["bank_id"] = getattr(statement, "bank_id", None) or "falabella"
+    return result

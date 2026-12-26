@@ -5,9 +5,10 @@ from collections import defaultdict
 from datetime import date as _date, datetime as _dt
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from app.analytics import compute_month_pacing, compute_net_worth
+from app.auth import require_auth
 from app.db import get_conn
 from app.helpers import (
     _has_fixed_psicologo,
@@ -23,7 +24,7 @@ from app.projections import (
 )
 from app.schemas import AccountFilter
 
-router = APIRouter(tags=["analytics"])
+router = APIRouter(tags=["analytics"], dependencies=[Depends(require_auth)])
 
 
 def _get_duplicate_installment_ids_for_monto(conn) -> set[int]:

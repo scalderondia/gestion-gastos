@@ -167,6 +167,28 @@ CREATE TABLE IF NOT EXISTS monthly_category_budgets (
     PRIMARY KEY (month, category_id)
 );
 
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    display_name TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    family_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    user_agent TEXT,
+    ip_address TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_tx_purchase_month ON transactions(purchase_month);
 CREATE INDEX IF NOT EXISTS idx_tx_billing_cycle ON transactions(billing_cycle);
 CREATE INDEX IF NOT EXISTS idx_tx_type ON transactions(tx_type);

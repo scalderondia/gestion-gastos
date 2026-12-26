@@ -1,0 +1,532 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import uuid
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from app.db import get_conn, init_db
+from app.migrations import migrate
+from app.seed_data import seed_initial_data
+
+ROOT = Path(__file__).resolve().parent.parent
+TEST_DB_URL = os.environ.get("TEST_DATABASE_URL")
+pg_only = pytest.mark.skipif(not TEST_DB_URL, reason="TEST_DATABASE_URL not set")
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _create_populated_sqlite(db_path: Path, id_offset: int = 0) -> None:
+    """Create a rich temporary SQLite DB covering all 11 tables and edge cases."""
+    init_db(db_path)
+    seed_initial_data(db_path)
+    migrate(db_path)
+
+    with get_conn(db_path) as conn:
+        # Optionally shift all existing IDs if testing ID-independent digest / multi-tenant
+        if id_offset:
+            # Clear seeded rows and insert deterministic shifted rows
+            conn.execute("DELETE FROM monthly_category_budgets")
+            conn.execute("DELETE FROM pending_items")
+            conn.execute("DELETE FROM fixed_expenses")
+            conn.execute("DELETE FROM transactions")
+            conn.execute("DELETE FROM uploads")
+            conn.execute("DELETE FROM credit_cards")
+            conn.execute("DELETE FROM rules")
+            conn.execute("DELETE FROM subcategories")
+            conn.execute("DELETE FROM categories")
+
+            conn.execute(
+                "INSERT INTO categories (id, name, color, monthly_budget, sort_order) VALUES (?, ?, ?, ?, ?)",
+                (1 + id_offset, "Alimentación", "#10b981", 250000, 1),
+            )
+            conn.execute(
+                "INSERT INTO categories (id, name, color, monthly_budget, sort_order) VALUES (?, ?, ?, ?, ?)",
+                (2 + id_offset, "Transporte", "#06b6d4", 80000, 2),
+            )
+            conn.execute(
+                "INSERT INTO subcategories (id, category_id, name) VALUES (?, ?, ?)",
+                (10 + id_offset, 1 + id_offset, "Supermercado"),
+            )
+            conn.execute(
+                "INSERT INTO rules (id, pattern, match_type, titular_filter, tx_type, category_id, subcategory_id, priority, exclude_from_summary, created_at) "
+                "VALUES (?, ?, 'contains', 'all', 'gasto', ?, ?, 5, 0, '2026-01-10 10:00:00')",
+                (20 + id_offset, "JUMBO", 1 + id_offset, 10 + id_offset),
+            )
+            cat_id = 1 + id_offset
+            sub_id = 10 + id_offset
+            rule_id = 20 + id_offset
+        else:
+            cat_id = conn.execute("SELECT id FROM categories ORDER BY id ASC LIMIT 1").fetchone()[0]
+            sub_id = conn.execute(
+                "SELECT id FROM subcategories WHERE category_id = ? ORDER BY id ASC LIMIT 1", (cat_id,)
+            ).fetchone()[0]
+            rule_row = conn.execute("SELECT id FROM rules ORDER BY id ASC LIMIT 1").fetchone()
+            if rule_row:
+                rule_id = rule_row[0]
+            else:
+                conn.execute(
+                    "INSERT INTO rules (pattern, match_type, titular_filter, tx_type, category_id, subcategory_id, priority, exclude_from_summary, created_at) "
+                    "VALUES ('JUMBO', 'contains', 'all', 'gasto', ?, ?, 5, 0, '2026-01-10 10:00:00')",
+                    (cat_id, sub_id),
+                )
+                rule_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+        card_id = 30 + id_offset if id_offset else None
+        if card_id:
+            conn.execute(
+                "INSERT INTO credit_cards (id, name, bank, last4, credit_limit, billing_day, due_day, color, is_active, created_at) "
+                "VALUES (?, 'CMR Visa', 'Falabella', '4321', 2000000, 20, 5, '#ef4444', 1, '2026-01-01 00:00:00')",
+                (card_id,),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO credit_cards (name, bank, last4, credit_limit, billing_day, due_day, color, is_active, created_at) "
+                "VALUES ('CMR Visa', 'Falabella', '4321', 2000000, 20, 5, '#ef4444', 1, '2026-01-01 00:00:00')"
+            )
+            card_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+        upload_1 = 40 + id_offset if id_offset else None
+        if upload_1:
+            conn.execute(
+                "INSERT INTO uploads (id, filename, account_type, credit_card_id, statement_date, next_billing_date, billing_cycle, card_last4, saldo_disponible, total_rows, inserted_rows, updated_rows, skipped_rows, uploaded_at) "
+                "VALUES (?, 'cmr_2026_02.pdf', 'credit_cmr', ?, '2026-02-20', '', '2026-02', '4321', NULL, 2, 2, 0, 0, '2026-02-21 15:30:00')",
+                (upload_1, card_id),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO uploads (filename, account_type, credit_card_id, statement_date, next_billing_date, billing_cycle, card_last4, saldo_disponible, total_rows, inserted_rows, updated_rows, skipped_rows, uploaded_at) "
+                "VALUES ('cmr_2026_02.pdf', 'credit_cmr', ?, '2026-02-20', '', '2026-02', '4321', NULL, 2, 2, 0, 0, '2026-02-21 15:30:00')",
+                (card_id,),
+            )
+            upload_1 = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+        # Transactions:
+        # 1) Credit card tx linked to card_id
+        # 2) Legacy credit_cmr tx with credit_card_id IS NULL
+        # 3) Debit checking income tx with credit_card_id IS NULL and Spanish UTF-8 notes
+        txs = [
+            (
+                "dedup-1", 1, "credit_cmr", "2026-02-15", "2026-02", "2026-02",
+                "JUMBO COSTANERA", "Jumbo Costanera", "Titular", 45990, None, 0, 3, 15330,
+                "gasto", cat_id, sub_id, None, "Compra mensual café & té", 0, "rule", rule_id, upload_1, card_id,
+                "2026-02-15 18:00:00", "2026-02-15 18:00:00",
+            ),
+            (
+                "dedup-2", 1, "credit_cmr", "2026-02-16", "2026-02", "2026-02",
+                "FARMACIA AHUMADA", "Farmacia Ahumada", "Adicional", 12500, None, 0, 0, 12500,
+                "terceros", cat_id, None, "Mamá", "Reembolso pendiente ñandú", 1, "manual", None, None, None,
+                "2026-02-16 12:00:00", "2026-02-17 09:00:00",
+            ),
+            (
+                "dedup-3", 1, "debit_checking", "2026-02-01", "2026-02", "2026-02",
+                "ABONO SUELDO", "Abono Sueldo", "Titular", 1500000, 2100000, 1, 0, 0,
+                "ingreso", None, None, None, "Sueldo líquido", 0, "uncategorized", None, None, None,
+                "2026-02-01 08:30:00", "2026-02-01 08:30:00",
+            ),
+        ]
+        for idx, tx in enumerate(txs):
+            if id_offset:
+                conn.execute(
+                    "INSERT INTO transactions (id, dedup_key, occurrence_index, account_type, purchase_date, purchase_month, billing_cycle, "
+                    "description_raw, description_clean, titular_adicional, monto, saldo, is_income, cuotas_pendientes, valor_cuota, tx_type, "
+                    "category_id, subcategory_id, third_party_name, notes, exclude_from_summary, categorized_by, rule_id, upload_id, credit_card_id, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (50 + id_offset + idx, *tx),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO transactions (dedup_key, occurrence_index, account_type, purchase_date, purchase_month, billing_cycle, "
+                    "description_raw, description_clean, titular_adicional, monto, saldo, is_income, cuotas_pendientes, valor_cuota, tx_type, "
+                    "category_id, subcategory_id, third_party_name, notes, exclude_from_summary, categorized_by, rule_id, upload_id, credit_card_id, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    tx,
+                )
+
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('debit_balance', '600000')"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('emergency_fund', '3000000')"
+        )
+        conn.execute(
+            "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, active_months, notes) "
+            "VALUES ('Arriendo', 550000, 'expense', 1, NULL, 'Mensual')"
+        )
+        conn.execute(
+            "INSERT INTO pending_items (month, name, amount, direction, is_done, settled_month, notes) "
+            "VALUES ('2026-02', 'Cobro Mamá', 12500, 'receivable', 0, NULL, 'Farmacia')"
+        )
+        conn.execute(
+            "INSERT INTO pending_items (month, name, amount, direction, is_done, settled_month, notes) "
+            "VALUES ('2026-02', 'Luz Enel', 32000, 'payable', 1, '2026-02', 'Pagado')"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO projection_partner_incomes (month, amount) VALUES ('2026-02', 400000)"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO monthly_category_budgets (month, category_id, budget, updated_at) "
+            "VALUES ('2026-02', ?, 280000, '2026-02-05 11:00:00')",
+            (cat_id,),
+        )
+
+
+# ---------------- Unit Tests (no PostgreSQL required) ----------------
+
+def test_type_parsers_and_validation():
+    from app.migrate_sqlite_to_pg import (
+        DataValidationError,
+        parse_sqlite_bool,
+        parse_sqlite_date,
+        parse_sqlite_timestamptz,
+        validate_int_range,
+        validate_text_no_nul,
+    )
+
+    assert parse_sqlite_bool(1, default=False) is True
+    assert parse_sqlite_bool(0, default=True) is False
+    assert parse_sqlite_bool("1", default=False) is True
+    assert parse_sqlite_bool("0", default=True) is False
+    assert parse_sqlite_bool(True, default=False) is True
+    assert parse_sqlite_bool(None, default=True) is True
+    with pytest.raises(DataValidationError):
+        parse_sqlite_bool("yes", default=False, table="rules", row_id=1, column="exclude_from_summary")
+
+    assert parse_sqlite_date("2026-03-15", nullable=False) == date(2026, 3, 15)
+    assert parse_sqlite_date("", nullable=True) is None
+    assert parse_sqlite_date("   ", nullable=True) is None
+    assert parse_sqlite_date(None, nullable=True) is None
+    with pytest.raises(DataValidationError):
+        parse_sqlite_date("", nullable=False, table="transactions", row_id=7, column="purchase_date")
+    with pytest.raises(DataValidationError):
+        parse_sqlite_date("15-03-2026", nullable=True, table="uploads", row_id=2, column="statement_date")
+
+    assert parse_sqlite_timestamptz("2026-03-15 12:34:56") == datetime(2026, 3, 15, 12, 34, 56, tzinfo=timezone.utc)
+    assert parse_sqlite_timestamptz("2026-03-15T12:34:56Z") == datetime(2026, 3, 15, 12, 34, 56, tzinfo=timezone.utc)
+    assert parse_sqlite_timestamptz("2026-03-15T12:34:56+00:00") == datetime(2026, 3, 15, 12, 34, 56, tzinfo=timezone.utc)
+    with pytest.raises(DataValidationError):
+        parse_sqlite_timestamptz(None, table="rules", row_id=1, column="created_at")
+
+    assert validate_int_range(42, bits=32, nullable=False) == 42
+    assert validate_int_range(None, bits=32, nullable=True) is None
+    with pytest.raises(DataValidationError):
+        validate_int_range(2**31, bits=32, nullable=False, table="categories", row_id=1, column="sort_order")
+    assert validate_int_range(2**40, bits=64, nullable=False) == 2**40
+    with pytest.raises(DataValidationError):
+        validate_int_range(2**63, bits=64, nullable=False, table="transactions", row_id=1, column="monto")
+
+    assert validate_text_no_nul("Café ñandú", nullable=False) == "Café ñandú"
+    assert validate_text_no_nul(None, nullable=True) is None
+    with pytest.raises(DataValidationError) as exc:
+        validate_text_no_nul("bad\x00text", nullable=False, table="transactions", row_id=9, column="notes")
+    assert "transactions" in str(exc.value) and "notes" in str(exc.value)
+
+
+def test_derive_user_uuid_is_deterministic():
+    from app.migrate_sqlite_to_pg import derive_user_uuid
+
+    u1 = derive_user_uuid("  User@Example.COM ")
+    u2 = derive_user_uuid("user@example.com")
+    u3 = derive_user_uuid("other@example.com")
+    assert u1 == u2
+    assert u1 != u3
+    assert u1.version == 5
+
+
+def test_extract_snapshot_full_and_read_only(tmp_path):
+    from app.migrate_sqlite_to_pg import TABLES, compute_snapshot_summary, extract_sqlite_snapshot
+
+    db_path = tmp_path / "source.db"
+    _create_populated_sqlite(db_path)
+    before_hash = _sha256_file(db_path)
+
+    snap = extract_sqlite_snapshot(db_path)
+    summary = compute_snapshot_summary(snap)
+
+    assert set(snap.tables.keys()) == set(TABLES)
+    assert summary.counts["transactions"] == 3
+    assert summary.counts["credit_cards"] == 2
+    assert summary.counts["uploads"] == 1
+    assert summary.counts["monthly_category_budgets"] == 1
+    assert summary.tx_null_credit_card_count == 2
+    assert summary.tx_income_count == 1
+    assert summary.tx_exclude_count == 1
+    assert summary.tx_monto_sum == 45990 + 12500 + 1500000
+    assert _sha256_file(db_path) == before_hash
+
+
+def test_extract_empty_and_init_only_sqlite(tmp_path):
+    from app.migrate_sqlite_to_pg import TABLES, compute_snapshot_summary, extract_sqlite_snapshot
+
+    db_path = tmp_path / "empty_init.db"
+    init_db(db_path)  # user_version = 0, 0 rows in all 11 tables
+
+    snap = extract_sqlite_snapshot(db_path)
+    summary = compute_snapshot_summary(snap)
+    for t in TABLES:
+        assert summary.counts[t] == 0
+
+
+def test_extract_rejects_outdated_schema(tmp_path):
+    from app.migrate_sqlite_to_pg import SchemaValidationError, extract_sqlite_snapshot
+
+    db_path = tmp_path / "old.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT)")
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(SchemaValidationError):
+        extract_sqlite_snapshot(db_path)
+
+
+def test_extract_dangling_fk_handling(tmp_path):
+    from app.migrate_sqlite_to_pg import ForeignKeyIntegrityError, extract_sqlite_snapshot
+
+    db_path = tmp_path / "dangling.db"
+    _create_populated_sqlite(db_path)
+
+    # Disable FK checks briefly to inject dangling nullable and hard FKs
+    raw = sqlite3.connect(str(db_path))
+    raw.execute("PRAGMA foreign_keys = OFF;")
+    raw.execute("UPDATE transactions SET rule_id = 999999 WHERE dedup_key = 'dedup-1'")
+    raw.commit()
+    raw.close()
+
+    with pytest.raises(ForeignKeyIntegrityError):
+        extract_sqlite_snapshot(db_path, nullify_orphans=False)
+
+    snap = extract_sqlite_snapshot(db_path, nullify_orphans=True)
+    assert snap.nullified_orphans == 1
+    tx1 = [r for r in snap.tables["transactions"] if r["dedup_key"] == "dedup-1"][0]
+    assert tx1["rule_id"] is None
+
+    # Hard NOT NULL FK must still fail even with nullify_orphans=True
+    raw = sqlite3.connect(str(db_path))
+    raw.execute("PRAGMA foreign_keys = OFF;")
+    raw.execute("UPDATE subcategories SET category_id = 888888 WHERE id = (SELECT MIN(id) FROM subcategories)")
+    raw.commit()
+    raw.close()
+
+    with pytest.raises(ForeignKeyIntegrityError):
+        extract_sqlite_snapshot(db_path, nullify_orphans=True)
+
+
+def test_canonical_digest_id_independent_and_sensitive(tmp_path):
+    from app.migrate_sqlite_to_pg import compute_snapshot_summary, extract_sqlite_snapshot
+
+    db_a = tmp_path / "a.db"
+    db_b = tmp_path / "b.db"
+    _create_populated_sqlite(db_a, id_offset=10)
+    _create_populated_sqlite(db_b, id_offset=500)
+
+    sum_a = compute_snapshot_summary(extract_sqlite_snapshot(db_a))
+    sum_b = compute_snapshot_summary(extract_sqlite_snapshot(db_b))
+    assert sum_a == sum_b
+
+    # Mutate 1 peso in db_b -> digest and aggregate must change
+    with get_conn(db_b) as conn:
+        conn.execute("UPDATE transactions SET monto = monto + 1 WHERE dedup_key = 'dedup-1'")
+    sum_b_mod = compute_snapshot_summary(extract_sqlite_snapshot(db_b))
+    assert sum_a != sum_b_mod
+    assert sum_a.digests["transactions"] != sum_b_mod.digests["transactions"]
+
+
+def test_cli_dry_run_offline_and_arg_validation(tmp_path):
+    from app.migrate_sqlite_to_pg import main
+
+    db_path = tmp_path / "cli.db"
+    _create_populated_sqlite(db_path)
+    report_path = tmp_path / "report.json"
+
+    # Missing user identity -> exit 2
+    assert main(["--sqlite-path", str(db_path), "--dry-run"]) == 2
+    # Bad UUID -> exit 2
+    assert main(["--sqlite-path", str(db_path), "--user-id", "not-a-uuid", "--dry-run"]) == 2
+
+    # Valid offline dry-run with report-json -> exit 0
+    rc = main([
+        "--sqlite-path", str(db_path),
+        "--user-email", "Test@Example.com",
+        "--dry-run",
+        "--report-json", str(report_path),
+    ])
+    assert rc == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["dry_run"] is True
+    assert report["counts"]["transactions"] == 3
+    assert report["user_email"] == "test@example.com"
+
+
+# ---------------- PostgreSQL Integration Tests ----------------
+
+@pytest.fixture()
+def pg_schema(monkeypatch):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine
+
+    monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
+    cfg = Config(str(ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ROOT / "alembic"))
+    command.upgrade(cfg, "head")
+    admin = create_engine(TEST_DB_URL)
+    yield admin
+    command.downgrade(cfg, "base")
+    admin.dispose()
+
+
+@pg_only
+def test_pg_end_to_end_migration_and_rls_isolation(pg_schema, tmp_path):
+    from sqlalchemy import text
+
+    from app.migrate_sqlite_to_pg import MigrationConfig, migrate_sqlite_to_pg
+    from app.pg import pg_conn
+
+    db_path = tmp_path / "full.db"
+    _create_populated_sqlite(db_path)
+
+    report = migrate_sqlite_to_pg(
+        MigrationConfig(
+            sqlite_path=db_path,
+            database_url=TEST_DB_URL,
+            user_email="alice@example.com",
+        )
+    )
+    assert report.committed is True
+    assert report.source_summary == report.target_summary
+    assert report.source_summary.counts["transactions"] == 3
+
+    alice_id = uuid.UUID(report.user_id)
+    bob_id = uuid.uuid4()
+
+    with pg_conn(alice_id, engine=pg_schema) as conn:
+        conn.execute(text("SET LOCAL ROLE gastos_app"))
+        assert conn.execute(text("SELECT COUNT(*) FROM transactions")).scalar_one() == 3
+        null_cards = conn.execute(
+            text("SELECT COUNT(*) FROM transactions WHERE credit_card_id IS NULL")
+        ).scalar_one()
+        assert null_cards == 2
+        note = conn.execute(
+            text("SELECT notes FROM transactions WHERE dedup_key = 'dedup-1'")
+        ).scalar_one()
+        assert note == "Compra mensual café & té"
+
+    with pg_conn(bob_id, engine=pg_schema) as conn:
+        conn.execute(text("SET LOCAL ROLE gastos_app"))
+        assert conn.execute(text("SELECT COUNT(*) FROM transactions")).scalar_one() == 0
+
+    with pg_conn(None, engine=pg_schema) as conn:
+        conn.execute(text("SET LOCAL ROLE gastos_app"))
+        assert conn.execute(text("SELECT COUNT(*) FROM transactions")).scalar_one() == 0
+
+
+@pg_only
+def test_pg_multi_tenant_overlapping_ids_and_replace(pg_schema, tmp_path):
+    from sqlalchemy import text
+
+    from app.migrate_sqlite_to_pg import MigrationConfig, TenantNotEmptyError, migrate_sqlite_to_pg
+    from app.pg import pg_conn
+
+    db_a = tmp_path / "user_a.db"
+    db_b = tmp_path / "user_b.db"
+    _create_populated_sqlite(db_a, id_offset=10)
+    _create_populated_sqlite(db_b, id_offset=10)
+
+    rep_a = migrate_sqlite_to_pg(
+        MigrationConfig(sqlite_path=db_a, database_url=TEST_DB_URL, user_email="a@example.com")
+    )
+    rep_b = migrate_sqlite_to_pg(
+        MigrationConfig(sqlite_path=db_b, database_url=TEST_DB_URL, user_email="b@example.com")
+    )
+    assert rep_a.user_id != rep_b.user_id
+    assert rep_a.source_summary == rep_b.source_summary
+
+    # Re-run without --replace must fail fast
+    with pytest.raises(TenantNotEmptyError):
+        migrate_sqlite_to_pg(
+            MigrationConfig(sqlite_path=db_a, database_url=TEST_DB_URL, user_email="a@example.com")
+        )
+
+    # Modify db_a and re-run with --replace: updates A without touching B
+    with get_conn(db_a) as conn:
+        conn.execute("UPDATE transactions SET monto = 99999 WHERE dedup_key = 'dedup-1'")
+    rep_a2 = migrate_sqlite_to_pg(
+        MigrationConfig(sqlite_path=db_a, database_url=TEST_DB_URL, user_email="a@example.com", replace=True)
+    )
+    assert rep_a2.committed is True
+
+    with pg_conn(rep_a.user_id, engine=pg_schema) as conn:
+        assert conn.execute(text("SELECT monto FROM transactions WHERE dedup_key = 'dedup-1'")).scalar_one() == 99999
+    with pg_conn(rep_b.user_id, engine=pg_schema) as conn:
+        assert conn.execute(text("SELECT monto FROM transactions WHERE dedup_key = 'dedup-1'")).scalar_one() == 45990
+
+
+@pg_only
+def test_pg_rollback_on_verification_mismatch(pg_schema, tmp_path, monkeypatch):
+    from sqlalchemy import text
+
+    from app import migrate_sqlite_to_pg as mod
+    from app.migrate_sqlite_to_pg import MigrationConfig, MigrationVerificationError, migrate_sqlite_to_pg
+    from app.pg import pg_conn
+
+    db_path = tmp_path / "rb.db"
+    _create_populated_sqlite(db_path)
+    uid = uuid.uuid4()
+
+    def _bad_summary(conn, user_id):
+        s = mod.compute_pg_summary_real(conn, user_id) if hasattr(mod, "compute_pg_summary_real") else None
+        raise MigrationVerificationError("Simulated parity failure")
+
+    monkeypatch.setattr(mod, "compute_pg_summary", _bad_summary)
+
+    with pytest.raises(MigrationVerificationError):
+        migrate_sqlite_to_pg(
+            MigrationConfig(
+                sqlite_path=db_path,
+                database_url=TEST_DB_URL,
+                user_id=uid,
+                user_email="rb@example.com",
+            )
+        )
+
+    with pg_conn(uid, engine=pg_schema) as conn:
+        assert conn.execute(text("SELECT COUNT(*) FROM categories")).scalar_one() == 0
+
+
+@pg_only
+def test_pg_preserve_ids_and_sequence_sync(pg_schema, tmp_path):
+    from sqlalchemy import text
+
+    from app.migrate_sqlite_to_pg import MigrationConfig, migrate_sqlite_to_pg
+    from app.pg import pg_conn
+
+    db_path = tmp_path / "preserve.db"
+    _create_populated_sqlite(db_path, id_offset=100)
+
+    rep = migrate_sqlite_to_pg(
+        MigrationConfig(
+            sqlite_path=db_path,
+            database_url=TEST_DB_URL,
+            user_email="preserve@example.com",
+            preserve_ids=True,
+        )
+    )
+    assert rep.committed is True
+
+    with pg_conn(rep.user_id, engine=pg_schema) as conn:
+        cat_ids = [r[0] for r in conn.execute(text("SELECT id FROM categories ORDER BY id")).fetchall()]
+        assert cat_ids == [101, 102]
+        # Next insert without explicit ID must not collide
+        new_id = conn.execute(
+            text("INSERT INTO categories (user_id, name) VALUES (:u, 'Extra') RETURNING id"),
+            {"u": rep.user_id},
+        ).scalar_one()
+        assert new_id > 102

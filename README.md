@@ -57,3 +57,18 @@ TEST_DATABASE_URL=$DATABASE_URL pytest -q tests/test_pg_foundation.py
 
 - Multi-tenant: cada tabla tiene `user_id UUID`; RLS (`ENABLE` + `FORCE`) con política `tenant_isolation` sobre `app.current_user_id`. Use `pg_conn(user_id)`; sin usuario no se ven filas. La app debe conectarse con un rol no superusuario ni dueño (`gastos_app`, creado en la migración 0002; asigne login/contraseña y `GRANT gastos_app TO <login>`).
 - Aviso: el esquema SQLite (`SCHEMA_SQL`) y el de Alembic coexisten y pueden divergir hasta retirar SQLite. Portar consultas a PG es trabajo futuro.
+
+### Migración desde SQLite
+
+Para migrar una base existente (`data/gastos.db`) hacia PostgreSQL de forma determinista y atómica:
+
+```bash
+# 1. Validación previa sin escribir en PostgreSQL (--dry-run)
+python -m app.migrate_sqlite_to_pg --sqlite-path data/gastos.db --user-email usuario@ejemplo.com --dry-run
+
+# 2. Migración completa (requiere DATABASE_URL o --database-url)
+python -m app.migrate_sqlite_to_pg --sqlite-path data/gastos.db --database-url "$DATABASE_URL" --user-email usuario@ejemplo.com
+
+# 3. Reemplazo atómico de un tenant existente (--replace)
+python -m app.migrate_sqlite_to_pg --sqlite-path data/gastos.db --database-url "$DATABASE_URL" --user-email usuario@ejemplo.com --replace
+```

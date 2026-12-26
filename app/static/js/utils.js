@@ -31,8 +31,57 @@ export function toast(msg, isError = false) {
   setTimeout(() => el.remove(), 3800);
 }
 
+let _refreshHandler = null;
+let _unauthorizedHandler = null;
+
+export function registerAuthHandlers({ onRefresh, onUnauthorized } = {}) {
+  _refreshHandler = onRefresh || null;
+  _unauthorizedHandler = onUnauthorized || null;
+}
+
+export function getCookie(name) {
+  const raw = typeof document !== "undefined" ? document.cookie : "";
+  if (!raw) return null;
+  const prefix = `${encodeURIComponent(name)}=`;
+  for (const part of raw.split(";")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return null;
+}
+
+export function buildRequestHeaders(method = "GET", headers = {}) {
+  const out = { ...(headers || {}) };
+  const upper = String(method || "GET").toUpperCase();
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(upper)) {
+    const csrf = getCookie("gg_csrf_token");
+    if (csrf && !out["X-CSRF-Token"]) {
+      out["X-CSRF-Token"] = csrf;
+    }
+  }
+  return out;
+}
+
 export async function api(url, options = {}) {
-  const res = await fetch(url, options);
+  const method = options.method || "GET";
+  const fetchOpts = {
+    credentials: "same-origin",
+    ...options,
+    headers: buildRequestHeaders(method, options.headers),
+  };
+  const res = await fetch(url, fetchOpts);
+  if (res.status === 401 && !url.startsWith("/api/auth/") && !options._retried && _refreshHandler) {
+    const refreshed = await _refreshHandler();
+    if (refreshed) {
+      return api(url, { ...options, _retried: true });
+    }
+    if (_unauthorizedHandler) {
+      _unauthorizedHandler("Sesión expirada. Inicia sesión nuevamente.");
+    }
+    throw new Error("Sesión expirada");
+  }
   if (!res.ok) {
     let detail = `Error ${res.status}`;
     try {

@@ -20,11 +20,14 @@ EXPECTED_ROUTES = {
     (("GET",), "/api/analytics/category-matrix"),
     (("GET",), "/api/analytics/net-worth"),
     (("GET",), "/api/analytics/summary"),
+    (("GET",), "/api/auth/me"),
+    (("GET",), "/api/auth/status"),
     (("GET",), "/api/categories"),
     (("GET",), "/api/credit-cards"),
     (("GET",), "/api/export/transactions.csv"),
     (("GET",), "/api/fixed-expenses"),
     (("GET",), "/api/health"),
+    (("GET",), "/api/parsers"),
     (("GET",), "/api/pending-items"),
     (("GET",), "/api/projections"),
     (("GET",), "/api/rules"),
@@ -40,6 +43,12 @@ EXPECTED_ROUTES = {
     (("PATCH",), "/api/rules/{rule_id}"),
     (("PATCH",), "/api/settings"),
     (("PATCH",), "/api/transactions/{tx_id}"),
+    (("POST",), "/api/auth/change-password"),
+    (("POST",), "/api/auth/login"),
+    (("POST",), "/api/auth/logout"),
+    (("POST",), "/api/auth/logout-all"),
+    (("POST",), "/api/auth/refresh"),
+    (("POST",), "/api/auth/register"),
     (("POST",), "/api/categories"),
     (("POST",), "/api/categories/{cat_id}/subcategories"),
     (("POST",), "/api/credit-cards"),
@@ -59,6 +68,7 @@ EXPECTED_ROUTES = {
 }
 
 ROUTER_MODULES = [
+    "app.routers.auth",
     "app.routers.settings",
     "app.routers.uploads",
     "app.routers.transactions",
@@ -68,8 +78,17 @@ ROUTER_MODULES = [
 ]
 
 
+PARSER_MODULES = [
+    "app.parsers",
+    "app.parsers.base",
+    "app.parsers.registry",
+    "app.parsers.falabella_cmr",
+    "app.parsers.falabella_debit",
+]
+
+
 def test_modular_packages_importable():
-    for mod_name in ["app.schemas", "app.helpers", "app.routers", *ROUTER_MODULES]:
+    for mod_name in ["app.schemas", "app.helpers", "app.routers", *ROUTER_MODULES, *PARSER_MODULES]:
         mod = importlib.import_module(mod_name)
         assert mod is not None
 
