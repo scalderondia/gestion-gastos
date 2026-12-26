@@ -4,7 +4,7 @@ from pathlib import Path
 from app.db import get_conn
 
 
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 8
 
 
 def migrate(db_path: Path | None = None) -> None:
@@ -313,6 +313,38 @@ def migrate(db_path: Path | None = None) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_id ON refresh_tokens(user_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family_id ON refresh_tokens(family_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_refresh_tokens_expires_at ON refresh_tokens(expires_at)")
+
+        # v7 -> v8: R2 object storage metadata on uploads & receipts table
+        cols_up_v8 = {r[1] for r in conn.execute("PRAGMA table_info(uploads)").fetchall()}
+        for col_name, col_type in (
+            ("storage_key", "TEXT"),
+            ("storage_bucket", "TEXT"),
+            ("file_size_bytes", "INTEGER"),
+            ("file_sha256", "TEXT"),
+            ("content_type", "TEXT"),
+        ):
+            if col_name not in cols_up_v8:
+                conn.execute(f"ALTER TABLE uploads ADD COLUMN {col_name} {col_type}")
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS receipts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                transaction_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL,
+                filename TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                file_size_bytes INTEGER NOT NULL,
+                file_sha256 TEXT NOT NULL,
+                storage_key TEXT NOT NULL UNIQUE,
+                storage_bucket TEXT NOT NULL,
+                notes TEXT,
+                uploaded_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_uploads_storage_key ON uploads(storage_key)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_receipts_transaction_id ON receipts(transaction_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_receipts_sha256 ON receipts(file_sha256)")
 
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
