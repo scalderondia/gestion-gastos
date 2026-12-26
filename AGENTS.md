@@ -10,6 +10,7 @@ Guía rápida del repositorio para agentes y subagentes. Léela primero antes de
   - `app/routers/`: routers FastAPI (`settings.py`, `uploads.py`, `transactions.py`, `categories.py`, `analytics.py`, `projections.py`).
   - `app/db.py`: conexión SQLite (`GASTOS_DB_PATH`) y `SCHEMA_SQL` base.
   - `app/pg.py`: capa PostgreSQL opt-in (`DATABASE_URL`, `pg_conn(user_id)` con RLS). `alembic/`: esquema PG (0001 baseline, 0002 RLS).
+  - `app/migrate_sqlite_to_pg.py`: migración determinista y atómica de SQLite → PostgreSQL (multi-tenant, validación pre-flight y paridad SHA-256).
   - `app/migrations.py`: migraciones incrementales no destructivas (`CURRENT_SCHEMA_VERSION = 6`).
   - `app/projections.py`: proyección de cuotas y cupo usado (soporta `credit_card_id` + histórico `credit_cmr`).
   - `app/analytics.py`: matriz de categorías (`category-matrix`) y patrimonio neto (`net-worth`).
