@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -38,17 +37,6 @@ CARD_B_LINES = [
     "FECHA DESCRIPCIÓN TITULAR/ADICIONAL MONTO CUOTAS PENDIENTES VALOR CUOTA",
     "25/11/2026 COMPRA STARBUCKS* Titular $4.500 0 $4.500",
 ]
-
-
-@pytest.fixture()
-def client(tmp_path: Path):
-    db_file = tmp_path / "test_multi_cards.db"
-    os.environ["GASTOS_DB_PATH"] = str(db_file)
-    from app.main import app
-
-    with TestClient(app) as tc:
-        yield tc
-    os.environ.pop("GASTOS_DB_PATH", None)
 
 
 def _create_v5_db(db_file: Path) -> None:

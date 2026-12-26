@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -34,17 +33,6 @@ SAMPLE_LINES = [
     "ELECTRONICA Titular $1.300.000 14 $112.890",
     "Página 1 de 10",
 ]
-
-
-@pytest.fixture()
-def client(tmp_path: Path):
-    db_file = tmp_path / "test_gastos.db"
-    os.environ["GASTOS_DB_PATH"] = str(db_file)
-    from app.main import app
-
-    with TestClient(app) as tc:
-        yield tc
-    os.environ.pop("GASTOS_DB_PATH", None)
 
 
 def test_parse_falabella_lines_handles_multiline_payments_and_duplicates():
