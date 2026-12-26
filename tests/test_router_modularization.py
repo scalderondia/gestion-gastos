@@ -22,6 +22,8 @@ EXPECTED_ROUTES = {
     (("GET",), "/api/analytics/summary"),
     (("GET",), "/api/auth/me"),
     (("GET",), "/api/auth/status"),
+    (("GET",), "/api/billing/config"),
+    (("GET",), "/api/billing/status"),
     (("GET",), "/api/categories"),
     (("GET",), "/api/credit-cards"),
     (("GET",), "/api/export/transactions.csv"),
@@ -49,6 +51,9 @@ EXPECTED_ROUTES = {
     (("POST",), "/api/auth/logout-all"),
     (("POST",), "/api/auth/refresh"),
     (("POST",), "/api/auth/register"),
+    (("POST",), "/api/billing/checkout-session"),
+    (("POST",), "/api/billing/portal-session"),
+    (("POST",), "/api/billing/webhook"),
     (("POST",), "/api/categories"),
     (("POST",), "/api/categories/{cat_id}/subcategories"),
     (("POST",), "/api/credit-cards"),
@@ -69,6 +74,7 @@ EXPECTED_ROUTES = {
 
 ROUTER_MODULES = [
     "app.routers.auth",
+    "app.routers.billing",
     "app.routers.settings",
     "app.routers.uploads",
     "app.routers.transactions",

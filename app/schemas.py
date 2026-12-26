@@ -201,3 +201,49 @@ class AuthUserOut(BaseModel):
     id: str
     email: str
     display_name: str | None = None
+
+
+PlanCode = Literal["pro_monthly", "pro_yearly"]
+
+
+class BillingPlanOut(BaseModel):
+    code: PlanCode
+    name: str
+    interval: Literal["month", "year"]
+    configured: bool
+
+
+class BillingConfigOut(BaseModel):
+    billing_enabled: bool
+    plans: list[BillingPlanOut]
+
+
+class BillingSubscriptionOut(BaseModel):
+    plan_code: str
+    status: str
+    current_period_start: str | None = None
+    current_period_end: str | None = None
+    cancel_at_period_end: bool = False
+    canceled_at: str | None = None
+    trial_end: str | None = None
+
+
+class BillingStatusOut(BaseModel):
+    billing_enabled: bool
+    tier: Literal["free", "pro"]
+    is_pro: bool
+    can_manage_billing: bool
+    subscription: BillingSubscriptionOut | None = None
+
+
+class BillingCheckoutRequest(BaseModel):
+    plan_code: PlanCode
+
+
+class BillingCheckoutResponse(BaseModel):
+    checkout_url: str
+    session_id: str
+
+
+class BillingPortalResponse(BaseModel):
+    portal_url: str

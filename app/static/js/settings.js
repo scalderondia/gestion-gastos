@@ -1,3 +1,4 @@
+import { loadBillingSection } from "./billing.js";
 import { loadDashboard } from "./dashboard.js";
 import { openModal } from "./navigation.js";
 import { loadCategories, loadCreditCards } from "./selects.js";
@@ -41,6 +42,7 @@ export async function loadSettings() {
   await loadCreditCards();
   renderCreditCardsManager();
   renderCategoriesManager();
+  await loadBillingSection();
 }
 
 export function renderCreditCardsManager() {

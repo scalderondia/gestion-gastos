@@ -1,4 +1,5 @@
 import { initAuth } from "./auth.js";
+import { handleBillingReturnQueryParams } from "./billing.js";
 import { loadDashboard, renderBudgetBars, updateUncategorizedBadge } from "./dashboard.js";
 import { loadHistory, loadMonthClosing } from "./history.js";
 import { renderCategoryAverages, renderCategoryMatrix } from "./matrix.js";
@@ -755,6 +756,7 @@ async function init() {
   const ready = await initAuth(loadAppData);
   if (ready) {
     await loadAppData();
+    await handleBillingReturnQueryParams();
   }
 }
 

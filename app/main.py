@@ -9,10 +9,11 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.auth import validate_auth_config
+from app.billing import validate_billing_config
 from app.db import init_db
 from app.migrations import migrate
 from app.pg import check_pg_health, dispose_engine, is_postgres_enabled
-from app.routers import analytics, auth, categories, projections, settings, transactions, uploads
+from app.routers import analytics, auth, billing, categories, projections, settings, transactions, uploads
 from app.seed_data import seed_initial_data, sync_missing_rules
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -45,6 +46,7 @@ APP_VERSION = _read_app_version()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     validate_auth_config()
+    validate_billing_config()
     init_db()
     seed_initial_data()
     migrate()
@@ -82,6 +84,7 @@ def health():
 
 
 app.include_router(auth.router)
+app.include_router(billing.router)
 app.include_router(settings.router)
 app.include_router(uploads.router)
 app.include_router(transactions.router)
