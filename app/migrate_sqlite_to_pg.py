@@ -1,7 +1,7 @@
 """Deterministic, atomic SQLite -> PostgreSQL migration tool.
 
 Migrates an existing single-user SQLite database into the multi-tenant
-PostgreSQL schema provisioned by Alembic (0001_baseline_schema + 0002_rls_policies).
+PostgreSQL schema provisioned by Alembic (at least 0002_rls_policies, up to head).
 """
 from __future__ import annotations
 
@@ -43,7 +43,9 @@ logger = logging.getLogger(__name__)
 
 # Fixed UUIDv5 namespace for deterministic user UUID derivation from email.
 MIGRATION_USER_NAMESPACE = uuid.UUID("7f3b8c2e-5a1d-4e9b-9c3f-1a2b3c4d5e6f")
-EXPECTED_ALEMBIC_REVISION = "0002"
+MIN_ALEMBIC_REVISION = "0002"
+EXPECTED_ALEMBIC_REVISION = MIN_ALEMBIC_REVISION  # backwards-compatible alias
+_ALEMBIC_DIR = Path(__file__).resolve().parent.parent / "alembic"
 
 # Topological order matching alembic/versions/0001_baseline_schema.py:TABLES.
 TABLES: tuple[str, ...] = (
@@ -1054,6 +1056,27 @@ def compute_pg_summary(conn: Any, user_id: uuid.UUID) -> MigrationSummary:
 
 # ---------------- PostgreSQL Execution Helpers ----------------
 
+def _resolve_applied_alembic_ancestors(
+    revs: set[str],
+    alembic_dir: Path | None = None,
+) -> set[str]:
+    from alembic.script import ScriptDirectory
+    from alembic.script.revision import RevisionError
+    from alembic.util.exc import CommandError
+
+    script = ScriptDirectory(str(alembic_dir or _ALEMBIC_DIR))
+    applied_ancestors: set[str] = set()
+    for rev in revs:
+        try:
+            for script_rev in script.iterate_revisions(rev, "base"):
+                applied_ancestors.add(script_rev.revision)
+        except (CommandError, RevisionError) as exc:
+            raise SchemaValidationError(
+                f"Target PostgreSQL has unrecognized Alembic revision {rev!r}: {exc}"
+            ) from exc
+    return applied_ancestors
+
+
 def _check_pg_schema(conn: Any) -> None:
     alembic_exists = conn.execute(
         text("SELECT to_regclass('public.alembic_version') IS NOT NULL")
@@ -1066,10 +1089,16 @@ def _check_pg_schema(conn: Any) -> None:
         r[0]
         for r in conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
     }
-    if EXPECTED_ALEMBIC_REVISION not in revs:
+    if not revs:
         raise SchemaValidationError(
-            f"Target PostgreSQL Alembic revision {revs!r} does not include "
-            f"{EXPECTED_ALEMBIC_REVISION!r}; run 'alembic upgrade head' first."
+            "Target PostgreSQL has no applied Alembic revision; run 'alembic upgrade head' first."
+        )
+    applied_ancestors = _resolve_applied_alembic_ancestors(revs)
+    if MIN_ALEMBIC_REVISION not in applied_ancestors:
+        raise SchemaValidationError(
+            f"Target PostgreSQL Alembic revision(s) {sorted(revs)!r} do not include "
+            f"required revision {MIN_ALEMBIC_REVISION!r} in their history; "
+            "run 'alembic upgrade head' first."
         )
 
 
