@@ -317,3 +317,52 @@ def ensure_month_pending_items_seeded(conn, ym: str) -> bool:
         (setting_key,),
     )
     return True
+
+
+SUPPORTED_CURRENCIES: tuple[str, ...] = ("CLP", "USD", "EUR", "PEN", "COP", "MXN", "ARS")
+
+
+def _upsert_setting(conn, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+
+
+def _read_workspace(conn) -> dict:
+    keys = (
+        "workspace_name",
+        "workspace_type",
+        "default_currency",
+        "primary_bank",
+        "onboarding_completed",
+        "onboarding_skipped",
+        "onboarding_completed_at",
+    )
+    rows = conn.execute(
+        f"SELECT key, value FROM app_settings WHERE key IN ({','.join('?' for _ in keys)})",
+        keys,
+    ).fetchall()
+    m = {r["key"]: r["value"] for r in rows}
+
+    has_tx = conn.execute("SELECT 1 FROM transactions LIMIT 1").fetchone() is not None
+    has_up = conn.execute("SELECT 1 FROM uploads LIMIT 1").fetchone() is not None
+    has_existing_data = has_tx or has_up
+
+    onboarding_completed = m.get("onboarding_completed", "0") == "1"
+    onboarding_skipped = m.get("onboarding_skipped", "0") == "1"
+    completed_at = (m.get("onboarding_completed_at") or "").strip() or None
+
+    return {
+        "workspace_name": (m.get("workspace_name") or "").strip() or "Mi Espacio",
+        "workspace_type": m.get("workspace_type") or "personal",
+        "default_currency": m.get("default_currency") or "CLP",
+        "primary_bank": (m.get("primary_bank") or "").strip(),
+        "onboarding_completed": onboarding_completed,
+        "onboarding_skipped": onboarding_skipped,
+        "onboarding_completed_at": completed_at,
+        "has_existing_data": has_existing_data,
+        "needs_onboarding": not onboarding_completed and not onboarding_skipped and not has_existing_data,
+        "supported_currencies": list(SUPPORTED_CURRENCIES),
+    }

@@ -415,7 +415,17 @@ async def upload_pdf(
         raise HTTPException(status_code=400, detail="El archivo debe ser un PDF (.pdf) o CSV (.csv).")
 
     content = await file.read()
-    _validate_pdf_or_raise(content)
+    if lower_name.endswith(".pdf"):
+        _validate_pdf_or_raise(content)
+    else:
+        if not content:
+            raise HTTPException(status_code=400, detail="El archivo CSV está vacío.")
+        max_bytes = get_max_pdf_bytes()
+        if len(content) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"El archivo CSV excede el tamaño máximo permitido ({max_bytes} bytes).",
+            )
     parser = _resolve_pdf_parser(
         content,
         filename=file.filename,

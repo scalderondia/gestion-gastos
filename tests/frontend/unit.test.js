@@ -44,17 +44,19 @@ const { pathToFileURL } = require("url");
 const jsDir = path.join(__dirname, "../../app/static/js");
 const load = (name) => import(pathToFileURL(path.join(jsDir, name)).href);
 
-let fmtCLP, fmtMonth, esc, getCookie, buildRequestHeaders, buildHistorySnapshot, buildHashFromSnapshot,
+let fmtCLP, fmtCurrency, fmtMonth, esc, getCookie, buildRequestHeaders, buildHistorySnapshot, buildHashFromSnapshot,
   parseHashToSnapshot, applySnapshotToState, state, VALID_TABS, renderBillingCard, handleBillingReturnQueryParams,
-  isPurgeConfirmationValid;
+  isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle;
 
 test.before(async () => {
-  ({ fmtCLP, fmtMonth, esc, getCookie, buildRequestHeaders } = await load("utils.js"));
+  ({ fmtCLP, fmtCurrency, fmtMonth, esc, getCookie, buildRequestHeaders } = await load("utils.js"));
   ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState } =
     await load("navigation.js"));
   ({ state, VALID_TABS } = await load("state.js"));
   ({ renderBillingCard, handleBillingReturnQueryParams } = await load("billing.js"));
   ({ isPurgeConfirmationValid } = await load("privacy.js"));
+  ({ shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle } =
+    await load("onboarding.js"));
 });
 
 test.describe("Frontend Unit Tests - Formatting & Escaping", () => {
@@ -185,5 +187,102 @@ test.describe("Frontend Unit Tests - Ley 21.719 Privacy Confirmation", () => {
     assert.strictEqual(isPurgeConfirmationValid("ELIMINAR", "", true), false);
     assert.strictEqual(isPurgeConfirmationValid("ELIMINAR", "   ", true), false);
     assert.strictEqual(isPurgeConfirmationValid("ELIMINAR", "", false), true);
+  });
+});
+
+test.describe("Frontend Unit Tests - Onboarding & Multi-Currency Helpers", () => {
+  test("fmtCurrency formats CLP, USD, EUR and preserves fmtCLP default", () => {
+    assert.strictEqual(fmtCurrency(1500, "CLP"), "$1.500");
+    assert.strictEqual(fmtCurrency(-25000, "CLP"), "-$25.000");
+    assert.match(fmtCurrency(1250.5, "USD"), /US\$1,250\.50|\$1,250\.50/);
+    assert.match(fmtCurrency(99.95, "EUR"), /€|99[.,]95/);
+    state.workspace = { default_currency: "CLP" };
+    assert.strictEqual(fmtCLP(1500), "$1.500");
+  });
+
+  test("shouldShowOnboarding returns true only when needs_onboarding is true", () => {
+    assert.strictEqual(shouldShowOnboarding(null), false);
+    assert.strictEqual(shouldShowOnboarding({ needs_onboarding: false }), false);
+    assert.strictEqual(shouldShowOnboarding({ needs_onboarding: true }), true);
+  });
+
+  test("validateOnboardingStep validates steps 1, 2, and 3", () => {
+    const s1Bad = validateOnboardingStep(1, { workspace_name: "   ", workspace_type: "personal" });
+    assert.strictEqual(s1Bad.valid, false);
+
+    const s1Ok = validateOnboardingStep(1, { workspace_name: "Mi Hogar", workspace_type: "household" });
+    assert.strictEqual(s1Ok.valid, true);
+
+    const s2Bad = validateOnboardingStep(2, { default_currency: "XYZ" });
+    assert.strictEqual(s2Bad.valid, false);
+
+    const s2Ok = validateOnboardingStep(2, { default_currency: "USD" });
+    assert.strictEqual(s2Ok.valid, true);
+
+    const s3BadCard = validateOnboardingStep(3, {
+      account_type: "credit_card",
+      account_name: " ",
+      last4: "12a",
+      credit_limit: -10,
+    });
+    assert.strictEqual(s3BadCard.valid, false);
+    assert.ok(s3BadCard.errors.length >= 2);
+
+    const s3OkCard = validateOnboardingStep(3, {
+      account_type: "credit_card",
+      account_name: "CMR Visa",
+      last4: "4321",
+      credit_limit: 1000000,
+    });
+    assert.strictEqual(s3OkCard.valid, true);
+
+    const s3OkCash = validateOnboardingStep(3, {
+      account_type: "cash",
+      initial_balance: 50000,
+    });
+    assert.strictEqual(s3OkCash.valid, true);
+  });
+
+  test("buildOnboardingPayload trims strings and formats account types", () => {
+    const ccPayload = buildOnboardingPayload({
+      workspace_name: "  Empresa Norte  ",
+      workspace_type: "business",
+      default_currency: "USD",
+      account_type: "credit_card",
+      account_name: "  Visa Corp  ",
+      bank: "  Santander  ",
+      last4: "8899",
+      credit_limit: "3000000",
+      billing_day: "25",
+      due_day: "10",
+      color: "#2563eb",
+    });
+    assert.strictEqual(ccPayload.workspace_name, "Empresa Norte");
+    assert.strictEqual(ccPayload.initial_account.account_type, "credit_card");
+    assert.strictEqual(ccPayload.initial_account.name, "Visa Corp");
+    assert.strictEqual(ccPayload.initial_account.last4, "8899");
+    assert.strictEqual(ccPayload.initial_account.credit_limit, 3000000);
+    assert.strictEqual(ccPayload.initial_account.billing_day, 25);
+    assert.strictEqual(ccPayload.initial_account.due_day, 10);
+
+    const debitPayload = buildOnboardingPayload({
+      workspace_name: "Casa",
+      workspace_type: "personal",
+      default_currency: "CLP",
+      account_type: "debit_checking",
+      bank: "Banco Estado",
+      initial_balance: "250000",
+    });
+    assert.strictEqual(debitPayload.initial_account.account_type, "debit_checking");
+    assert.strictEqual(debitPayload.initial_account.bank, "Banco Estado");
+    assert.strictEqual(debitPayload.initial_account.initial_balance, 250000);
+  });
+
+  test("formatWorkspaceSubtitle formats name and currency", () => {
+    assert.strictEqual(
+      formatWorkspaceSubtitle({ workspace_name: "Hogar Silva", default_currency: "CLP" }),
+      "Hogar Silva · CLP"
+    );
+    assert.strictEqual(formatWorkspaceSubtitle(null), "Mi Espacio · CLP");
   });
 });

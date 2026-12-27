@@ -4,12 +4,13 @@ import { loadDashboard, renderBudgetBars, updateUncategorizedBadge } from "./das
 import { loadHistory, loadMonthClosing } from "./history.js";
 import { renderCategoryAverages, renderCategoryMatrix } from "./matrix.js";
 import { applySnapshotToState, closeModal, handlePopState, openModal, parseHashToSnapshot, replaceHistoryState, switchTab, syncFilterControlsFromState } from "./navigation.js";
+import { initOnboarding, loadWorkspace, openOnboardingWizard, shouldShowOnboarding, syncWorkspaceBranding } from "./onboarding.js";
 import { renderActivePlans, renderThirdPartySummary, syncActivePlansFilterButtons } from "./plans.js";
 import { wirePrivacyControls } from "./privacy.js";
 import { loadProjections } from "./projections.js";
 import { loadRules, renderRulesTable, toggleEditRuleFields } from "./rules.js";
 import { loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter } from "./selects.js";
-import { openCreditCardModal, renderCategoriesManager, renderCreditCardsManager, wireDropzone } from "./settings.js";
+import { loadSettings, openCreditCardModal, renderCategoriesManager, renderCreditCardsManager, wireDropzone } from "./settings.js";
 import { PREF_KEYS, historyNav, readPref, state, writePref } from "./state.js";
 import { loadTransactions, renderTransactionsTable, toggleModalFields } from "./transactions.js";
 import { api, toast } from "./utils.js";
@@ -706,6 +707,44 @@ async function init() {
     }
   });
 
+  initOnboarding({
+    onCompleted: async () => {
+      await loadCreditCards();
+      await loadDashboard();
+      if (state.tab === "settings") {
+        await loadSettings();
+      }
+    },
+  });
+
+  document.getElementById("reopenOnboardingBtn")?.addEventListener("click", () => {
+    openOnboardingWizard({ force: true });
+  });
+
+  document.getElementById("workspaceSettingsForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const workspace_name = document.getElementById("wsNameInput")?.value?.trim() || "";
+    const workspace_type = document.getElementById("wsTypeSelect")?.value || "personal";
+    const default_currency = document.getElementById("wsCurrencySelect")?.value || "CLP";
+    if (!workspace_name) {
+      toast("Ingresa un nombre para el espacio.", true);
+      return;
+    }
+    try {
+      const ws = await api("/api/workspace", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspace_name, workspace_type, default_currency }),
+      });
+      state.workspace = ws;
+      syncWorkspaceBranding();
+      toast("Espacio de trabajo actualizado");
+      await loadDashboard();
+    } catch (err) {
+      toast(err.message || "Error al actualizar espacio", true);
+    }
+  });
+
   let appDataLoaded = false;
   async function loadAppData() {
     if (appDataLoaded) {
@@ -713,7 +752,7 @@ async function init() {
       return;
     }
     appDataLoaded = true;
-    await Promise.all([loadCategories(), loadCreditCards()]);
+    await Promise.all([loadCategories(), loadCreditCards(), loadWorkspace()]);
 
     const savedProjHorizon = readPref(PREF_KEYS.projHorizon, null);
     const projHorizonEl = document.getElementById("projHorizonSelect");
@@ -752,6 +791,10 @@ async function init() {
       }
     } else {
       switchTab("dashboard", { historyMode: "replace" });
+    }
+
+    if (shouldShowOnboarding(state.workspace)) {
+      openOnboardingWizard();
     }
   }
 
