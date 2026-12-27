@@ -108,6 +108,16 @@ def _apply_confirmed_tx_updates(
             """,
             (target_pay_type, categorized_by, int(src["id"])),
         )
+        if tgt.get("tx_type") not in ("pago_tarjeta", "pago_anticipado"):
+            conn.execute(
+                """
+                UPDATE transactions
+                SET tx_type = ?, category_id = NULL, subcategory_id = NULL,
+                    categorized_by = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (target_pay_type, categorized_by, int(tgt["id"])),
+            )
         return
 
     # internal_transfer: preserve is_income on both legs so wallet balances remain exact
@@ -348,6 +358,23 @@ def _fetch_rec_with_txs(conn: CompatConnection, rec_id: int) -> tuple[dict[str, 
     return dict(rec), dict(src), dict(tgt)
 
 
+def _dismiss_other_suggestions(
+    conn: CompatConnection,
+    rec_id: int,
+    src_id: int,
+    tgt_id: int,
+) -> None:
+    conn.execute(
+        """
+        UPDATE transaction_reconciliations
+        SET status = 'rejected', updated_at = CURRENT_TIMESTAMP
+        WHERE id != ? AND status = 'suggested'
+          AND (source_tx_id IN (?, ?) OR target_tx_id IN (?, ?))
+        """,
+        (rec_id, src_id, tgt_id, src_id, tgt_id),
+    )
+
+
 def confirm_reconciliation(conn: CompatConnection, rec_id: int) -> dict[str, Any]:
     rec, src, tgt = _fetch_rec_with_txs(conn, rec_id)
     if rec["status"] == "confirmed":
@@ -375,6 +402,7 @@ def confirm_reconciliation(conn: CompatConnection, rec_id: int) -> dict[str, Any
         (src["tx_type"], tgt["tx_type"], rec_id),
     )
     _apply_confirmed_tx_updates(conn, src, tgt, str(rec["kind"]), categorized_by="manual")
+    _dismiss_other_suggestions(conn, rec_id, int(src["id"]), int(tgt["id"]))
     return dict(conn.execute("SELECT * FROM transaction_reconciliations WHERE id = ?", (rec_id,)).fetchone())
 
 
@@ -445,6 +473,7 @@ def create_manual_reconciliation(
         )
 
     _apply_confirmed_tx_updates(conn, src, tgt, kind, categorized_by="manual")
+    _dismiss_other_suggestions(conn, rec_id, source_tx_id, target_tx_id)
     return dict(conn.execute("SELECT * FROM transaction_reconciliations WHERE id = ?", (rec_id,)).fetchone())
 
 

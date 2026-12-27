@@ -157,7 +157,11 @@ def analytics_summary(
                     "titular_spent": 0,
                     "adicional_spent": 0,
                     "tx_count": 0,
-                    "pending_reconciliations_count": 0,
+                    "pending_reconciliations_count": int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM transaction_reconciliations WHERE status = 'suggested'"
+                        ).fetchone()[0]
+                    ),
                 },
                 "by_category": [],
                 "income_by_category": [],

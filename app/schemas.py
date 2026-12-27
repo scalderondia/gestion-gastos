@@ -340,24 +340,6 @@ class WorkspacePatch(BaseModel):
         return v
 
 
-ReconciliationKind = Literal["card_payment", "internal_transfer"]
-ReconciliationStatus = Literal["suggested", "confirmed", "rejected"]
-
-
-class ReconciliationRunRequest(BaseModel):
-    month: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}$")
-
-
-class ReconciliationManualCreate(BaseModel):
-    source_tx_id: int = Field(..., ge=1)
-    target_tx_id: int = Field(..., ge=1)
-    kind: ReconciliationKind
-
-
-class ReconciliationRunOut(BaseModel):
-    auto_confirmed: int
-    suggested: int
-
 
 
 class OnboardingInitialAccount(BaseModel):
@@ -483,4 +465,5 @@ class ReconciliationManualCreate(BaseModel):
 class ReconciliationRunOut(BaseModel):
     auto_confirmed: int
     suggested: int
+
 

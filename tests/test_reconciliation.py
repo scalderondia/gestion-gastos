@@ -423,3 +423,94 @@ def test_migration_v10_to_v11_lifespan(monkeypatch: pytest.MonkeyPatch, tmp_path
             "SELECT name FROM sqlite_master WHERE type='table' AND name='transaction_reconciliations'"
         ).fetchone()
         assert tbl is not None
+
+
+def test_card_payment_normalizes_target_tx_type_and_dismisses_stale_suggestions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    db_file = tmp_path / "card_target_norm.db"
+    monkeypatch.setenv("GASTOS_DB_PATH", str(db_file))
+    init_db(db_file)
+    seed_initial_data(db_file)
+    migrate(db_file)
+
+    with TestClient(app) as client:
+        with get_conn(db_file) as conn:
+            src_id = _insert_tx(
+                conn,
+                dedup_key="deb-pay-norm",
+                account_type="debit_checking",
+                purchase_date="2026-12-05",
+                description="TRANSF PAGO TARJETA CMR",
+                monto=55000,
+                is_income=0,
+                tx_type="gasto",
+                categorized_by="uncategorized",
+            )
+            tgt_id = _insert_tx(
+                conn,
+                dedup_key="cmr-pay-norm",
+                account_type="credit_cmr",
+                purchase_date="2026-12-05",
+                description="ABONO CUENTA",
+                monto=55000,
+                valor_cuota=-55000,
+                is_income=0,
+                tx_type="gasto",
+                categorized_by="uncategorized",
+            )
+            other_src = _insert_tx(
+                conn,
+                dedup_key="deb-other-sugg",
+                account_type="debit_checking",
+                purchase_date="2026-11-30",
+                description="MOVIMIENTO GENERICO",
+                monto=55000,
+                is_income=0,
+                tx_type="gasto",
+                categorized_by="uncategorized",
+            )
+            # Insert a stale suggestion referencing tgt_id
+            conn.execute(
+                """
+                INSERT INTO transaction_reconciliations (
+                    source_tx_id, target_tx_id, kind, status, confidence, match_reason,
+                    prev_source_tx_type, prev_target_tx_type, created_by
+                ) VALUES (?, ?, 'card_payment', 'suggested', 75, 'test_stale', 'gasto', 'gasto', 'auto')
+                """,
+                (other_src, tgt_id),
+            )
+
+        # Empty month summary still reports pending_reconciliations_count
+        empty_summary = client.get("/api/analytics/summary", params={"month": "2026-01"}).json()
+        assert empty_summary["kpis"]["pending_reconciliations_count"] == 1
+
+        # Manual link normalizes both src and tgt tx_type to pago_tarjeta and dismisses stale suggestion
+        m_res = client.post(
+            "/api/reconciliations/manual",
+            json={"source_tx_id": src_id, "target_tx_id": tgt_id, "kind": "card_payment"},
+        )
+        assert m_res.status_code == 200
+        rec_id = m_res.json()["id"]
+
+        with get_conn(db_file) as conn:
+            src_row = conn.execute("SELECT tx_type FROM transactions WHERE id = ?", (src_id,)).fetchone()
+            tgt_row = conn.execute("SELECT tx_type FROM transactions WHERE id = ?", (tgt_id,)).fetchone()
+            assert src_row["tx_type"] == "pago_tarjeta"
+            assert tgt_row["tx_type"] == "pago_tarjeta"
+            pending = conn.execute(
+                "SELECT COUNT(*) FROM transaction_reconciliations WHERE status = 'suggested'"
+            ).fetchone()[0]
+            assert pending == 0
+
+        summary = client.get("/api/analytics/summary", params={"month": "2026-12"}).json()
+        assert summary["kpis"]["own_spent"] == 0
+        assert summary["kpis"]["payments_total"] == 55000
+        assert summary["kpis"]["pending_reconciliations_count"] == 0
+
+        # Unlink restores both prev_source_tx_type and prev_target_tx_type
+        d_res = client.delete(f"/api/reconciliations/{rec_id}")
+        assert d_res.status_code == 200
+        with get_conn(db_file) as conn:
+            tgt_row = conn.execute("SELECT tx_type FROM transactions WHERE id = ?", (tgt_id,)).fetchone()
+            assert tgt_row["tx_type"] == "gasto"
