@@ -50,9 +50,9 @@ STATEMENT_DATE_ES = re.compile(
 ROW_RE = re.compile(
     r"^(\d{2}/\d{2}/\d{4})\s+"        # fecha
     r"(.+?)\s+"                         # descripción
-    r"(?:(\$\s*[\d,\.]+)|-)"            # cargo ($ o -)
+    r"(?:(-?\$\s*[\d,\.]+)|-)"            # cargo ($ o -$ o -)
     r"\s+"
-    r"(?:(\$\s*[\d,\.]+)|-)"            # abono ($ o -)
+    r"(?:(-?\$\s*[\d,\.]+)|-)"            # abono ($ o -$ o -)
     r"\s+"
     r"(-?\$\s*[\d,\.]+)"                # saldo
     r"\s*$"
@@ -134,7 +134,7 @@ def parse_falabella_debit_lines(
             date_str, desc, cargo_str, abono_str, saldo_str = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
             iso = to_iso_date(date_str)
             is_income = 1 if abono_str and abono_str != "-" else 0
-            monto = parse_clp(abono_str if is_income else cargo_str)
+            monto = abs(parse_clp(abono_str if is_income else cargo_str))
             raw_rows.append((iso, clean_description(desc), monto, is_income, parse_clp(saldo_str)))
             pending.clear()
         else:
@@ -148,7 +148,7 @@ def parse_falabella_debit_lines(
                     date_str, desc, cargo_str, abono_str, saldo_str = m2.group(1), m2.group(2), m2.group(3), m2.group(4), m2.group(5)
                     iso = to_iso_date(date_str)
                     is_income = 1 if abono_str and abono_str != "-" else 0
-                    monto = parse_clp(abono_str if is_income else cargo_str)
+                    monto = abs(parse_clp(abono_str if is_income else cargo_str))
                     raw_rows.append((iso, clean_description(desc), monto, is_income, parse_clp(saldo_str)))
                     pending.clear()
 
@@ -162,21 +162,23 @@ def parse_falabella_debit_lines(
     occ_counter: dict[tuple, int] = {}
     transactions: list[DebitTransaction] = []
     for iso, desc, monto, is_income, saldo in raw_rows:
-        sig = (iso, canonical_for_key(desc), monto, is_income)
+        norm_monto = abs(int(monto or 0))
+        norm_income = 1 if is_income else 0
+        sig = (iso, canonical_for_key(desc), norm_monto, norm_income)
         occ_counter[sig] = occ_counter.get(sig, 0) + 1
         occ = occ_counter[sig]
-        tx_type = _guess_tx_type(desc, is_income)
+        tx_type = _guess_tx_type(desc, norm_income)
         transactions.append(DebitTransaction(
-            dedup_key=make_debit_dedup_key(iso, desc, monto, is_income, occ),
+            dedup_key=make_debit_dedup_key(iso, desc, norm_monto, norm_income, occ),
             occurrence_index=occ,
             purchase_date=iso,
             purchase_month=iso[:7],
             billing_cycle=iso[:7],
             description_raw=desc,
             description_clean=clean_description(desc),
-            monto=monto,
+            monto=norm_monto,
             saldo=saldo,
-            is_income=is_income,
+            is_income=norm_income,
             tx_type=tx_type,
         ))
 

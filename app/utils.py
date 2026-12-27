@@ -104,11 +104,33 @@ def make_debit_dedup_key(
     occurrence_index: int,
 ) -> str:
     """Genera una clave de deduplicación SHA-256 robusta para transacciones de débito/cuenta corriente."""
+    norm_monto = abs(int(monto or 0))
+    norm_income = 1 if is_income else 0
     base = "|".join([
         str(purchase_date or ""),
         canonical_for_key(description_raw),
-        str(int(monto or 0)),
-        str(int(is_income or 0)),
+        str(norm_monto),
+        str(norm_income),
+        str(int(occurrence_index or 0)),
+    ])
+    return "deb_" + hashlib.sha256(base.encode("utf-8")).hexdigest()[:28]
+
+
+def make_legacy_signed_debit_dedup_key(
+    purchase_date: str,
+    description_raw: str,
+    monto: int,
+    is_income: int,
+    occurrence_index: int,
+) -> str:
+    """Calcula el hash legado (con signo negativo en monto) para migración y reconciliación de BDs antiguas."""
+    raw_monto = int(monto or 0)
+    norm_income = 1 if is_income else 0
+    base = "|".join([
+        str(purchase_date or ""),
+        canonical_for_key(description_raw),
+        str(raw_monto),
+        str(norm_income),
         str(int(occurrence_index or 0)),
     ])
     return "deb_" + hashlib.sha256(base.encode("utf-8")).hexdigest()[:28]
