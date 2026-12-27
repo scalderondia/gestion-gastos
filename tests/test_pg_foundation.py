@@ -112,9 +112,11 @@ def pg_schema(monkeypatch):
     cfg.set_main_option("script_location", str(ROOT / "alembic"))
     command.upgrade(cfg, "head")
     admin = create_engine(TEST_DB_URL)
-    yield admin
-    command.downgrade(cfg, "base")
-    admin.dispose()
+    try:
+        yield admin
+    finally:
+        admin.dispose()
+        command.downgrade(cfg, "base")
 
 
 @pg_only
