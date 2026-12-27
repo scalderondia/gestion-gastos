@@ -83,10 +83,18 @@ jobs:
         if: steps.semver.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          NEXT_VERSION: ${{ steps.semver.outputs.version }}
           NEXT_TAG: ${{ steps.semver.outputs.tag }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          printf '%s\n' "$NEXT_VERSION" > VERSION
+          git add VERSION
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: bump VERSION to ${NEXT_TAG} [skip ci]"
+            git push origin HEAD:main
+          fi
 
           git tag -a "$NEXT_TAG" -m "Release ${NEXT_TAG}"
           git push origin "$NEXT_TAG"
