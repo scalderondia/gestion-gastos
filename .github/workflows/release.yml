@@ -91,3 +91,20 @@ jobs:
           git tag -a "$NEXT_TAG" -m "Release ${NEXT_TAG}"
           git push origin "$NEXT_TAG"
           gh release create "$NEXT_TAG" --title "$NEXT_TAG" --generate-notes
+
+      - name: Back-merge main into develop
+        if: github.event_name == 'push'
+        continue-on-error: true
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin develop >/dev/null 2>&1; then
+            git fetch origin develop main
+            git checkout -B develop origin/develop
+            if git merge --no-edit origin/main; then
+              git push origin develop
+            else
+              echo "::warning::Back-merge from main to develop had conflicts; resolve manually."
+              git merge --abort || true
+            fi
+          fi

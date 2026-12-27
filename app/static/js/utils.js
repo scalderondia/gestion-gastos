@@ -1,7 +1,38 @@
-import { MONTH_SHORT } from "./state.js";
-import { MONTH_NAMES } from "./state.js";
+import { MONTH_NAMES, MONTH_SHORT, state } from "./state.js";
+
+export const CURRENCY_CONFIGS = {
+  CLP: { symbol: "$", locale: "es-CL", decimals: 0 },
+  USD: { symbol: "US$", locale: "en-US", decimals: 2 },
+  EUR: { symbol: "€", locale: "de-DE", decimals: 2 },
+  PEN: { symbol: "S/", locale: "es-PE", decimals: 2 },
+  COP: { symbol: "COP$", locale: "es-CO", decimals: 0 },
+  MXN: { symbol: "MX$", locale: "es-MX", decimals: 2 },
+  ARS: { symbol: "AR$", locale: "es-AR", decimals: 2 },
+};
+
+export function fmtCurrency(val, currencyCode) {
+  const code = String(currencyCode || state.workspace?.default_currency || "CLP").toUpperCase();
+  const cfg = CURRENCY_CONFIGS[code] || CURRENCY_CONFIGS.CLP;
+  const raw = Number(val);
+  const safe = Number.isFinite(raw) ? raw : 0;
+  if (cfg.decimals === 0) {
+    const n = Math.round(safe);
+    const sign = n < 0 ? "-" : "";
+    return `${sign}${cfg.symbol}${Math.abs(n).toLocaleString(cfg.locale)}`;
+  }
+  const sign = safe < 0 ? "-" : "";
+  const formatted = Math.abs(safe).toLocaleString(cfg.locale, {
+    minimumFractionDigits: cfg.decimals,
+    maximumFractionDigits: cfg.decimals,
+  });
+  return `${sign}${cfg.symbol}${formatted}`;
+}
 
 export function fmtCLP(val) {
+  const activeCurrency = (state.workspace?.default_currency || "CLP").toUpperCase();
+  if (activeCurrency !== "CLP") {
+    return fmtCurrency(val, activeCurrency);
+  }
   const n = Math.round(Number(val) || 0);
   const sign = n < 0 ? "-" : "";
   return `${sign}$${Math.abs(n).toLocaleString("es-CL")}`;

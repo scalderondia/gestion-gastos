@@ -4,7 +4,7 @@ from pathlib import Path
 from app.db import get_conn
 
 
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 9
 
 
 def migrate(db_path: Path | None = None) -> None:
@@ -313,6 +313,84 @@ def migrate(db_path: Path | None = None) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_id ON refresh_tokens(user_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family_id ON refresh_tokens(family_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_refresh_tokens_expires_at ON refresh_tokens(expires_at)")
+
+        # v7 -> v8: R2 object storage metadata on uploads & receipts table
+        cols_up_v8 = {r[1] for r in conn.execute("PRAGMA table_info(uploads)").fetchall()}
+        for col_name, col_type in (
+            ("storage_key", "TEXT"),
+            ("storage_bucket", "TEXT"),
+            ("file_size_bytes", "INTEGER"),
+            ("file_sha256", "TEXT"),
+            ("content_type", "TEXT"),
+        ):
+            if col_name not in cols_up_v8:
+                conn.execute(f"ALTER TABLE uploads ADD COLUMN {col_name} {col_type}")
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS receipts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                transaction_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL,
+                filename TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                file_size_bytes INTEGER NOT NULL,
+                file_sha256 TEXT NOT NULL,
+                storage_key TEXT NOT NULL UNIQUE,
+                storage_bucket TEXT NOT NULL,
+                notes TEXT,
+                uploaded_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_uploads_storage_key ON uploads(storage_key)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_receipts_transaction_id ON receipts(transaction_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_receipts_sha256 ON receipts(file_sha256)")
+
+        # v8 -> v9: Stripe Billing tables & users.stripe_customer_id
+        cols_users = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "stripe_customer_id" not in cols_users:
+            conn.execute("ALTER TABLE users ADD COLUMN stripe_customer_id TEXT")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_stripe_customer_id "
+            "ON users(stripe_customer_id) WHERE stripe_customer_id IS NOT NULL"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS subscriptions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                stripe_customer_id TEXT NOT NULL,
+                stripe_subscription_id TEXT NOT NULL UNIQUE,
+                stripe_price_id TEXT NOT NULL,
+                plan_code TEXT NOT NULL,
+                status TEXT NOT NULL,
+                current_period_start TEXT,
+                current_period_end TEXT,
+                cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+                canceled_at TEXT,
+                trial_end TEXT,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS stripe_webhook_events (
+                event_id TEXT PRIMARY KEY,
+                event_type TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'processing',
+                payload_hash TEXT NOT NULL,
+                error_message TEXT,
+                received_at TEXT NOT NULL DEFAULT (datetime('now')),
+                processed_at TEXT
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_subscriptions_user_id ON subscriptions(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_subscriptions_customer_id ON subscriptions(stripe_customer_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_stripe_webhook_events_type ON stripe_webhook_events(event_type)")
 
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 

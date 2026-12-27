@@ -9,14 +9,15 @@ Guía rápida del repositorio para agentes y subagentes. Léela primero antes de
   - `app/helpers.py`: helpers compartidos entre routers (`_read_settings`, `_resolve_credit_card_id`, `_has_fixed_psicologo`, `ensure_month_pending_items_seeded`).
   - `app/routers/`: routers FastAPI (`settings.py`, `uploads.py`, `transactions.py`, `categories.py`, `analytics.py`, `projections.py`).
   - `app/db.py`: conexión SQLite (`GASTOS_DB_PATH`) y `SCHEMA_SQL` base.
-  - `app/pg.py`: capa PostgreSQL opt-in (`DATABASE_URL`, `pg_conn(user_id)` con RLS). `alembic/`: esquema PG (0001 baseline, 0002 RLS).
+  - `app/pg.py`: capa PostgreSQL opt-in (`DATABASE_URL`, `pg_conn(user_id)` con RLS). `alembic/`: esquema PG (0001 baseline, 0002 RLS, 0003 auth, 0004 R2 object storage).
+  - `app/storage.py`: cliente Cloudflare R2 opt-in (`boto3` S3v4, URLs firmadas, validación de PDFs y comprobantes).
   - `app/migrate_sqlite_to_pg.py`: migración determinista y atómica de SQLite → PostgreSQL (multi-tenant, validación pre-flight y paridad SHA-256).
-  - `app/migrations.py`: migraciones incrementales no destructivas (`CURRENT_SCHEMA_VERSION = 6`).
+  - `app/migrations.py`: migraciones incrementales no destructivas (`CURRENT_SCHEMA_VERSION = 8`).
   - `app/projections.py`: proyección de cuotas y cupo usado (soporta `credit_card_id` + histórico `credit_cmr`).
   - `app/analytics.py`: matriz de categorías (`category-matrix`) y patrimonio neto (`net-worth`).
-  - `app/categorizer.py`, `app/seed_data.py`: categorización y datos iniciales.
+  - `app/categorizer.py`, `app/seed_data.py`, `app/utils.py`: categorización, datos iniciales y helpers de parseo/hash.
 - **Parsers:**
-  - `app/parsers/`: arquitectura extensible multi-banco (`base.py`, `registry.py`, `falabella_cmr.py`, `falabella_debit.py`).
+  - `app/parsers/`: arquitectura extensible multi-banco (`base.py`, `common.py`, `registry.py`, `falabella_cmr.py`, `falabella_debit.py`, `banco_chile.py`, `santander.py`, `bci.py`).
   - `app/pdf_parser.py` y `app/debit_parser.py`: shims de compatibilidad hacia `app/parsers/`.
 - **Frontend (Vanilla HTML/CSS/JS, sin build step):**
   - `app/static/index.html`, `app/static/styles.css` y ES Modules nativos en `app/static/js/` (entrada `main.js`; `state.js`, `utils.js`, `navigation.js`, `selects.js`, `dashboard.js`, `history.js`, `matrix.js`, `transactions.js`, `projections.js`, `plans.js`, `rules.js`, `settings.js`). Al cambiar JS, subir `?v=` del `<script type="module">` en `index.html`.
@@ -50,3 +51,12 @@ node --test tests/frontend/unit.test.js
 3. **Compatibilidad histórica:** Transacciones legadas (`credit_cmr` o débito con `credit_card_id IS NULL`) deben seguir funcionando en resúmenes, proyecciones y analítica.
 4. **Frontend y persistencia:** Cualquier edición (ej. cupo de tarjeta, filtros) debe persistir en backend y reflejarse tras recargar; mantener diseño responsive mobile-first.
 5. **Seguridad Git:** Nunca commitear `*.db`, `*.pdf`, `*.csv`, `.env` ni `.venv/`.
+
+## Decisiones por Subsistema (`docs/decisions/`)
+- Mantener `AGENTS.md` como mapa vivo (`<= 100` líneas, sin historial/changelog; reemplazar in-place).
+- Los "porqués" y trampas estructurales se guardan bajo demanda en **1 archivo vivo por subsistema** (creados solo cuando aplique):
+  - `docs/decisions/db-migrations.md` (`app/db.py`, `app/pg.py`, `app/migrations.py`, `alembic/`)
+  - `docs/decisions/parsers.md` (`app/pdf_parser.py`, `app/debit_parser.py`, `app/utils.py`)
+  - `docs/decisions/analytics-projections.md` (`app/analytics.py`, `app/projections.py`, `app/categorizer.py`)
+  - `docs/decisions/api-routers.md` (`app/main.py`, `app/schemas.py`, `app/helpers.py`, `app/routers/*`)
+  - `docs/decisions/frontend.md` (`app/static/index.html`, `app/static/styles.css`, `app/static/js/*`)

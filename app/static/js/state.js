@@ -35,6 +35,21 @@ export const state = {
     registrationOpen: true,
     user: null,
   },
+  billing: {
+    enabled: false,
+    plans: [],
+    status: null,
+  },
+  workspace: {
+    workspace_name: "Mi Espacio",
+    workspace_type: "personal",
+    default_currency: "CLP",
+    primary_bank: "",
+    onboarding_completed: false,
+    onboarding_skipped: false,
+    has_existing_data: false,
+    needs_onboarding: false,
+  },
   categories: [],
   creditCards: [],
   dash: {

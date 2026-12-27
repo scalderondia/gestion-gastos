@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Gestión Gastos — Finanzas Personales</title>
-  <link rel="stylesheet" href="/static/styles.css?v=26" />
+  <link rel="stylesheet" href="/static/styles.css?v=27" />
 </head>
 
 <body>
@@ -16,7 +16,7 @@
           <div class="brand-logo">GG</div>
           <div>
             <div class="brand-title">Gestión Gastos</div>
-            <div class="brand-subtitle">Finanzas Personales · Histórico &amp; Proyecciones</div>
+            <div class="brand-subtitle" id="brandSubtitle">Finanzas Personales · Histórico &amp; Proyecciones</div>
           </div>
         </div>
 
@@ -83,15 +83,15 @@
 
         <div id="dashEmptyState" class="card empty-hero hidden">
           <div class="empty-icon">📄</div>
-          <h2>Sube tu primer PDF de Banco Falabella CMR</h2>
+          <h2>Sube tu primera cartola bancaria (PDF o CSV)</h2>
           <p>
-            Arrastra aquí tu archivo <strong>Detalle de Movimientos Tarjeta CMR</strong>.
-            Tus categorías y diccionario inicial de tu planilla ya están precargados.
+            Arrastra aquí tu cartola de <strong>Banco Falabella</strong>, <strong>Banco de Chile</strong>,
+            <strong>Santander</strong> o <strong>BCI</strong> (Crédito o Débito).
           </p>
           <div class="dropzone" id="dashDropzone">
-            <input type="file" id="dashFileInput" accept=".pdf" hidden />
-            <p class="dropzone-title">Haz clic o arrastra tu PDF aquí</p>
-            <p class="dropzone-sub">Podrás volver a subir PDFs actualizados durante el mes sin duplicar movimientos</p>
+            <input type="file" id="dashFileInput" accept=".pdf,.csv" hidden />
+            <p class="dropzone-title">Haz clic o arrastra tu PDF o CSV aquí</p>
+            <p class="dropzone-sub">Podrás volver a subir cartolas actualizadas durante el mes sin duplicar movimientos</p>
           </div>
         </div>
 
@@ -700,15 +700,14 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h3>Subir PDF de Banco Falabella</h3>
-                <p class="card-sub">Soporta Tarjeta CMR (Crédito) y Cartola Cuenta Corriente (Débito) sin duplicados</p>
+                <h3>Subir Cartola Bancaria (PDF o CSV)</h3>
+                <p class="card-sub">Soporta Falabella, Banco de Chile, Santander y BCI (Crédito y Débito) sin duplicados</p>
               </div>
             </div>
             <div class="dropzone" id="settingsDropzone">
-              <input type="file" id="settingsFileInput" accept=".pdf" hidden />
-              <p class="dropzone-title">Arrastra tu PDF aquí o haz clic para seleccionar</p>
-              <p class="dropzone-sub" id="settingsDropzoneSub">Detección automática: Tarjeta CMR (Crédito) o Cuenta
-                Corriente (Débito)</p>
+              <input type="file" id="settingsFileInput" accept=".pdf,.csv" hidden />
+              <p class="dropzone-title">Arrastra tu PDF o CSV aquí o haz clic para seleccionar</p>
+              <p class="dropzone-sub" id="settingsDropzoneSub">Detección automática de banco y cuenta (Crédito o Débito)</p>
             </div>
             <div class="password-row">
               <select id="uploadCreditCardSelect" class="input" title="Tarjeta de crédito destino para cartolas CMR">
@@ -793,6 +792,66 @@
               <tbody id="creditCardsTableBody"></tbody>
             </table>
           </div>
+        </div>
+
+        <div class="card hidden" id="billingSettingsCard" style="margin-top:18px;">
+          <div class="card-header">
+            <div>
+              <h3>Suscripción y Facturación</h3>
+              <p class="card-sub">Gestiona tu plan Pro y métodos de pago con Stripe</p>
+            </div>
+          </div>
+          <div id="billingStatusSummary" style="margin-bottom:12px;"></div>
+          <div id="billingActions" class="inline-form" style="flex-wrap:wrap;gap:8px;"></div>
+        </div>
+
+        <div class="card" style="margin-top:18px;">
+          <div class="card-header">
+            <div>
+              <h3>Privacidad y Datos (Ley 21.719)</h3>
+              <p class="card-sub">Ejerce tu derecho de portabilidad y supresión sobre tus datos personales y financieros</p>
+            </div>
+          </div>
+          <div class="privacy-grid">
+            <div class="privacy-panel">
+              <h4>Portabilidad de Datos (Exportar)</h4>
+              <p class="card-sub">Descarga una copia completa en formato ZIP con archivos CSV (UTF-8) de tus transacciones, categorías, reglas, tarjetas, presupuestos, proyecciones y configuración.</p>
+              <button type="button" id="exportPrivacyZipBtn" class="btn btn-secondary privacy-action-btn">Descargar copia completa (.zip)</button>
+            </div>
+            <div class="privacy-panel danger-zone">
+              <h4>Zona de Peligro — Derecho de Supresión</h4>
+              <p class="card-sub">Elimina permanentemente tu cuenta, sesiones activas, movimientos, reglas, tarjetas, presupuestos y respaldos locales. Esta acción es irreversible.</p>
+              <button type="button" id="openPurgeAccountModalBtn" class="btn btn-danger privacy-action-btn">Eliminar cuenta y todos mis datos</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:18px;">
+          <div class="card-header">
+            <div>
+              <h3>Espacio de Trabajo</h3>
+              <p class="card-sub">Personaliza el nombre, tipo de espacio y moneda predeterminada</p>
+            </div>
+            <button type="button" id="reopenOnboardingBtn" class="btn btn-secondary btn-sm">Reabrir asistente de bienvenida</button>
+          </div>
+          <form id="workspaceSettingsForm" class="inline-form">
+            <input type="text" id="wsNameInput" class="input" placeholder="Nombre del espacio" maxlength="80" required />
+            <select id="wsTypeSelect" class="input">
+              <option value="personal">Personal</option>
+              <option value="household">Hogar / Pareja</option>
+              <option value="business">Empresa</option>
+            </select>
+            <select id="wsCurrencySelect" class="input">
+              <option value="CLP">CLP ($)</option>
+              <option value="USD">USD (US$)</option>
+              <option value="EUR">EUR (€)</option>
+              <option value="PEN">PEN (S/)</option>
+              <option value="COP">COP (COP$)</option>
+              <option value="MXN">MXN (MX$)</option>
+              <option value="ARS">ARS (AR$)</option>
+            </select>
+            <button type="submit" class="btn btn-primary btn-sm">Guardar espacio</button>
+          </form>
         </div>
       </section>
     </main>
@@ -1100,6 +1159,187 @@
     </div>
   </div>
 
+  <div id="onboardingOverlay" class="onboarding-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="onboardingTitle">
+    <div class="onboarding-card">
+      <div class="onboarding-header">
+        <div>
+          <h2 id="onboardingTitle">Configura tu espacio financiero</h2>
+          <p class="card-sub">Completa estos 3 pasos rápidos para personalizar tus cuentas y moneda</p>
+        </div>
+      </div>
+
+      <div class="onboarding-stepper" aria-label="Progreso de configuración">
+        <div class="stepper-item active" data-step="1"><span class="stepper-num">1</span><span>Espacio</span></div>
+        <div class="stepper-item" data-step="2"><span class="stepper-num">2</span><span>Moneda</span></div>
+        <div class="stepper-item" data-step="3"><span class="stepper-num">3</span><span>Cuenta inicial</span></div>
+      </div>
+
+      <div id="onboardingErrorBanner" class="auth-error hidden" role="alert"></div>
+
+      <form id="onboardingForm" novalidate>
+        <div id="onboardingStep1" class="onboarding-step">
+          <label for="onboardingWsName" class="onboarding-label">Nombre de tu organización o espacio</label>
+          <input type="text" id="onboardingWsName" class="input" placeholder="Ej. Mi Espacio, Hogar Silva, PyME Norte" maxlength="80" required />
+
+          <label class="onboarding-label" style="margin-top:14px;">Tipo de espacio</label>
+          <div class="choice-grid">
+            <label class="choice-card">
+              <input type="radio" name="onboardingWsType" value="personal" checked />
+              <span class="choice-title">Personal</span>
+              <span class="choice-sub">Finanzas individuales</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="onboardingWsType" value="household" />
+              <span class="choice-title">Hogar / Pareja</span>
+              <span class="choice-sub">Gastos compartidos</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="onboardingWsType" value="business" />
+              <span class="choice-title">Empresa</span>
+              <span class="choice-sub">Flujo de negocio</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="onboardingStep2" class="onboarding-step hidden">
+          <label class="onboarding-label">Moneda predeterminada</label>
+          <div class="choice-grid choice-grid-currencies">
+            <label class="choice-card">
+              <input type="radio" name="onboardingCurrency" value="CLP" checked />
+              <span class="choice-title">CLP ($)</span>
+              <span class="choice-sub">Peso Chileno</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="onboardingCurrency" value="USD" />
+              <span class="choice-title">USD (US$)</span>
+              <span class="choice-sub">Dólar EE.UU.</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="onboardingCurrency" value="EUR" />
+              <span class="choice-title">EUR (€)</span>
+              <span class="choice-sub">Euro</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="onboardingCurrency" value="PEN" />
+              <span class="choice-title">PEN (S/)</span>
+              <span class="choice-sub">Sol Peruano</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="onboardingCurrency" value="COP" />
+              <span class="choice-title">COP (COP$)</span>
+              <span class="choice-sub">Peso Colombiano</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="onboardingCurrency" value="MXN" />
+              <span class="choice-title">MXN (MX$)</span>
+              <span class="choice-sub">Peso Mexicano</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="onboardingCurrency" value="ARS" />
+              <span class="choice-title">ARS (AR$)</span>
+              <span class="choice-sub">Peso Argentino</span>
+            </label>
+          </div>
+          <div class="currency-preview-box">
+            <span class="choice-sub">Vista previa de formato:</span>
+            <strong id="onboardingCurrencyPreview">$125.000</strong>
+          </div>
+        </div>
+
+        <div id="onboardingStep3" class="onboarding-step hidden">
+          <label class="onboarding-label">Cuenta inicial principal</label>
+          <div class="choice-grid choice-grid-2">
+            <label class="choice-card">
+              <input type="radio" name="onboardingAcctType" value="credit_card" checked />
+              <span class="choice-title">Tarjeta de Crédito</span>
+              <span class="choice-sub">CMR, Visa, Mastercard</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="onboardingAcctType" value="debit_checking" />
+              <span class="choice-title">Cuenta Corriente / Débito</span>
+              <span class="choice-sub">Banco principal</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="onboardingAcctType" value="mercado_pago" />
+              <span class="choice-title">Mercado Pago</span>
+              <span class="choice-sub">Billetera digital</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="onboardingAcctType" value="cash" />
+              <span class="choice-title">Efectivo</span>
+              <span class="choice-sub">Caja / Billetera</span>
+            </label>
+          </div>
+
+          <div id="onboardingCreditCardFields" class="onboarding-subfields">
+            <div class="grid-2-tight">
+              <div>
+                <label for="onboardingCardName" class="onboarding-label">Nombre de la tarjeta</label>
+                <input type="text" id="onboardingCardName" class="input" value="CMR Falabella" maxlength="100" />
+              </div>
+              <div>
+                <label for="onboardingCardBank" class="onboarding-label">Banco / Emisor</label>
+                <input type="text" id="onboardingCardBank" class="input" value="Falabella" maxlength="50" />
+              </div>
+            </div>
+            <div class="grid-2-tight">
+              <div>
+                <label for="onboardingCardLast4" class="onboarding-label">Últimos 4 dígitos (opcional)</label>
+                <input type="text" id="onboardingCardLast4" class="input" placeholder="Ej. 4321" maxlength="4" inputmode="numeric" />
+              </div>
+              <div>
+                <label for="onboardingCardLimit" class="onboarding-label">Cupo total (opcional)</label>
+                <input type="number" id="onboardingCardLimit" class="input" placeholder="Ej. 2000000" min="0" />
+              </div>
+            </div>
+            <div class="grid-2-tight">
+              <div>
+                <label for="onboardingCardBillingDay" class="onboarding-label">Día facturación (1-31)</label>
+                <input type="number" id="onboardingCardBillingDay" class="input" placeholder="Ej. 28" min="1" max="31" />
+              </div>
+              <div>
+                <label for="onboardingCardDueDay" class="onboarding-label">Día vencimiento (1-31)</label>
+                <input type="number" id="onboardingCardDueDay" class="input" placeholder="Ej. 15" min="1" max="31" />
+              </div>
+            </div>
+            <div style="margin-top:8px;">
+              <label class="onboarding-label">Color identificador</label>
+              <input type="hidden" id="onboardingCardColor" value="#ef4444" />
+              <div class="swatch-row">
+                <button type="button" class="swatch-btn onboarding-swatch active" data-color="#ef4444" style="background:#ef4444" aria-label="Rojo"></button>
+                <button type="button" class="swatch-btn onboarding-swatch" data-color="#2563eb" style="background:#2563eb" aria-label="Azul"></button>
+                <button type="button" class="swatch-btn onboarding-swatch" data-color="#10b981" style="background:#10b981" aria-label="Verde"></button>
+                <button type="button" class="swatch-btn onboarding-swatch" data-color="#f59e0b" style="background:#f59e0b" aria-label="Ámbar"></button>
+                <button type="button" class="swatch-btn onboarding-swatch" data-color="#7c3aed" style="background:#7c3aed" aria-label="Morado"></button>
+                <button type="button" class="swatch-btn onboarding-swatch" data-color="#0f172a" style="background:#0f172a" aria-label="Oscuro"></button>
+              </div>
+            </div>
+          </div>
+
+          <div id="onboardingBalanceFields" class="onboarding-subfields hidden">
+            <div id="onboardingDebitBankWrap" class="hidden">
+              <label for="onboardingDebitBank" class="onboarding-label">Banco principal</label>
+              <input type="text" id="onboardingDebitBank" class="input" placeholder="Ej. Banco de Chile, Banco Estado" maxlength="50" />
+            </div>
+            <label for="onboardingInitBalance" class="onboarding-label" style="margin-top:8px;">Saldo inicial de referencia</label>
+            <input type="number" id="onboardingInitBalance" class="input" value="0" />
+          </div>
+
+          <div id="onboardingSummary" class="onboarding-summary"></div>
+        </div>
+
+        <div class="onboarding-footer">
+          <button type="button" id="onboardingSkipBtn" class="btn btn-ghost">Omitir por ahora</button>
+          <div class="onboarding-footer-actions">
+            <button type="button" id="onboardingBackBtn" class="btn btn-secondary hidden">Atrás</button>
+            <button type="button" id="onboardingNextBtn" class="btn btn-primary">Siguiente</button>
+            <button type="submit" id="onboardingFinishBtn" class="btn btn-primary hidden">Finalizar configuración</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div id="authOverlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="authTitle">
     <div class="auth-card">
       <div class="auth-brand">
@@ -1133,8 +1373,37 @@
     </div>
   </div>
 
+  <div id="purgeAccountModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Eliminar cuenta y todos los datos</h3>
+        <button type="button" class="icon-btn" id="closePurgeAccountModal">✕</button>
+      </div>
+      <form id="purgeAccountForm" class="modal-body">
+        <p class="danger-warning-text">Esta acción eliminará de forma permanente e irreversible:</p>
+        <ul class="purge-summary-list">
+          <li>Todas tus transacciones, cartolas subidas y reglas de categorización</li>
+          <li>Tus tarjetas de crédito, categorías, subcategorías, presupuestos y proyecciones</li>
+          <li>Tu cuenta de usuario, sesiones activas y respaldos locales</li>
+        </ul>
+        <button type="button" id="purgeExportFirstBtn" class="btn btn-secondary" style="margin-bottom:10px;">Exportar mis datos antes de eliminar</button>
+        <div id="purgeErrorBanner" class="auth-error hidden" role="alert"></div>
+        <label for="purgeConfirmInput">Escribe <strong>ELIMINAR</strong> para confirmar</label>
+        <input type="text" id="purgeConfirmInput" class="input" placeholder="ELIMINAR" autocomplete="off" required />
+        <div id="purgePasswordWrap">
+          <label for="purgePasswordInput">Contraseña actual</label>
+          <input type="password" id="purgePasswordInput" class="input" autocomplete="current-password" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="cancelPurgeAccountModal">Cancelar</button>
+          <button type="submit" id="confirmPurgeBtn" class="btn btn-danger" disabled>Eliminar permanentemente</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div id="chartTooltip" class="chart-tooltip hidden"></div>
-  <script type="module" src="/static/js/main.js?v=65"></script>
+  <script type="module" src="/static/js/main.js?v=68"></script>
 </body>
 
 </html>
