@@ -2,6 +2,7 @@ import { loadMonthClosing } from "./history.js";
 import { drillDownToTransactions, replaceHistoryState, switchTab } from "./navigation.js";
 import { MONTH_SHORT } from "./state.js";
 import { loadCreditCards, syncMonthSelects, syncSharedFilterButtons } from "./selects.js";
+import { updatePendingReconciliationsBadge } from "./reconciliations.js";
 import { state } from "./state.js";
 import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, safeColor, toast } from "./utils.js";
 
@@ -58,6 +59,7 @@ export async function loadDashboard() {
   }
 
   updateUncategorizedBadge(data.kpis.total_uncategorized_count ?? data.kpis.uncategorized_count);
+  updatePendingReconciliationsBadge(data.kpis.pending_reconciliations_count || 0);
   loadMonthClosing(data.selected_month, data.kpis, data.month_forecast);
   renderKPIs(data.kpis);
   renderCreditCardsBreakdown(data.credit_cards_breakdown || [], creditCardId, accountType);

@@ -215,6 +215,17 @@ export function renderTxBudgetTagHtml(tx) {
   return "";
 }
 
+export function renderTxReconciliationBadgeHtml(tx) {
+  if (!tx || !tx.reconciliation_status) return "";
+  const isConfirmed = tx.reconciliation_status === "confirmed";
+  const label = isConfirmed ? "⇄ Conciliado" : "⇄ Sugerido";
+  const kindText = tx.reconciliation_kind === "card_payment" ? "Pago tarjeta" : "Traspaso propio";
+  const counterpart = tx.reconciliation_counterpart_description
+    ? `${kindText} · ${tx.reconciliation_counterpart_account || ""} (${tx.reconciliation_counterpart_description})`
+    : kindText;
+  return `<span class="tx-rec-badge ${isConfirmed ? "is-confirmed" : "is-suggested"}" title="${esc(counterpart)}">${label}</span>`;
+}
+
 export function updateTxRowInPlace(tr, tx, updated) {
   const wasUncat = tx.categorized_by === "uncategorized" && !tx.exclude_from_summary;
   Object.assign(tx, updated);
@@ -462,6 +473,7 @@ export function renderTxRowHtml(tx) {
         <div class="tx-meta-tags">
           ${splitBadge}
           <span class="tx-budget-tag-slot">${renderTxBudgetTagHtml(tx)}</span>
+          ${renderTxReconciliationBadgeHtml(tx)}
           <span class="tx-note-wrap">${tx.notes
             ? `<button type="button" class="tx-note-chip" title="Clic para editar comentario o etiqueta">🏷 ${esc(tx.notes)}</button>`
             : `<button type="button" class="tx-note-add" title="Agregar comentario o etiqueta para recordar qué es">+ Nota</button>`}</span>

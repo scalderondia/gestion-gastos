@@ -284,6 +284,7 @@ export const MODAL_IDS = [
   "creditCardModal",
   "purgeAccountModal",
   "uploadDetailModal",
+  "reconcileModal",
 ];
 
 export function closeAllModals({ fromHistory = false } = {}) {

@@ -26,6 +26,7 @@ import {
   toggleSelectAllTx,
   unsplitCurrentTx,
 } from "./transactions.js";
+import { initReconciliationPanel } from "./reconciliations.js";
 import { api, toast } from "./utils.js";
 
 async function init() {
@@ -757,6 +758,7 @@ async function init() {
     }
   });
 
+  initReconciliationPanel();
   initOnboarding({
     onCompleted: async () => {
       await loadCreditCards();

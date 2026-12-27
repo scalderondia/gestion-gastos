@@ -55,6 +55,7 @@ TABLES: tuple[str, ...] = (
     "credit_cards",
     "uploads",
     "transactions",
+    "transaction_reconciliations",
     "app_settings",
     "fixed_expenses",
     "pending_items",
@@ -69,6 +70,7 @@ ID_TABLES: tuple[str, ...] = (
     "credit_cards",
     "uploads",
     "transactions",
+    "transaction_reconciliations",
     "fixed_expenses",
     "pending_items",
 )
@@ -80,6 +82,7 @@ _CANONICAL_ORDER_BY: dict[str, str] = {
     "credit_cards": "id ASC",
     "uploads": "id ASC",
     "transactions": "id ASC",
+    "transaction_reconciliations": "id ASC",
     "app_settings": "key ASC",
     "fixed_expenses": "id ASC",
     "pending_items": "id ASC",
@@ -289,6 +292,24 @@ monthly_category_budgets_tbl = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
+transaction_reconciliations_tbl = Table(
+    "transaction_reconciliations",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("user_id", Uuid(as_uuid=True), nullable=False),
+    Column("source_tx_id", BigInteger, nullable=False),
+    Column("target_tx_id", BigInteger, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("confidence", Integer, nullable=False),
+    Column("match_reason", Text, nullable=True),
+    Column("prev_source_tx_type", Text, nullable=True),
+    Column("prev_target_tx_type", Text, nullable=True),
+    Column("created_by", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
 TABLE_MAP: dict[str, Table] = {
     "categories": categories_tbl,
     "subcategories": subcategories_tbl,
@@ -296,6 +317,7 @@ TABLE_MAP: dict[str, Table] = {
     "credit_cards": credit_cards_tbl,
     "uploads": uploads_tbl,
     "transactions": transactions_tbl,
+    "transaction_reconciliations": transaction_reconciliations_tbl,
     "app_settings": app_settings_tbl,
     "fixed_expenses": fixed_expenses_tbl,
     "pending_items": pending_items_tbl,
@@ -652,6 +674,21 @@ def _convert_row(table: str, row: dict[str, Any]) -> dict[str, Any]:
             "created_at": dt_ts("created_at"),
             "updated_at": dt_ts("updated_at"),
         }
+    if table == "transaction_reconciliations":
+        return {
+            "id": i64("id"),
+            "source_tx_id": i64("source_tx_id"),
+            "target_tx_id": i64("target_tx_id"),
+            "kind": txt("kind"),
+            "status": txt("status"),
+            "confidence": i32("confidence"),
+            "match_reason": txt("match_reason", nullable=True),
+            "prev_source_tx_type": txt("prev_source_tx_type", nullable=True),
+            "prev_target_tx_type": txt("prev_target_tx_type", nullable=True),
+            "created_by": txt("created_by"),
+            "created_at": dt_ts("created_at"),
+            "updated_at": dt_ts("updated_at"),
+        }
     if table == "app_settings":
         return {
             "key": txt("key"),
@@ -746,7 +783,7 @@ def _validate_and_fix_fks(
     """Verify FK integrity across extracted rows. Hard FKs always fail fast."""
     id_sets: dict[str, set[int]] = {
         t: {r["id"] for r in tables[t]}
-        for t in ("categories", "subcategories", "rules", "credit_cards", "uploads")
+        for t in ("categories", "subcategories", "rules", "credit_cards", "uploads", "transactions")
     }
 
     # Hard NOT NULL FKs
@@ -754,6 +791,15 @@ def _validate_and_fix_fks(
         if row["category_id"] not in id_sets["categories"]:
             raise ForeignKeyIntegrityError(
                 f"Dangling hard FK in subcategories.category_id={row['category_id']} (row={row['id']})"
+            )
+    for row in tables["transaction_reconciliations"]:
+        if row["source_tx_id"] not in id_sets["transactions"]:
+            raise ForeignKeyIntegrityError(
+                f"Dangling hard FK in transaction_reconciliations.source_tx_id={row['source_tx_id']} (row={row['id']})"
+            )
+        if row["target_tx_id"] not in id_sets["transactions"]:
+            raise ForeignKeyIntegrityError(
+                f"Dangling hard FK in transaction_reconciliations.target_tx_id={row['target_tx_id']} (row={row['id']})"
             )
     for row in tables["monthly_category_budgets"]:
         if row["category_id"] not in id_sets["categories"]:
@@ -990,6 +1036,28 @@ def _compute_summary_from_tables(tables: dict[str, list[dict[str, Any]]]) -> Mig
                 "updated_at": _fmt_ts(r["updated_at"]),
             }
             for r in tables["monthly_category_budgets"]
+        ],
+        "transaction_reconciliations": [
+            {
+                "source_dedup_key": next(
+                    (t["dedup_key"] for t in tables["transactions"] if t["id"] == r["source_tx_id"]),
+                    None,
+                ),
+                "target_dedup_key": next(
+                    (t["dedup_key"] for t in tables["transactions"] if t["id"] == r["target_tx_id"]),
+                    None,
+                ),
+                "kind": r["kind"],
+                "status": r["status"],
+                "confidence": r["confidence"],
+                "match_reason": r["match_reason"],
+                "prev_source_tx_type": r["prev_source_tx_type"],
+                "prev_target_tx_type": r["prev_target_tx_type"],
+                "created_by": r["created_by"],
+                "created_at": _fmt_ts(r["created_at"]),
+                "updated_at": _fmt_ts(r["updated_at"]),
+            }
+            for r in tables["transaction_reconciliations"]
         ],
     }
 
@@ -1238,6 +1306,9 @@ def _remap_row(
             payload["credit_card_id"] = id_map["credit_cards"][row["credit_card_id"]]
     elif table == "monthly_category_budgets":
         payload["category_id"] = id_map["categories"][row["category_id"]]
+    elif table == "transaction_reconciliations":
+        payload["source_tx_id"] = id_map["transactions"][row["source_tx_id"]]
+        payload["target_tx_id"] = id_map["transactions"][row["target_tx_id"]]
 
     return payload
 

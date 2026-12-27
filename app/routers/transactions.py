@@ -16,6 +16,7 @@ from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.helpers import _has_fixed_psicologo, _resolve_credit_card_id, ensure_month_pending_items_seeded
 from app.utils import clean_description, make_dedup_key, sanitize_csv_cell
 from app.projections import add_months, resolve_billing_cycle, resolve_salary_billing_cycle
+from app.reconciliation import reconcile_transactions
 from app.schemas import (
     AccountFilter,
     ManualTransactionCreate,
@@ -82,6 +83,58 @@ def _annotate_tx_budget_rows(conn, rows: list[dict], month_mode: str = "billing_
         )
         row["in_budget"] = in_b
         row["budget_exclusion_reason"] = reason
+    return rows
+
+
+def _annotate_tx_reconciliations(conn, rows: list[dict]) -> list[dict]:
+    if not rows:
+        return rows
+    rec_rows = conn.execute(
+        """
+        SELECT
+            r.id, r.source_tx_id, r.target_tx_id, r.kind, r.status,
+            s.account_type AS source_account, s.description_clean AS source_desc,
+            t.account_type AS target_account, t.description_clean AS target_desc
+        FROM transaction_reconciliations r
+        JOIN transactions s ON s.id = r.source_tx_id
+        JOIN transactions t ON t.id = r.target_tx_id
+        WHERE r.status IN ('confirmed', 'suggested')
+        ORDER BY CASE r.status WHEN 'confirmed' THEN 0 ELSE 1 END, r.confidence DESC, r.id DESC
+        """
+    ).fetchall()
+    by_tx: dict[int, dict] = {}
+    for rec in rec_rows:
+        s_id = int(rec["source_tx_id"])
+        t_id = int(rec["target_tx_id"])
+        if s_id not in by_tx:
+            by_tx[s_id] = {
+                "reconciliation_id": int(rec["id"]),
+                "reconciliation_status": rec["status"],
+                "reconciliation_kind": rec["kind"],
+                "reconciliation_counterpart_id": t_id,
+                "reconciliation_counterpart_account": rec["target_account"],
+                "reconciliation_counterpart_description": rec["target_desc"],
+            }
+        if t_id not in by_tx:
+            by_tx[t_id] = {
+                "reconciliation_id": int(rec["id"]),
+                "reconciliation_status": rec["status"],
+                "reconciliation_kind": rec["kind"],
+                "reconciliation_counterpart_id": s_id,
+                "reconciliation_counterpart_account": rec["source_account"],
+                "reconciliation_counterpart_description": rec["source_desc"],
+            }
+    for row in rows:
+        meta = by_tx.get(int(row["id"]))
+        if meta:
+            row.update(meta)
+        else:
+            row["reconciliation_id"] = None
+            row["reconciliation_status"] = None
+            row["reconciliation_kind"] = None
+            row["reconciliation_counterpart_id"] = None
+            row["reconciliation_counterpart_account"] = None
+            row["reconciliation_counterpart_description"] = None
     return rows
 
 
@@ -260,7 +313,7 @@ def list_transactions(
                 """,
                 [*params, limit, offset],
             ).fetchall()
-            items = _annotate_tx_budget_rows(conn, [dict(r) for r in rows], month_mode=month_mode)
+            items = _annotate_tx_reconciliations(conn, _annotate_tx_budget_rows(conn, [dict(r) for r in rows], month_mode=month_mode))
         else:
             rows = conn.execute(
                 f"""
@@ -270,7 +323,7 @@ def list_transactions(
                 """,
                 params,
             ).fetchall()
-            annotated = _annotate_tx_budget_rows(conn, [dict(r) for r in rows], month_mode=month_mode)
+            annotated = _annotate_tx_reconciliations(conn, _annotate_tx_budget_rows(conn, [dict(r) for r in rows], month_mode=month_mode))
             want_in_budget = budget_scope == "in_budget"
             filtered = [r for r in annotated if bool(r["in_budget"]) is want_in_budget]
             total = len(filtered)
@@ -693,6 +746,7 @@ def create_manual_transaction(
                 cat_by,
             ),
         )
+        reconcile_transactions(conn, candidate_tx_ids=[tx_id])
         row = conn.execute("SELECT * FROM transactions WHERE id = ?", (tx_id,)).fetchone()
         current_ym = _dt.now().strftime("%Y-%m")
         ensure_month_pending_items_seeded(conn, current_ym)

@@ -24,6 +24,7 @@ EXPORT_TABLES: tuple[tuple[str, str], ...] = (
     ("credit_cards", "id ASC"),
     ("uploads", "id ASC"),
     ("transactions", "purchase_date DESC, id DESC"),
+    ("transaction_reconciliations", "id ASC"),
     ("rules", "priority DESC, id ASC"),
     ("app_settings", "key ASC"),
     ("fixed_expenses", "id ASC"),
@@ -109,6 +110,14 @@ _TABLE_SELECTS: dict[str, tuple[list[str], str]] = {
         ["month", "category_id", "budget", "updated_at"],
         "SELECT month, category_id, budget, updated_at FROM monthly_category_budgets ORDER BY month DESC, category_id ASC",
     ),
+    "transaction_reconciliations": (
+        [
+            "id", "source_tx_id", "target_tx_id", "kind", "status", "confidence",
+            "match_reason", "prev_source_tx_type", "prev_target_tx_type",
+            "created_by", "created_at", "updated_at",
+        ],
+        "SELECT id, source_tx_id, target_tx_id, kind, status, confidence, match_reason, prev_source_tx_type, prev_target_tx_type, created_by, created_at, updated_at FROM transaction_reconciliations ORDER BY id ASC",
+    ),
 }
 
 PURGE_TABLE_ORDER: tuple[str, ...] = (
@@ -117,6 +126,7 @@ PURGE_TABLE_ORDER: tuple[str, ...] = (
     "pending_items",
     "fixed_expenses",
     "app_settings",
+    "transaction_reconciliations",
     "transactions",
     "uploads",
     "credit_cards",
