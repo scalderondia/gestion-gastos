@@ -47,7 +47,8 @@ const load = (name) => import(pathToFileURL(path.join(jsDir, name)).href);
 let fmtCLP, fmtCurrency, fmtMonth, esc, getCookie, buildRequestHeaders, buildHistorySnapshot, buildHashFromSnapshot,
   parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS,
   state, VALID_TABS, historyNav, renderKPIs, renderBillingCard, handleBillingReturnQueryParams,
-  isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle;
+  isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle,
+  renderNetWorth, renderMonthHealthCard;
 
 test.before(async () => {
   ({ fmtCLP, fmtCurrency, fmtMonth, esc, getCookie, buildRequestHeaders } = await load("utils.js"));
@@ -59,6 +60,8 @@ test.before(async () => {
   ({ isPurgeConfirmationValid } = await load("privacy.js"));
   ({ shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle } =
     await load("onboarding.js"));
+  ({ renderNetWorth } = await load("projections.js"));
+  ({ renderMonthHealthCard } = await load("history.js"));
 });
 
 test.describe("Frontend Unit Tests - Formatting & Escaping", () => {
@@ -466,6 +469,150 @@ test.describe("Frontend Unit Tests - Issue #46 Regressions", () => {
       state.openModal = prevOpenModal;
       global.history.state = prevHistoryState;
       historyNav.suppressPopstate = prevSuppress;
+    }
+  });
+});
+
+test.describe("Frontend Unit Tests - Emergency Fund Net Liquidity (Issue #65)", () => {
+  test("renderNetWorth displays net liquidity, cycle deduction, deficit, and zero-cycle states", () => {
+    const prevGetEl = global.document.getElementById;
+    const wrap = { innerHTML: "" };
+    const subEl = { textContent: "" };
+    global.document.getElementById = (id) => {
+      if (id === "netWorthSummary") return wrap;
+      if (id === "netWorthSub") return subEl;
+      return null;
+    };
+
+    try {
+      state.workspace = { default_currency: "CLP" };
+
+      // Normal case with current_cycle_due > 0
+      renderNetWorth({
+        assets: {
+          debit_balance: 1000000,
+          mercado_pago_balance: 0,
+          cash_balance: 0,
+          fintual_balance: 0,
+          liquid_cash: 1000000,
+          net_liquid_cash: 890000,
+          emergency_liquid_cash: 890000,
+          third_party_receivable: 0,
+        },
+        liabilities: {
+          own_installments_debt: 60000,
+          third_party_installments_debt: 0,
+          cmr_current_1c: 80000,
+          current_cycle_due: 110000,
+          total_liabilities: 140000,
+          by_card: [],
+        },
+        net_worth: 860000,
+        monthly_base_burn: 500000,
+        emergency_months: 1.78,
+        emergency_target_months: 6,
+        emergency_target_amount: 3000000,
+      });
+      assert.ok(wrap.innerHTML.includes("Liquidez neta $890.000 (−$110.000 ciclo)"));
+
+      // Deficit case: net_liquid_cash < 0 and progress bar clamped to 0%
+      renderNetWorth({
+        assets: {
+          debit_balance: 200000,
+          mercado_pago_balance: 0,
+          cash_balance: 0,
+          fintual_balance: 0,
+          liquid_cash: 200000,
+          net_liquid_cash: -300000,
+          emergency_liquid_cash: 0,
+          third_party_receivable: 0,
+        },
+        liabilities: {
+          own_installments_debt: 0,
+          third_party_installments_debt: 0,
+          cmr_current_1c: 500000,
+          current_cycle_due: 500000,
+          total_liabilities: 500000,
+          by_card: [],
+        },
+        net_worth: -300000,
+        monthly_base_burn: 500000,
+        emergency_months: 0,
+        emergency_target_months: 6,
+        emergency_target_amount: 3000000,
+      });
+      assert.ok(wrap.innerHTML.includes("Déficit de liquidez -$300.000 (Bruto $200.000 − Ciclo $500.000)"));
+      assert.ok(wrap.innerHTML.includes("width:0%"));
+
+      // Zero cycle due case
+      renderNetWorth({
+        assets: {
+          debit_balance: 1000000,
+          mercado_pago_balance: 0,
+          cash_balance: 0,
+          fintual_balance: 0,
+          liquid_cash: 1000000,
+          net_liquid_cash: 1000000,
+          emergency_liquid_cash: 1000000,
+          third_party_receivable: 0,
+        },
+        liabilities: {
+          own_installments_debt: 0,
+          third_party_installments_debt: 0,
+          cmr_current_1c: 0,
+          current_cycle_due: 0,
+          total_liabilities: 0,
+          by_card: [],
+        },
+        net_worth: 1000000,
+        monthly_base_burn: 500000,
+        emergency_months: 2.0,
+        emergency_target_months: 6,
+        emergency_target_amount: 3000000,
+      });
+      assert.ok(wrap.innerHTML.includes("de tu colchón objetivo en liquidez neta"));
+    } finally {
+      global.document.getElementById = prevGetEl;
+    }
+  });
+
+  test("renderMonthHealthCard displays net liquidity and cycle deduction", () => {
+    const prevGetEl = global.document.getElementById;
+    const card = { classList: { add() {}, remove() {} } };
+    const grid = { innerHTML: "", querySelectorAll: () => [] };
+    const badge = { textContent: "", style: {} };
+    const titleEl = { textContent: "" };
+    const subEl = { textContent: "" };
+    global.document.getElementById = (id) => {
+      if (id === "monthHealthCard") return card;
+      if (id === "monthHealthGrid") return grid;
+      if (id === "monthHealthBadge") return badge;
+      if (id === "monthHealthTitle") return titleEl;
+      if (id === "monthHealthSub") return subEl;
+      return null;
+    };
+
+    try {
+      state.dash.accountType = "all";
+      state.dash.titular = "all";
+      state.dash.data = { by_category: [] };
+      state.netWorth = {
+        active_fixed_total: 400000,
+        emergency_months: 1.78,
+        emergency_target_months: 6,
+        assets: { fintual_balance: 0, liquid_cash: 1000000, net_liquid_cash: 890000 },
+        liabilities: { current_cycle_due: 110000 },
+      };
+
+      renderMonthHealthCard("2026-11", { income_total: 2000000 }, null);
+      assert.ok(grid.innerHTML.includes("Liquidez neta $890.000 (−$110.000 ciclo)"));
+
+      state.netWorth.liabilities.current_cycle_due = 0;
+      state.netWorth.assets.net_liquid_cash = 1000000;
+      renderMonthHealthCard("2026-11", { income_total: 2000000 }, null);
+      assert.ok(grid.innerHTML.includes("Liquidez neta $1.000.000 · Fintual en $0 (Config.)"));
+    } finally {
+      global.document.getElementById = prevGetEl;
     }
   });
 });
