@@ -377,7 +377,10 @@ def update_transaction(tx_id: int, payload: TransactionPatch):
 def create_manual_transaction(payload: ManualTransactionCreate):
     monto_val = payload.monto
     valor_cuota = payload.valor_cuota if payload.valor_cuota is not None else monto_val
-    if payload.tx_type == "pago_anticipado" and payload.account_type == "credit_cmr":
+    if payload.account_type in ("debit_checking", "mercado_pago", "cash"):
+        monto_val = abs(monto_val)
+        valor_cuota = abs(valor_cuota)
+    elif payload.tx_type == "pago_anticipado" and payload.account_type == "credit_cmr":
         monto_val = -abs(monto_val)
         valor_cuota = -abs(valor_cuota)
     desc_raw = payload.description.strip()

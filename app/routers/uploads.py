@@ -18,6 +18,7 @@ from app.parsers import (
     default_registry,
 )
 from app.pdf_parser import make_dedup_key, parse_falabella_pdf
+from app.utils import make_legacy_signed_debit_dedup_key
 from app.projections import resolve_salary_billing_cycle
 from app.schemas import ReceiptDownloadUrlOut, ReceiptOut, UploadDownloadUrlOut
 from app.storage import (
@@ -182,16 +183,51 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
     new_items: list[dict] = []
 
     for tx in statement.transactions:
+        norm_monto = abs(int(tx.monto or 0))
+        norm_income = 1 if tx.is_income else 0
+        effective_dedup_key = tx.dedup_key
+        legacy_neg_key = make_legacy_signed_debit_dedup_key(
+            tx.purchase_date, tx.description_raw, -norm_monto, norm_income, tx.occurrence_index
+        )
+
         existing = conn.execute(
-            "SELECT id, saldo FROM transactions WHERE dedup_key = ?", (tx.dedup_key,)
+            "SELECT id, saldo, monto, valor_cuota FROM transactions WHERE dedup_key = ?", (effective_dedup_key,)
         ).fetchone()
+
+        if not existing and legacy_neg_key != effective_dedup_key:
+            legacy_existing = conn.execute(
+                "SELECT id, saldo, monto, valor_cuota FROM transactions WHERE dedup_key = ? AND account_type = 'debit_checking'",
+                (legacy_neg_key,)
+            ).fetchone()
+            if legacy_existing:
+                collision = conn.execute(
+                    "SELECT 1 FROM transactions WHERE dedup_key = ? AND id != ?",
+                    (effective_dedup_key, legacy_existing["id"])
+                ).fetchone()
+                target_key = effective_dedup_key if not collision else legacy_neg_key
+                conn.execute(
+                    """
+                    UPDATE transactions
+                    SET monto = ?, valor_cuota = ?, dedup_key = ?, saldo = COALESCE(?, saldo), updated_at = datetime('now')
+                    WHERE id = ?
+                    """,
+                    (norm_monto, norm_monto, target_key, tx.saldo, legacy_existing["id"])
+                )
+                skipped_rows += 1
+                continue
+
         if existing:
             if existing["saldo"] is None and tx.saldo is not None:
                 conn.execute("UPDATE transactions SET saldo = ? WHERE id = ?", (tx.saldo, existing["id"]))
+            if existing["monto"] < 0 or existing["valor_cuota"] < 0:
+                conn.execute(
+                    "UPDATE transactions SET monto = ?, valor_cuota = ?, updated_at = datetime('now') WHERE id = ?",
+                    (norm_monto, norm_monto, existing["id"])
+                )
             skipped_rows += 1
             continue
 
-        match = match_transaction(conn, tx.description_raw, tx.description_clean, "Titular", tx.monto)
+        match = match_transaction(conn, tx.description_raw, tx.description_clean, "Titular", norm_monto)
         if match.categorized_by != "uncategorized":
             tx_type = match.tx_type
             cat_id = match.category_id
@@ -206,7 +242,7 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
             cat_by = "auto_payment" if tx_type == "pago_tarjeta" else ("rule" if tx_type == "ingreso" else "uncategorized")
 
         effective_cycle = resolve_salary_billing_cycle(
-            tx.purchase_date, tx.description_clean, tx_type, tx.is_income, tx.billing_cycle
+            tx.purchase_date, tx.description_clean, tx_type, norm_income, tx.billing_cycle
         )
         cur = conn.execute(
             """
@@ -218,9 +254,9 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
             ) VALUES (?, ?, 'debit_checking', ?, ?, ?, ?, ?, 'Titular', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                tx.dedup_key, tx.occurrence_index, tx.purchase_date, tx.purchase_month,
-                effective_cycle, tx.description_raw, tx.description_clean, tx.monto,
-                tx.saldo, tx.is_income, tx.monto, tx_type, cat_id, sub_id, cat_by, rule_id, excl_sum, upload_id,
+                effective_dedup_key, tx.occurrence_index, tx.purchase_date, tx.purchase_month,
+                effective_cycle, tx.description_raw, tx.description_clean, norm_monto,
+                tx.saldo, norm_income, norm_monto, tx_type, cat_id, sub_id, cat_by, rule_id, excl_sum, upload_id,
             ),
         )
         inserted_rows += 1
@@ -230,8 +266,8 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
             "id": cur.lastrowid,
             "purchase_date": tx.purchase_date,
             "description": tx.description_clean,
-            "monto": tx.monto,
-            "is_income": tx.is_income,
+            "monto": norm_monto,
+            "is_income": norm_income,
             "tx_type": tx_type,
             "categorized_by": cat_by,
         })

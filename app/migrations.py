@@ -4,7 +4,7 @@ from pathlib import Path
 from app.db import get_conn
 
 
-CURRENT_SCHEMA_VERSION = 9
+CURRENT_SCHEMA_VERSION = 10
 
 
 def migrate(db_path: Path | None = None) -> None:
@@ -391,6 +391,52 @@ def migrate(db_path: Path | None = None) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_subscriptions_customer_id ON subscriptions(stripe_customer_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_stripe_webhook_events_type ON stripe_webhook_events(event_type)")
+
+        # Migración v9 -> v10: Normalizar montos negativos en debit_checking y reconciliar dedup_keys
+        from app.utils import make_debit_dedup_key, make_legacy_signed_debit_dedup_key
+        neg_debit_rows = conn.execute(
+            """
+            SELECT id, purchase_date, description_raw, monto, is_income, occurrence_index, dedup_key, valor_cuota
+            FROM transactions
+            WHERE account_type = 'debit_checking' AND (monto < 0 OR valor_cuota < 0)
+            """
+        ).fetchall()
+        if neg_debit_rows:
+            from app.db import backup_database
+            backup_database(db_path, reason="pre_migration_v10")
+            for row in neg_debit_rows:
+                norm_monto = abs(int(row["monto"] or 0))
+                norm_vc = abs(int(row["valor_cuota"] or 0))
+                norm_income = 1 if row["is_income"] else 0
+                new_key = make_debit_dedup_key(
+                    row["purchase_date"], row["description_raw"], norm_monto, norm_income, row["occurrence_index"]
+                )
+                legacy_key = make_legacy_signed_debit_dedup_key(
+                    row["purchase_date"], row["description_raw"], row["monto"], norm_income, row["occurrence_index"]
+                )
+                if row["dedup_key"] == legacy_key:
+                    collision = conn.execute(
+                        "SELECT 1 FROM transactions WHERE dedup_key = ? AND id != ?",
+                        (new_key, row["id"])
+                    ).fetchone()
+                    target_key = new_key if not collision else legacy_key
+                    conn.execute(
+                        """
+                        UPDATE transactions
+                        SET monto = ?, valor_cuota = ?, dedup_key = ?, updated_at = datetime('now')
+                        WHERE id = ?
+                        """,
+                        (norm_monto, norm_vc, target_key, row["id"])
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE transactions
+                        SET monto = ?, valor_cuota = ?, updated_at = datetime('now')
+                        WHERE id = ?
+                        """,
+                        (norm_monto, norm_vc, row["id"])
+                    )
 
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 

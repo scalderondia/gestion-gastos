@@ -523,22 +523,24 @@ def build_debit_transactions(
     transactions: list[DebitTransaction] = []
 
     for iso_date, desc_raw, monto, is_income, saldo in raw_rows:
-        sig = (iso_date, canonical_for_key(desc_raw), monto, is_income)
+        norm_monto = abs(int(monto or 0))
+        norm_income = 1 if is_income else 0
+        sig = (iso_date, canonical_for_key(desc_raw), norm_monto, norm_income)
         occurrence_counter[sig] = occurrence_counter.get(sig, 0) + 1
         occ = occurrence_counter[sig]
-        tx_type = classify_debit_tx_type(desc_raw, is_income)
+        tx_type = classify_debit_tx_type(desc_raw, norm_income)
         transactions.append(
             DebitTransaction(
-                dedup_key=make_debit_dedup_key(iso_date, desc_raw, monto, is_income, occ),
+                dedup_key=make_debit_dedup_key(iso_date, desc_raw, norm_monto, norm_income, occ),
                 occurrence_index=occ,
                 purchase_date=iso_date,
                 purchase_month=iso_date[:7],
                 billing_cycle=iso_date[:7],
                 description_raw=desc_raw,
                 description_clean=clean_description(desc_raw),
-                monto=monto,
+                monto=norm_monto,
                 saldo=saldo,
-                is_income=is_income,
+                is_income=norm_income,
                 tx_type=tx_type,
             )
         )

@@ -67,3 +67,9 @@ def test_spanish_months():
     assert SPANISH_MONTHS["enero"] == 1
     assert SPANISH_MONTHS["diciembre"] == 12
     assert SPANISH_MONTHS["december"] == 12
+
+
+def test_make_debit_dedup_key_normalizes_amount_sign():
+    key_pos = make_debit_dedup_key("2026-12-01", "PAGO", 15000, 0, 1)
+    key_neg = make_debit_dedup_key("2026-12-01", "PAGO", -15000, 0, 1)
+    assert key_pos == key_neg
