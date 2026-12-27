@@ -5,6 +5,7 @@ import { loadHistory, loadMonthClosing } from "./history.js";
 import { renderCategoryAverages, renderCategoryMatrix } from "./matrix.js";
 import { applySnapshotToState, closeModal, handlePopState, openModal, parseHashToSnapshot, replaceHistoryState, switchTab, syncFilterControlsFromState } from "./navigation.js";
 import { renderActivePlans, renderThirdPartySummary, syncActivePlansFilterButtons } from "./plans.js";
+import { wirePrivacyControls } from "./privacy.js";
 import { loadProjections } from "./projections.js";
 import { loadRules, renderRulesTable, toggleEditRuleFields } from "./rules.js";
 import { loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter } from "./selects.js";
@@ -19,6 +20,7 @@ async function init() {
   });
 
   document.getElementById("quickUploadBtn").addEventListener("click", () => switchTab("settings"));
+  wirePrivacyControls();
 
   // Dashboard filters
   document.getElementById("dashMonthSelect").addEventListener("change", (e) => {

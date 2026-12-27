@@ -45,7 +45,8 @@ const jsDir = path.join(__dirname, "../../app/static/js");
 const load = (name) => import(pathToFileURL(path.join(jsDir, name)).href);
 
 let fmtCLP, fmtMonth, esc, getCookie, buildRequestHeaders, buildHistorySnapshot, buildHashFromSnapshot,
-  parseHashToSnapshot, applySnapshotToState, state, VALID_TABS, renderBillingCard, handleBillingReturnQueryParams;
+  parseHashToSnapshot, applySnapshotToState, state, VALID_TABS, renderBillingCard, handleBillingReturnQueryParams,
+  isPurgeConfirmationValid;
 
 test.before(async () => {
   ({ fmtCLP, fmtMonth, esc, getCookie, buildRequestHeaders } = await load("utils.js"));
@@ -53,6 +54,7 @@ test.before(async () => {
     await load("navigation.js"));
   ({ state, VALID_TABS } = await load("state.js"));
   ({ renderBillingCard, handleBillingReturnQueryParams } = await load("billing.js"));
+  ({ isPurgeConfirmationValid } = await load("privacy.js"));
 });
 
 test.describe("Frontend Unit Tests - Formatting & Escaping", () => {
@@ -172,5 +174,16 @@ test.describe("Frontend Unit Tests - Billing UI Helpers", () => {
 
     global.window.location.search = "";
     global.window.history.replaceState = prevReplace;
+  });
+});
+
+test.describe("Frontend Unit Tests - Ley 21.719 Privacy Confirmation", () => {
+  test("isPurgeConfirmationValid enforces ELIMINAR and password when required", () => {
+    assert.strictEqual(isPurgeConfirmationValid("ELIMINAR", "secret123", true), true);
+    assert.strictEqual(isPurgeConfirmationValid("  ELIMINAR  ", "secret123", true), true);
+    assert.strictEqual(isPurgeConfirmationValid("eliminar", "secret123", true), false);
+    assert.strictEqual(isPurgeConfirmationValid("ELIMINAR", "", true), false);
+    assert.strictEqual(isPurgeConfirmationValid("ELIMINAR", "   ", true), false);
+    assert.strictEqual(isPurgeConfirmationValid("ELIMINAR", "", false), true);
   });
 });

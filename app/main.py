@@ -13,7 +13,7 @@ from app.billing import validate_billing_config
 from app.db import init_db
 from app.migrations import migrate
 from app.pg import check_pg_health, dispose_engine, is_postgres_enabled
-from app.routers import analytics, auth, billing, categories, projections, settings, transactions, uploads
+from app.routers import analytics, auth, billing, categories, privacy, projections, settings, transactions, uploads
 from app.seed_data import seed_initial_data, sync_missing_rules
 from app.storage import check_r2_health, is_r2_enabled, reset_storage_client, validate_storage_config
 
@@ -96,3 +96,4 @@ app.include_router(transactions.router)
 app.include_router(categories.router)
 app.include_router(analytics.router)
 app.include_router(projections.router)
+app.include_router(privacy.router)

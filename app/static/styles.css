@@ -2951,3 +2951,71 @@ select.input {
   width: 100%;
   min-height: 44px;
 }
+
+.privacy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.privacy-panel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.privacy-panel h4 {
+  margin: 0;
+  font-size: 14.5px;
+}
+
+.danger-zone {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.danger-zone h4,
+.danger-warning-text {
+  color: #991b1b;
+  font-weight: 600;
+}
+
+.btn-danger {
+  background: #dc2626;
+  color: #fff;
+  border: 1px solid #b91c1c;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.btn-danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.privacy-action-btn {
+  min-height: 44px;
+  align-self: flex-start;
+}
+
+.purge-summary-list {
+  margin: 4px 0 12px 18px;
+  padding: 0;
+  font-size: 13px;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+@media (max-width: 768px) {
+  .privacy-action-btn {
+    width: 100%;
+  }
+}
