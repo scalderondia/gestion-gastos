@@ -45,14 +45,16 @@ const jsDir = path.join(__dirname, "../../app/static/js");
 const load = (name) => import(pathToFileURL(path.join(jsDir, name)).href);
 
 let fmtCLP, fmtCurrency, fmtMonth, esc, getCookie, buildRequestHeaders, buildHistorySnapshot, buildHashFromSnapshot,
-  parseHashToSnapshot, applySnapshotToState, state, VALID_TABS, renderBillingCard, handleBillingReturnQueryParams,
+  parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS,
+  state, VALID_TABS, historyNav, renderKPIs, renderBillingCard, handleBillingReturnQueryParams,
   isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle;
 
 test.before(async () => {
   ({ fmtCLP, fmtCurrency, fmtMonth, esc, getCookie, buildRequestHeaders } = await load("utils.js"));
-  ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState } =
+  ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS } =
     await load("navigation.js"));
-  ({ state, VALID_TABS } = await load("state.js"));
+  ({ state, VALID_TABS, historyNav } = await load("state.js"));
+  ({ renderKPIs } = await load("dashboard.js"));
   ({ renderBillingCard, handleBillingReturnQueryParams } = await load("billing.js"));
   ({ isPurgeConfirmationValid } = await load("privacy.js"));
   ({ shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle } =
@@ -284,5 +286,186 @@ test.describe("Frontend Unit Tests - Onboarding & Multi-Currency Helpers", () =>
       "Hogar Silva · CLP"
     );
     assert.strictEqual(formatWorkspaceSubtitle(null), "Mi Espacio · CLP");
+  });
+});
+
+function createMockClassList(initialClasses = []) {
+  const set = new Set(initialClasses);
+  return {
+    add: (...cls) => cls.forEach((c) => set.add(c)),
+    remove: (...cls) => cls.forEach((c) => set.delete(c)),
+    contains: (c) => set.has(c),
+    toggle: (c, force) => {
+      if (force === undefined) {
+        if (set.has(c)) {
+          set.delete(c);
+          return false;
+        }
+        set.add(c);
+        return true;
+      }
+      if (force) set.add(c);
+      else set.delete(c);
+      return Boolean(force);
+    },
+  };
+}
+
+test.describe("Frontend Unit Tests - Issue #46 Regressions", () => {
+  test("renderKPIs in debit_checking mode does not throw ReferenceError (TDZ)", () => {
+    const prevGetElementById = global.document.getElementById;
+    const prevAccountType = state.dash.accountType;
+    const prevCreditCardId = state.dash.creditCardId;
+    const prevCreditCards = state.creditCards;
+    const prevData = state.dash.data;
+
+    try {
+      const scenarios = [
+        { creditCards: [], creditCardId: "all" },
+        { creditCards: [{ id: 1, is_active: 1 }], creditCardId: "all" },
+        { creditCards: [{ id: 1, is_active: 1 }, { id: 2, is_active: 1 }], creditCardId: "1" },
+      ];
+
+      for (const sc of scenarios) {
+        const kpiGridEl = { innerHTML: "" };
+        let clickListener = null;
+        const kpiUncatCardEl = {
+          addEventListener: (evt, fn) => {
+            if (evt === "click") clickListener = fn;
+          },
+        };
+
+        global.document.getElementById = (id) => {
+          if (id === "kpiGrid") return kpiGridEl;
+          if (id === "kpiUncatCard") return kpiUncatCardEl;
+          return prevGetElementById(id);
+        };
+
+        state.dash.accountType = "debit_checking";
+        state.dash.creditCardId = sc.creditCardId;
+        state.creditCards = sc.creditCards;
+        state.dash.data = { kpis: { uncategorized_count: 2 } };
+
+        assert.doesNotThrow(() => {
+          renderKPIs({
+            debit_balance: 500000,
+            debit_raw_balance: 500000,
+            debit_future_income: 0,
+            income_total: 1000000,
+            debit_spent: 200000,
+            transfers_total: 50000,
+            payments_total: 100000,
+            tx_count: 12,
+            uncategorized_count: 2,
+          });
+        });
+
+        assert.ok(kpiGridEl.innerHTML.includes("Saldo Disponible"));
+        assert.ok(kpiGridEl.innerHTML.includes("Ingresos del Período"));
+        assert.ok(kpiGridEl.innerHTML.includes("Egresos Débito"));
+        assert.ok(kpiGridEl.innerHTML.includes("Flujo Neto del Mes"));
+        assert.strictEqual(typeof clickListener, "function");
+      }
+    } finally {
+      global.document.getElementById = prevGetElementById;
+      state.dash.accountType = prevAccountType;
+      state.dash.creditCardId = prevCreditCardId;
+      state.creditCards = prevCreditCards;
+      state.dash.data = prevData;
+    }
+  });
+
+  test("closeAllModals closes creditCardModal and purgeAccountModal", () => {
+    const prevGetElementById = global.document.getElementById;
+    const prevOpenModal = state.openModal;
+    const prevHistoryState = global.history.state;
+    const prevSuppress = historyNav.suppressPopstate;
+
+    try {
+      assert.ok(Array.isArray(MODAL_IDS));
+      assert.ok(MODAL_IDS.includes("creditCardModal"));
+      assert.ok(MODAL_IDS.includes("purgeAccountModal"));
+
+      for (const modalId of ["creditCardModal", "purgeAccountModal"]) {
+        const modalEl = { classList: createMockClassList(["hidden"]) };
+        global.document.getElementById = (id) => (id === modalId ? modalEl : null);
+
+        state.openModal = null;
+        openModal(modalId);
+        assert.strictEqual(modalEl.classList.contains("hidden"), false);
+        assert.strictEqual(state.openModal, modalId);
+
+        closeAllModals({ fromHistory: true });
+        assert.strictEqual(modalEl.classList.contains("hidden"), true);
+        assert.strictEqual(state.openModal, null);
+      }
+    } finally {
+      global.document.getElementById = prevGetElementById;
+      state.openModal = prevOpenModal;
+      global.history.state = prevHistoryState;
+      historyNav.suppressPopstate = prevSuppress;
+    }
+  });
+
+  test("handlePopState closes creditCardModal / purgeAccountModal on Back without reloading view", () => {
+    const prevGetElementById = global.document.getElementById;
+    const prevOpenModal = state.openModal;
+    const prevTab = state.tab;
+    const prevHistoryState = global.history.state;
+    const prevSuppress = historyNav.suppressPopstate;
+    const prevIdx = historyNav.index;
+
+    try {
+      for (const modalId of ["creditCardModal", "purgeAccountModal"]) {
+        const modalEl = { classList: createMockClassList(["hidden"]) };
+        global.document.getElementById = (id) => (id === modalId ? modalEl : null);
+
+        state.tab = "settings";
+        state.openModal = null;
+        openModal(modalId);
+        assert.strictEqual(modalEl.classList.contains("hidden"), false);
+        assert.strictEqual(state.openModal, modalId);
+
+        const baseSnap = { ...buildHistorySnapshot(null), tab: "settings", modal: null, idx: 0 };
+        handlePopState({ state: baseSnap });
+
+        assert.strictEqual(modalEl.classList.contains("hidden"), true);
+        assert.strictEqual(state.openModal, null);
+      }
+    } finally {
+      global.document.getElementById = prevGetElementById;
+      state.openModal = prevOpenModal;
+      state.tab = prevTab;
+      global.history.state = prevHistoryState;
+      historyNav.suppressPopstate = prevSuppress;
+      historyNav.index = prevIdx;
+    }
+  });
+
+  test("closeAllModals applies defensive fallback for dynamic modals in state.openModal", () => {
+    const prevGetElementById = global.document.getElementById;
+    const prevOpenModal = state.openModal;
+    const prevHistoryState = global.history.state;
+    const prevSuppress = historyNav.suppressPopstate;
+
+    try {
+      const dynamicId = "customDynamicModal";
+      const modalEl = { classList: createMockClassList(["hidden"]) };
+      global.document.getElementById = (id) => (id === dynamicId ? modalEl : null);
+
+      state.openModal = null;
+      openModal(dynamicId);
+      assert.strictEqual(modalEl.classList.contains("hidden"), false);
+      assert.strictEqual(state.openModal, dynamicId);
+
+      closeAllModals({ fromHistory: true });
+      assert.strictEqual(modalEl.classList.contains("hidden"), true);
+      assert.strictEqual(state.openModal, null);
+    } finally {
+      global.document.getElementById = prevGetElementById;
+      state.openModal = prevOpenModal;
+      global.history.state = prevHistoryState;
+      historyNav.suppressPopstate = prevSuppress;
+    }
   });
 });

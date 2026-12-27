@@ -263,11 +263,25 @@ export function closeModal(modalId, { fromHistory = false } = {}) {
   }
 }
 
+export const MODAL_IDS = [
+  "ruleModal",
+  "editRuleModal",
+  "manualModal",
+  "creditCardModal",
+  "purgeAccountModal",
+];
+
 export function closeAllModals({ fromHistory = false } = {}) {
-  ["ruleModal", "editRuleModal", "manualModal"].forEach((id) => {
+  const modalIds = new Set(MODAL_IDS);
+  if (state.openModal) {
+    modalIds.add(state.openModal);
+  }
+  modalIds.forEach((id) => {
     const el = document.getElementById(id);
     if (el && !el.classList.contains("hidden")) {
       closeModal(id, { fromHistory });
+    } else if (state.openModal === id) {
+      state.openModal = null;
     }
   });
 }
