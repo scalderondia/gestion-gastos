@@ -3,7 +3,7 @@ import { drillDownToTransactions, replaceHistoryState, switchTab } from "./navig
 import { MONTH_SHORT } from "./state.js";
 import { loadCreditCards, syncMonthSelects, syncSharedFilterButtons } from "./selects.js";
 import { state } from "./state.js";
-import { api, esc, fmtCLP, fmtMonth, toast } from "./utils.js";
+import { api, esc, fmtCLP, fmtMonth, safeColor, toast } from "./utils.js";
 
 export async function loadDashboard() {
   syncSharedFilterButtons();
@@ -89,7 +89,7 @@ export function renderCreditCardsBreakdown(cards, selectedCardId, accountType) {
     .map((c) => {
       const hasId = c.credit_card_id != null;
       const isActive = hasId && String(c.credit_card_id) === String(selectedCardId);
-      const color = c.color || "#4f46e5";
+      const color = safeColor(c.color, "#4f46e5");
       const pct = Number(c.utilization_pct || 0);
       const barColor = pct > 90 ? "#e11d48" : pct >= 70 ? "#f59e0b" : color;
       const limit = Number(c.credit_limit || 0);
@@ -97,10 +97,10 @@ export function renderCreditCardsBreakdown(cards, selectedCardId, accountType) {
       const avail = c.available_limit != null ? Number(c.available_limit) : null;
       const titleLabel = c.last4 ? `${c.name} (#${c.last4})` : c.name;
       return `
-        <div class="cc-breakdown-card${isActive ? " active" : ""}" style="--cc-color:${esc(color)}" ${hasId ? `data-cc-id="${c.credit_card_id}"` : ""}>
+        <div class="cc-breakdown-card${isActive ? " active" : ""}" style="--cc-color:${color}" ${hasId ? `data-cc-id="${c.credit_card_id}"` : ""}>
           <div class="cc-breakdown-head">
             <div class="cc-breakdown-title">
-              <span class="cc-dot" style="background:${esc(color)}"></span>
+              <span class="cc-dot" style="background:${color}"></span>
               <div>
                 <div class="cc-name">${esc(titleLabel)}</div>
                 ${c.bank ? `<div class="cc-bank">${esc(c.bank)}</div>` : ""}
@@ -145,20 +145,8 @@ export function renderKPIs(k) {
   if (state.dash.accountType === "debit_checking") {
     const totalOut = k.debit_spent + k.transfers_total + k.payments_total;
     const netFlow = k.income_total - totalOut;
-    const ccId = state.dash.creditCardId;
-  const allCards = state.creditCards || [];
-  const activeCards = allCards.filter((c) => Number(c.is_active) === 1);
-  const selectedCard = (ccId && ccId !== "all")
-    ? allCards.find((c) => String(c.id) === String(ccId))
-    : null;
-  const singleTargetCard = !selectedCard && activeCards.length === 1 ? activeCards[0] : null;
-  const targetCard = selectedCard || singleTargetCard;
-  const isMultiCardAll = !selectedCard && activeCards.length > 1;
-  const limitBtnLabel = isMultiCardAll
-    ? "Gestionar"
-    : (limit > 0 ? "Editar cupo" : "Configurar");
 
-  document.getElementById("kpiGrid").innerHTML = `
+    document.getElementById("kpiGrid").innerHTML = `
       <div class="kpi-card">
         <div class="kpi-label">
           <span>Saldo Disponible</span>
@@ -410,7 +398,7 @@ export function renderBudgetBars(byCat) {
       const pct = c.budget > 0 ? Math.round((usedSpent / c.budget) * 100) : 0;
       const barPct = Math.min(pct, 100);
       const pillClass = pct > 100 ? "pill-over" : pct >= 85 ? "pill-warn" : "pill-ok";
-      const barColor = pct > 100 ? "#e11d48" : pct >= 85 ? "#f59e0b" : c.color;
+      const barColor = pct > 100 ? "#e11d48" : pct >= 85 ? "#f59e0b" : safeColor(c.color);
       const catKey = c.category_id == null ? "none" : String(c.category_id);
       const isExpanded = state.dash.expandedCat === catKey;
 
@@ -545,7 +533,7 @@ export function renderBudgetBars(byCat) {
         <div class="budget-row" data-cat-key="${catKey}">
           <div class="budget-row-top">
             <div class="cat-name-wrap">
-              <span class="dot" style="background:${c.color}"></span>
+              <span class="dot" style="background:${safeColor(c.color)}"></span>
               <span>${esc(c.name)}</span>
               <span style="color:#94a3b8;font-weight:500;font-size:12px">(${usedCount})</span>
               ${overrideBadgeHtml}
@@ -699,7 +687,7 @@ export function renderTotalSpentByCategory(byCat, totalOwnSpent = 0) {
         <div class="budget-row total-cat-row" data-cat-key="${catKey}">
           <div class="budget-row-top">
             <div class="cat-name-wrap">
-              <span class="dot" style="background:${c.color}"></span>
+              <span class="dot" style="background:${safeColor(c.color)}"></span>
               <span>${esc(c.name)}</span>
               <span style="color:#94a3b8;font-weight:500;font-size:12px">(${c.count})</span>
             </div>
@@ -709,7 +697,7 @@ export function renderTotalSpentByCategory(byCat, totalOwnSpent = 0) {
             </div>
           </div>
           <div class="progress-track">
-            <div class="progress-fill" style="width:${barPct}%; background:${c.color}"></div>
+            <div class="progress-fill" style="width:${barPct}%; background:${safeColor(c.color)}"></div>
           </div>
           ${splitNote}
           ${subsHtml}
@@ -769,7 +757,7 @@ export function renderTopExpenses(items) {
           <div class="top-item-meta">
             <span>${it.purchase_date}</span>
             <span>·</span>
-            <span style="color:${it.category_color};font-weight:600">${esc(it.category_name)}${it.subcategory_name ? " / " + esc(it.subcategory_name) : ""}</span>
+            <span style="color:${safeColor(it.category_color)};font-weight:600">${esc(it.category_name)}${it.subcategory_name ? " / " + esc(it.subcategory_name) : ""}</span>
             <span>·</span>
             <span>${esc(it.titular_adicional)}</span>
             ${it.cuotas_pendientes > 0 ? `<span class="pill pill-info">${it.cuotas_pendientes} cuotas rest.</span>` : ""}
@@ -802,7 +790,7 @@ export function renderIncomeSection(groups, items, totalIncome) {
         <div class="budget-row income-drill-row" data-cat-key="${catKey}" data-sub-key="${subKey}" title="Ver abonos de ${esc(g.label)}">
           <div class="budget-row-top">
             <div class="cat-name-wrap">
-              <span class="dot" style="background:${g.color}"></span>
+              <span class="dot" style="background:${safeColor(g.color)}"></span>
               <span>${esc(g.label)}</span>
               <span style="color:#94a3b8;font-weight:500;font-size:12px">(${g.count})</span>
             </div>

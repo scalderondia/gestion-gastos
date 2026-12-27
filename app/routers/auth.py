@@ -29,13 +29,15 @@ from app.auth import (
     verify_csrf,
     verify_password,
 )
-from app.db import get_conn
+from app.db_runtime import runtime_conn, system_conn
+from app.pg import is_postgres_enabled
 from app.schemas import (
     AuthChangePasswordRequest,
     AuthLoginRequest,
     AuthRegisterRequest,
     AuthUserOut,
 )
+from app.seed_data import seed_initial_data_for_conn
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -71,14 +73,15 @@ def register(body: AuthRegisterRequest, request: Request, response: Response):
     family_id = str(uuid.uuid4())
     display_name = (body.display_name or "").strip() or None
 
-    with get_conn() as conn:
+    ctx = runtime_conn(user_id) if is_postgres_enabled() else system_conn()
+    with ctx as conn:
         existing = conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
         if existing:
             raise HTTPException(status_code=409, detail="Ya existe una cuenta con ese correo")
         conn.execute(
             """
             INSERT INTO users (id, email, password_hash, display_name, is_active)
-            VALUES (?, ?, ?, ?, 1)
+            VALUES (?, ?, ?, ?, TRUE)
             """,
             (user_id, email, pw_hash, display_name),
         )
@@ -93,6 +96,8 @@ def register(body: AuthRegisterRequest, request: Request, response: Response):
             user_agent=request.headers.get("User-Agent"),
             ip_address=ip,
         )
+        if is_postgres_enabled():
+            seed_initial_data_for_conn(conn)
 
     set_auth_cookies(response, access_token, refresh_token)
     return {
@@ -107,7 +112,7 @@ def login(body: AuthLoginRequest, request: Request, response: Response):
     rate_limiter.check(f"login:ip:{ip}", limit=30, window_seconds=300)
     rate_limiter.check(f"login:ip_email:{ip}:{email}", limit=10, window_seconds=300)
 
-    with get_conn() as conn:
+    with system_conn() as conn:
         row = conn.execute(
             "SELECT id, email, password_hash, display_name, is_active FROM users WHERE email = ?",
             (email,),
@@ -123,7 +128,7 @@ def login(body: AuthLoginRequest, request: Request, response: Response):
         if needs_rehash:
             new_hash = hash_password(body.password)
             conn.execute(
-                "UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?",
+                "UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                 (new_hash, row["id"]),
             )
 
@@ -162,7 +167,7 @@ def refresh_session(request: Request, response: Response):
     verify_csrf(request)
     ip = get_client_ip(request)
     try:
-        with get_conn() as conn:
+        with system_conn() as conn:
             user, new_access, new_refresh = rotate_refresh_token(
                 conn,
                 raw_token,
@@ -188,7 +193,7 @@ def logout(request: Request, response: Response):
         verify_csrf(request)
     raw_token = request.cookies.get(REFRESH_COOKIE)
     if raw_token:
-        with get_conn() as conn:
+        with system_conn() as conn:
             revoke_refresh_token(conn, raw_token)
     clear_auth_cookies(response)
     return {"ok": True}
@@ -199,7 +204,7 @@ def logout_all(
     response: Response,
     user: AuthUser = Depends(require_authenticated_user),
 ):
-    with get_conn() as conn:
+    with system_conn() as conn:
         revoked = revoke_all_user_tokens(conn, user.id)
     clear_auth_cookies(response)
     return {"ok": True, "revoked": revoked}
@@ -218,7 +223,7 @@ def change_password(
     user: AuthUser = Depends(require_authenticated_user),
 ):
     ip = get_client_ip(request)
-    with get_conn() as conn:
+    with system_conn() as conn:
         row = conn.execute(
             "SELECT password_hash FROM users WHERE id = ?",
             (user.id,),
@@ -235,7 +240,7 @@ def change_password(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         conn.execute(
-            "UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?",
+            "UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (new_hash, user.id),
         )
         revoke_all_user_tokens(conn, user.id)

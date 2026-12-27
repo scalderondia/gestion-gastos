@@ -1,6 +1,6 @@
 import { attemptTokenRefresh, showAuthOverlay } from "./auth.js";
-import { closeModal, openModal } from "./navigation.js";
-import { state } from "./state.js";
+import { closeAllModals, closeModal, openModal } from "./navigation.js";
+import { clearUserPrefs, resetSessionState, state } from "./state.js";
 import { buildRequestHeaders, toast } from "./utils.js";
 
 export function isPurgeConfirmationValid(confirmText, password, requirePassword) {
@@ -172,10 +172,13 @@ export function wirePrivacyControls() {
         return;
       }
 
-      closeModal("purgeAccountModal");
-      try {
-        localStorage.clear();
-      } catch (_) {}
+      const purgedUserId = state.auth?.user?.id || null;
+      closeAllModals({ fromHistory: true });
+      clearUserPrefs(purgedUserId);
+      resetSessionState();
+      if (window.location.hash) {
+        window.history.replaceState(null, "", window.location.pathname || "/");
+      }
       state.auth.user = null;
       document.getElementById("authUserBadge")?.classList.add("hidden");
       document.getElementById("logoutBtn")?.classList.add("hidden");

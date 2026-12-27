@@ -1,7 +1,7 @@
 import { populateThirdPartySuggestions, renderActivePlans, renderThirdPartySummary } from "./plans.js";
 import { loadCategories, loadCreditCards } from "./selects.js";
 import { state } from "./state.js";
-import { api, appliesToMonth, esc, fmtCLP, fmtMonth, formatActiveMonths, hideTooltip, showTooltip, toast } from "./utils.js";
+import { api, appliesToMonth, esc, fmtCLP, fmtMonth, formatActiveMonths, hideTooltip, safeColor, showTooltip, toast } from "./utils.js";
 
 export async function loadProjections() {
   const monthsAhead = document.getElementById("projHorizonSelect").value;
@@ -69,8 +69,16 @@ export function renderNetWorth(nw) {
   const l = nw.liabilities || {};
   const efMonths = Number(nw.emergency_months || 0);
   const efTarget = Number(nw.emergency_target_months || 6);
-  const efPct = Math.min(Math.round((efMonths / Math.max(efTarget, 1)) * 100), 100);
+  const efPct = Math.max(0, Math.min(Math.round((efMonths / Math.max(efTarget, 1)) * 100), 100));
   const efColor = efMonths >= efTarget ? "#059669" : efMonths >= 3 ? "#d97706" : "#e11d48";
+  const netLiq = a.net_liquid_cash ?? a.liquid_cash ?? 0;
+  const emCash = a.emergency_liquid_cash ?? Math.max(0, netLiq);
+  const cycleDue = l.current_cycle_due ?? 0;
+  const efSub = cycleDue > 0
+    ? (netLiq >= 0
+      ? `${efPct}% de meta · Liquidez neta ${fmtCLP(emCash)} (−${fmtCLP(cycleDue)} ciclo)`
+      : `Déficit de liquidez ${fmtCLP(netLiq)} (Bruto ${fmtCLP(a.liquid_cash || 0)} − Ciclo ${fmtCLP(cycleDue)})`)
+    : `${efPct}% de tu colchón objetivo en liquidez neta`;
 
   if (subEl) {
     subEl.textContent = `Gasto base mensual (Fijos + Variables Plan): ${fmtCLP(nw.monthly_base_burn)} · Meta Fondo Emergencia (${efTarget}m): ${fmtCLP(nw.emergency_target_amount)}`;
@@ -89,7 +97,7 @@ export function renderNetWorth(nw) {
       ${(l.by_card || []).length > 1
         ? `<div class="nw-card-breakdown">${l.by_card.map((c) => `
             <div class="nw-card-row">
-              <span><i class="cc-dot" style="background:${esc(c.color || "#64748b")}"></i>${esc(c.last4 ? `${c.name} #${c.last4}` : c.name)}</span>
+              <span><i class="cc-dot" style="background:${safeColor(c.color)}"></i>${esc(c.last4 ? `${c.name} #${c.last4}` : c.name)}</span>
               <strong>${fmtCLP(c.used_limit || 0)}</strong>
             </div>`).join("")}</div>`
         : ""}
@@ -105,7 +113,7 @@ export function renderNetWorth(nw) {
       <div class="progress-track" style="margin-top:6px;">
         <div class="progress-fill" style="width:${efPct}%;background:${efColor}"></div>
       </div>
-      <div class="closing-box-sub" style="color:#64748b;">${efPct}% de tu colchón objetivo en activos líquidos</div>
+      <div class="closing-box-sub" style="color:#64748b;">${efSub}</div>
     </div>
   `;
 }
@@ -121,7 +129,7 @@ export function renderProjCreditCardsBreakdown(byCard) {
   el.classList.remove("hidden");
   el.innerHTML = byCard
     .map((c) => {
-      const color = c.color || "#4f46e5";
+      const color = safeColor(c.color, "#4f46e5");
       const pct = Number(c.utilization_pct || 0);
       const barColor = pct > 90 ? "#e11d48" : pct >= 70 ? "#f59e0b" : color;
       const limit = Number(c.credit_limit || 0);
@@ -182,7 +190,7 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
           ${catBudgets.map((c) => `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
               <div style="display:flex;align-items:center;gap:6px;min-width:0;">
-                <span class="dot" style="background:${c.color || "#64748b"};flex-shrink:0;"></span>
+                <span class="dot" style="background:${safeColor(c.color)};flex-shrink:0;"></span>
                 <span style="font-size:12.5px;font-weight:600;color:#1e293b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c.name)}</span>
               </div>
               <input type="number" class="inline-input var-cat-budget" data-cat-id="${c.category_id}" value="${c.amount}" min="0" step="1000" style="width:96px;text-align:right;font-size:12.5px;" />
@@ -704,7 +712,7 @@ export function selectProjMonth(ym) {
               .map(
                 (it) => `
                 <tr>
-                  <td data-label="Compra"><strong>${esc(it.description)}</strong> <span style="color:#64748b">(${it.purchase_date})</span>${it.credit_card_name ? ` <span class="cc-badge"><i class="cc-dot" style="background:${esc(it.credit_card_color || "#64748b")}"></i>${esc(it.credit_card_last4 ? `${it.credit_card_name} #${it.credit_card_last4}` : it.credit_card_name)}</span>` : ""}</td>
+                  <td data-label="Compra"><strong>${esc(it.description)}</strong> <span style="color:#64748b">(${it.purchase_date})</span>${it.credit_card_name ? ` <span class="cc-badge"><i class="cc-dot" style="background:${safeColor(it.credit_card_color)}"></i>${esc(it.credit_card_last4 ? `${it.credit_card_name} #${it.credit_card_last4}` : it.credit_card_name)}</span>` : ""}</td>
                   <td data-label="Tipo"><span class="pill ${it.tx_type === "terceros" ? "pill-teal" : "pill-info"}">${it.tx_type === "terceros" ? "Terceros" : "Propio"}</span></td>
                   <td data-label="Categoría / Tercero">${it.tx_type === "terceros" ? esc(it.third_party_name || "Por cobrar") : esc(it.category_name || "Sin categorizar")}</td>
                   <td class="num" data-label="Cuota">${it.cuota_actual_en_mes} / ${it.cuotas_pendientes_base}</td>

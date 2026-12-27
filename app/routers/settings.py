@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.auth import require_auth
-from app.db import get_conn
+from app.db_runtime import DBIntegrityError, get_tenant_user_id, runtime_conn
 from app.helpers import _read_settings, _read_workspace, _upsert_setting
 from app.schemas import (
     CreditCardCreate,
@@ -22,14 +21,14 @@ router = APIRouter(tags=["settings"], dependencies=[Depends(require_auth)])
 
 
 @router.get("/api/settings")
-def get_settings():
-    with get_conn() as conn:
+def get_settings(tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         return _read_settings(conn)
 
 
 @router.patch("/api/settings")
-def update_settings(payload: SettingsPatch):
-    with get_conn() as conn:
+def update_settings(payload: SettingsPatch, tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         for key in (
             "cmr_credit_limit",
             "initial_balance_mercado_pago",
@@ -39,20 +38,19 @@ def update_settings(payload: SettingsPatch):
         ):
             val = getattr(payload, key)
             if val is not None:
-                conn.execute(
-                    "INSERT INTO app_settings (key, value) VALUES (?, ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (key, str(val)),
-                )
+                _upsert_setting(conn, key, str(val))
         return _read_settings(conn)
 
 
 @router.get("/api/credit-cards")
-def list_credit_cards(active_only: bool = Query(default=False)):
-    with get_conn() as conn:
+def list_credit_cards(
+    active_only: bool = Query(default=False),
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         if active_only:
             rows = conn.execute(
-                "SELECT * FROM credit_cards WHERE is_active = 1 ORDER BY id ASC"
+                "SELECT * FROM credit_cards WHERE is_active = TRUE ORDER BY id ASC"
             ).fetchall()
         else:
             rows = conn.execute("SELECT * FROM credit_cards ORDER BY id ASC").fetchall()
@@ -60,10 +58,10 @@ def list_credit_cards(active_only: bool = Query(default=False)):
 
 
 @router.post("/api/credit-cards", status_code=201)
-def create_credit_card(payload: CreditCardCreate):
-    with get_conn() as conn:
+def create_credit_card(payload: CreditCardCreate, tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         try:
-            cur = conn.execute(
+            card_id = conn.insert_returning_id(
                 """
                 INSERT INTO credit_cards (name, bank, last4, credit_limit, billing_day, due_day, color, is_active)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -76,20 +74,24 @@ def create_credit_card(payload: CreditCardCreate):
                     payload.billing_day,
                     payload.due_day,
                     payload.color,
-                    payload.is_active,
+                    bool(payload.is_active),
                 ),
             )
-        except sqlite3.IntegrityError as exc:
+        except DBIntegrityError as exc:
             raise HTTPException(status_code=400, detail="Ya existe una tarjeta con ese nombre.") from exc
-        row = conn.execute("SELECT * FROM credit_cards WHERE id = ?", (cur.lastrowid,)).fetchone()
+        row = conn.execute("SELECT * FROM credit_cards WHERE id = ?", (card_id,)).fetchone()
     return dict(row)
 
 
 @router.patch("/api/credit-cards/{card_id}")
 @router.put("/api/credit-cards/{card_id}")
-def update_credit_card(card_id: int, payload: CreditCardUpdate):
+def update_credit_card(
+    card_id: int,
+    payload: CreditCardUpdate,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
     updates = payload.model_dump(exclude_unset=True)
-    with get_conn() as conn:
+    with runtime_conn(tenant_id) as conn:
         existing = conn.execute("SELECT * FROM credit_cards WHERE id = ?", (card_id,)).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Tarjeta de crédito no encontrada.")
@@ -99,6 +101,8 @@ def update_credit_card(card_id: int, payload: CreditCardUpdate):
             for key, val in updates.items():
                 if key in ("name", "bank") and isinstance(val, str):
                     val = val.strip()
+                elif key == "is_active" and val is not None:
+                    val = bool(val)
                 fields.append(f"{key} = ?")
                 vals.append(val)
             vals.append(card_id)
@@ -107,15 +111,15 @@ def update_credit_card(card_id: int, payload: CreditCardUpdate):
                     f"UPDATE credit_cards SET {', '.join(fields)} WHERE id = ?",
                     vals,
                 )
-            except sqlite3.IntegrityError as exc:
+            except DBIntegrityError as exc:
                 raise HTTPException(status_code=400, detail="Ya existe una tarjeta con ese nombre.") from exc
         row = conn.execute("SELECT * FROM credit_cards WHERE id = ?", (card_id,)).fetchone()
     return dict(row)
 
 
 @router.delete("/api/credit-cards/{card_id}")
-def delete_credit_card(card_id: int):
-    with get_conn() as conn:
+def delete_credit_card(card_id: int, tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         existing = conn.execute("SELECT id FROM credit_cards WHERE id = ?", (card_id,)).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Tarjeta de crédito no encontrada.")
@@ -124,8 +128,8 @@ def delete_credit_card(card_id: int):
 
 
 @router.get("/api/fixed-expenses")
-def list_fixed_expenses():
-    with get_conn() as conn:
+def list_fixed_expenses(tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         rows = conn.execute("SELECT * FROM fixed_expenses ORDER BY amount DESC, id ASC").fetchall()
     return [dict(r) for r in rows]
 
@@ -138,26 +142,30 @@ def _normalize_active_months(raw: str | None) -> str | None:
 
 
 @router.post("/api/fixed-expenses")
-def create_fixed_expense(payload: FixedExpenseCreate):
+def create_fixed_expense(payload: FixedExpenseCreate, tenant_id: str | None = Depends(get_tenant_user_id)):
     active_months = _normalize_active_months(payload.active_months)
-    with get_conn() as conn:
-        cur = conn.execute(
+    with runtime_conn(tenant_id) as conn:
+        fx_id = conn.insert_returning_id(
             "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, active_months, notes) VALUES (?, ?, ?, ?, ?, ?)",
-            (payload.name.strip(), payload.amount, payload.entry_type, 1 if payload.is_active else 0, active_months, payload.notes),
+            (payload.name.strip(), payload.amount, payload.entry_type, bool(payload.is_active), active_months, payload.notes),
         )
-        row = conn.execute("SELECT * FROM fixed_expenses WHERE id=?", (cur.lastrowid,)).fetchone()
+        row = conn.execute("SELECT * FROM fixed_expenses WHERE id=?", (fx_id,)).fetchone()
     return dict(row)
 
 
 @router.patch("/api/fixed-expenses/{fx_id}")
-def update_fixed_expense(fx_id: int, payload: FixedExpensePatch):
-    with get_conn() as conn:
+def update_fixed_expense(
+    fx_id: int,
+    payload: FixedExpensePatch,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         row = conn.execute("SELECT * FROM fixed_expenses WHERE id=?", (fx_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Gasto fijo no encontrado.")
         name = payload.name.strip() if payload.name is not None else row["name"]
         amount = payload.amount if payload.amount is not None else row["amount"]
-        is_active = (1 if payload.is_active else 0) if payload.is_active is not None else row["is_active"]
+        is_active = bool(payload.is_active) if payload.is_active is not None else bool(row["is_active"])
         active_months = _normalize_active_months(payload.active_months) if "active_months" in payload.model_fields_set else row["active_months"]
         notes = payload.notes if payload.notes is not None else row["notes"]
         conn.execute(
@@ -169,8 +177,8 @@ def update_fixed_expense(fx_id: int, payload: FixedExpensePatch):
 
 
 @router.delete("/api/fixed-expenses/{fx_id}")
-def delete_fixed_expense(fx_id: int):
-    with get_conn() as conn:
+def delete_fixed_expense(fx_id: int, tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         cur = conn.execute("DELETE FROM fixed_expenses WHERE id=?", (fx_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Gasto fijo no encontrado.")
@@ -178,14 +186,14 @@ def delete_fixed_expense(fx_id: int):
 
 
 @router.get("/api/workspace")
-def get_workspace():
-    with get_conn() as conn:
+def get_workspace(tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         return _read_workspace(conn)
 
 
 @router.patch("/api/workspace")
-def update_workspace(payload: WorkspacePatch):
-    with get_conn() as conn:
+def update_workspace(payload: WorkspacePatch, tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         if payload.workspace_name is not None:
             _upsert_setting(conn, "workspace_name", payload.workspace_name)
         if payload.workspace_type is not None:
@@ -196,14 +204,17 @@ def update_workspace(payload: WorkspacePatch):
 
 
 @router.post("/api/onboarding/skip")
-def skip_onboarding():
-    with get_conn() as conn:
+def skip_onboarding(tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         _upsert_setting(conn, "onboarding_skipped", "1")
         return _read_workspace(conn)
 
 
 @router.post("/api/onboarding/complete")
-def complete_onboarding(payload: OnboardingCompleteRequest):
+def complete_onboarding(
+    payload: OnboardingCompleteRequest,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
     acc = payload.initial_account
     if acc.account_type == "credit_card" and not (acc.name or "").strip():
         raise HTTPException(
@@ -211,7 +222,7 @@ def complete_onboarding(payload: OnboardingCompleteRequest):
             detail="Debes ingresar un nombre para la tarjeta de crédito.",
         )
 
-    with get_conn() as conn:
+    with runtime_conn(tenant_id) as conn:
         completed_at = datetime.now(timezone.utc).isoformat()
         _upsert_setting(conn, "workspace_name", payload.workspace_name)
         _upsert_setting(conn, "workspace_type", payload.workspace_type)
@@ -247,7 +258,7 @@ def complete_onboarding(payload: OnboardingCompleteRequest):
                         """
                         UPDATE credit_cards
                         SET name = ?, bank = ?, last4 = ?, credit_limit = ?,
-                            billing_day = ?, due_day = ?, color = ?, is_active = 1
+                            billing_day = ?, due_day = ?, color = ?, is_active = TRUE
                         WHERE id = ?
                         """,
                         (
@@ -265,10 +276,10 @@ def complete_onboarding(payload: OnboardingCompleteRequest):
                     target_id = card_id
             if not updated_in_place:
                 try:
-                    cur = conn.execute(
+                    target_id = conn.insert_returning_id(
                         """
                         INSERT INTO credit_cards (name, bank, last4, credit_limit, billing_day, due_day, color, is_active)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, TRUE)
                         """,
                         (
                             card_name,
@@ -280,8 +291,7 @@ def complete_onboarding(payload: OnboardingCompleteRequest):
                             acc.color,
                         ),
                     )
-                    target_id = cur.lastrowid
-                except sqlite3.IntegrityError as exc:
+                except DBIntegrityError as exc:
                     raise HTTPException(status_code=400, detail="Ya existe una tarjeta con ese nombre.") from exc
 
             if acc.credit_limit > 0 and (updated_in_place or len(cards) == 0):

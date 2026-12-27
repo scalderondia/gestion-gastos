@@ -63,8 +63,30 @@ def test_single_alembic_head_and_chain():
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ROOT / "alembic"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0006"]
-    assert [r.revision for r in script.walk_revisions()] == ["0006", "0005", "0004", "0003", "0002", "0001"]
+    assert script.get_heads() == ["0007"]
+    assert [r.revision for r in script.walk_revisions()] == [
+        "0007",
+        "0006",
+        "0005",
+        "0004",
+        "0003",
+        "0002",
+        "0001",
+    ]
+
+
+def test_tenant_user_id_defaults_migration():
+    import inspect
+
+    m7 = _load("0007_tenant_user_id_defaults")
+    assert m7.revision == "0007"
+    assert m7.down_revision == "0006"
+    assert len(m7.TENANT_TABLES) == 13
+    src_up = inspect.getsource(m7.upgrade)
+    src_down = inspect.getsource(m7.downgrade)
+    assert m7.DEFAULT_EXPR == "nullif(current_setting('app.current_user_id', true), '')::uuid"
+    assert "SET DEFAULT" in src_up
+    assert "DROP DEFAULT" in src_down
 
 
 def test_billing_migration_enables_rls_on_subscriptions():
@@ -112,9 +134,11 @@ def pg_schema(monkeypatch):
     cfg.set_main_option("script_location", str(ROOT / "alembic"))
     command.upgrade(cfg, "head")
     admin = create_engine(TEST_DB_URL)
-    yield admin
-    command.downgrade(cfg, "base")
-    admin.dispose()
+    try:
+        yield admin
+    finally:
+        admin.dispose()
+        command.downgrade(cfg, "base")
 
 
 @pg_only

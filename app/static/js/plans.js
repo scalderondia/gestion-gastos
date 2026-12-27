@@ -1,7 +1,7 @@
 import { loadProjections } from "./projections.js";
 import { state } from "./state.js";
 import { wireTxNoteEditor } from "./transactions.js";
-import { api, esc, fmtCLP, fmtMonth, isGenericThirdPartyName, toast } from "./utils.js";
+import { api, esc, fmtCLP, fmtMonth, isGenericThirdPartyName, safeColor, toast } from "./utils.js";
 
 export function populateThirdPartySuggestions(plans) {
   const dl = document.getElementById("thirdPartySuggestions");
@@ -176,7 +176,7 @@ export function renderActivePlans(plans, totalActiveInterest = 0) {
       <tr data-plan-id="${p.id}">
         <td data-label="Fecha">${p.purchase_date}</td>
         <td class="col-plan-desc" data-label="Compra">
-          <strong>${esc(p.description)}</strong>${p.credit_card_name ? ` <span class="cc-badge"><i class="cc-dot" style="background:${esc(p.credit_card_color || "#64748b")}"></i>${esc(p.credit_card_last4 ? `${p.credit_card_name} #${p.credit_card_last4}` : p.credit_card_name)}</span>` : ""}
+          <strong>${esc(p.description)}</strong>${p.credit_card_name ? ` <span class="cc-badge"><i class="cc-dot" style="background:${safeColor(p.credit_card_color)}"></i>${esc(p.credit_card_last4 ? `${p.credit_card_name} #${p.credit_card_last4}` : p.credit_card_name)}</span>` : ""}
           <div class="tx-note-wrap">${p.notes
             ? `<button type="button" class="tx-note-chip" title="Clic para editar nota (se aplica a todas las cuotas)">🏷 ${esc(p.notes)}</button>`
             : `<button type="button" class="tx-note-add" title="Agregar etiqueta para recordar qué compra es">+ Nota</button>`}</div>

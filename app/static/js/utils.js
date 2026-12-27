@@ -53,6 +53,13 @@ export function esc(str) {
     .replace(/"/g, "&quot;");
 }
 
+const SAFE_HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+export function safeColor(color, fallback = "#64748b") {
+  const val = String(color ?? "").trim();
+  return SAFE_HEX_COLOR_RE.test(val) ? val : fallback;
+}
+
 export function toast(msg, isError = false) {
   const c = document.getElementById("toastContainer");
   const el = document.createElement("div");

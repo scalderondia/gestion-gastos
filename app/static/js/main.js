@@ -3,15 +3,15 @@ import { handleBillingReturnQueryParams } from "./billing.js";
 import { loadDashboard, renderBudgetBars, updateUncategorizedBadge } from "./dashboard.js";
 import { loadHistory, loadMonthClosing } from "./history.js";
 import { renderCategoryAverages, renderCategoryMatrix } from "./matrix.js";
-import { applySnapshotToState, closeModal, handlePopState, openModal, parseHashToSnapshot, replaceHistoryState, switchTab, syncFilterControlsFromState } from "./navigation.js";
-import { initOnboarding, loadWorkspace, openOnboardingWizard, shouldShowOnboarding, syncWorkspaceBranding } from "./onboarding.js";
+import { applySnapshotToState, closeAllModals, closeModal, handlePopState, openModal, parseHashToSnapshot, replaceHistoryState, switchTab, syncFilterControlsFromState } from "./navigation.js";
+import { closeOnboardingWizard, initOnboarding, loadWorkspace, openOnboardingWizard, shouldShowOnboarding, syncWorkspaceBranding } from "./onboarding.js";
 import { renderActivePlans, renderThirdPartySummary, syncActivePlansFilterButtons } from "./plans.js";
 import { wirePrivacyControls } from "./privacy.js";
 import { loadProjections } from "./projections.js";
 import { loadRules, renderRulesTable, toggleEditRuleFields } from "./rules.js";
 import { loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter } from "./selects.js";
 import { loadSettings, openCreditCardModal, renderCategoriesManager, renderCreditCardsManager, wireDropzone } from "./settings.js";
-import { PREF_KEYS, historyNav, readPref, state, writePref } from "./state.js";
+import { PREF_KEYS, historyNav, readPref, resetSessionState, state, writePref } from "./state.js";
 import { loadTransactions, renderTransactionsTable, toggleModalFields } from "./transactions.js";
 import { api, toast } from "./utils.js";
 
@@ -746,12 +746,32 @@ async function init() {
   });
 
   let appDataLoaded = false;
+  let lastLoadedUserId = null;
+
+  function clearAppSession() {
+    appDataLoaded = false;
+    lastLoadedUserId = null;
+    closeAllModals({ fromHistory: true });
+    closeOnboardingWizard();
+    resetSessionState();
+    if (window.location.hash) {
+      window.history.replaceState(null, "", window.location.pathname || "/");
+    }
+    const subtitleEl = document.getElementById("workspaceSubtitle");
+    if (subtitleEl) subtitleEl.textContent = "Mi Espacio · CLP";
+    updateUncategorizedBadge(0);
+    const billingCard = document.getElementById("billingCard");
+    if (billingCard) billingCard.classList.add("hidden");
+  }
+
   async function loadAppData() {
-    if (appDataLoaded) {
+    const currentUserId = state.auth?.user?.id || null;
+    if (appDataLoaded && lastLoadedUserId === currentUserId) {
       loadDashboard();
       return;
     }
     appDataLoaded = true;
+    lastLoadedUserId = currentUserId;
     await Promise.all([loadCategories(), loadCreditCards(), loadWorkspace()]);
 
     const savedProjHorizon = readPref(PREF_KEYS.projHorizon, null);
@@ -798,7 +818,7 @@ async function init() {
     }
   }
 
-  const ready = await initAuth(loadAppData);
+  const ready = await initAuth(loadAppData, { onSessionCleared: clearAppSession });
   if (ready) {
     await loadAppData();
     await handleBillingReturnQueryParams();

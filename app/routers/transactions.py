@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from app.auth import require_auth
-from app.categorizer import apply_rules_to_existing
-from app.db import get_conn
+from app.categorizer import apply_rules_to_existing, validate_regex_pattern
+from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.helpers import _has_fixed_psicologo, _resolve_credit_card_id
-from app.utils import clean_description, make_dedup_key
+from app.utils import clean_description, make_dedup_key, sanitize_csv_cell
 from app.projections import resolve_billing_cycle, resolve_salary_billing_cycle
 from app.schemas import AccountFilter, ManualTransactionCreate, TransactionPatch
 
@@ -98,6 +99,7 @@ def list_transactions(
     only_uncategorized: bool = False,
     budget_scope: Literal["all", "in_budget", "out_budget"] = "all",
     search: str | None = None,
+    tenant_id: str | None = Depends(get_tenant_user_id),
 ):
     clauses = ["1=1"]
     params: list = []
@@ -135,13 +137,14 @@ def list_transactions(
     if search and search.strip():
         q = f"%{search.strip()}%"
         clauses.append(
-            "(t.description_clean LIKE ? OR t.description_raw LIKE ? OR COALESCE(t.third_party_name, '') LIKE ? OR COALESCE(t.notes, '') LIKE ?)"
+            "(LOWER(t.description_clean) LIKE LOWER(?) OR LOWER(t.description_raw) LIKE LOWER(?) "
+            "OR LOWER(COALESCE(t.third_party_name, '')) LIKE LOWER(?) OR LOWER(COALESCE(t.notes, '')) LIKE LOWER(?))"
         )
         params.extend([q, q, q, q])
 
     where_sql = " AND ".join(clauses)
 
-    with get_conn() as conn:
+    with runtime_conn(tenant_id) as conn:
         rows = conn.execute(
             f"""
             SELECT
@@ -172,8 +175,12 @@ def list_transactions(
 
 
 @router.patch("/api/transactions/{tx_id}")
-def update_transaction(tx_id: int, payload: TransactionPatch):
-    with get_conn() as conn:
+def update_transaction(
+    tx_id: int,
+    payload: TransactionPatch,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         row = conn.execute("SELECT * FROM transactions WHERE id = ?", (tx_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Movimiento no encontrado.")
@@ -215,9 +222,9 @@ def update_transaction(tx_id: int, payload: TransactionPatch):
         notes_touched = payload.notes is not None
         notes = (payload.notes.strip() or None) if notes_touched else row["notes"]
         exclude_from_summary = (
-            (1 if payload.exclude_from_summary else 0)
+            bool(payload.exclude_from_summary)
             if payload.exclude_from_summary is not None
-            else int(row["exclude_from_summary"] or 0)
+            else bool(row["exclude_from_summary"])
         )
 
         classification_touched = any(
@@ -242,7 +249,7 @@ def update_transaction(tx_id: int, payload: TransactionPatch):
             UPDATE transactions
             SET tx_type = ?, category_id = ?, subcategory_id = ?, third_party_name = ?,
                 cuotas_pendientes = ?, billing_cycle = ?, notes = ?, exclude_from_summary = ?,
-                categorized_by = ?, updated_at = datetime('now')
+                categorized_by = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
             (
@@ -290,14 +297,14 @@ def update_transaction(tx_id: int, payload: TransactionPatch):
                 f"""
                 UPDATE transactions
                 SET tx_type = ?, category_id = ?, subcategory_id = ?, third_party_name = ?,
-                    categorized_by = ?{notes_prop_sql}, updated_at = datetime('now')
+                    categorized_by = ?{notes_prop_sql}, updated_at = CURRENT_TIMESTAMP
                 WHERE id != ?
                   AND account_type = 'credit_cmr'
                   AND billing_cycle != ?
                   AND monto = ?
                   AND titular_adicional = ?
                   AND ABS(valor_cuota - ?) <= 10
-                  AND ABS(julianday(purchase_date) - julianday(?)) <= 35
+                  AND {conn.date_diff_days_sql("purchase_date")} <= 35
                 """,
                 prop_params,
             )
@@ -306,6 +313,11 @@ def update_transaction(tx_id: int, payload: TransactionPatch):
         if payload.save_rule:
             pattern = (payload.rule_pattern or row["description_clean"]).strip()
             if pattern:
+                if payload.rule_match_type == "regex":
+                    try:
+                        validate_regex_pattern(pattern)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
                 existing_rule = conn.execute(
                     "SELECT id FROM rules WHERE UPPER(pattern) = UPPER(?) AND titular_filter = ?",
                     (pattern, payload.rule_titular_filter),
@@ -330,7 +342,7 @@ def update_transaction(tx_id: int, payload: TransactionPatch):
                         ),
                     )
                 else:
-                    rcur = conn.execute(
+                    created_rule_id = conn.insert_returning_id(
                         """
                         INSERT INTO rules (
                             pattern, match_type, titular_filter, tx_type,
@@ -348,7 +360,6 @@ def update_transaction(tx_id: int, payload: TransactionPatch):
                             payload.rule_priority,
                         ),
                     )
-                    created_rule_id = rcur.lastrowid
 
                 if payload.apply_rule_to_existing:
                     retro_updated = apply_rules_to_existing(conn, only_uncategorized=True)
@@ -374,18 +385,24 @@ def update_transaction(tx_id: int, payload: TransactionPatch):
 
 
 @router.post("/api/transactions/manual")
-def create_manual_transaction(payload: ManualTransactionCreate):
+def create_manual_transaction(
+    payload: ManualTransactionCreate,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
     monto_val = payload.monto
     valor_cuota = payload.valor_cuota if payload.valor_cuota is not None else monto_val
-    if payload.tx_type == "pago_anticipado" and payload.account_type == "credit_cmr":
+    if payload.account_type in ("debit_checking", "mercado_pago", "cash"):
+        monto_val = abs(monto_val)
+        valor_cuota = abs(valor_cuota)
+    elif payload.tx_type == "pago_anticipado" and payload.account_type == "credit_cmr":
         monto_val = -abs(monto_val)
         valor_cuota = -abs(valor_cuota)
     desc_raw = payload.description.strip()
     desc_clean = clean_description(desc_raw)
     purchase_month = payload.purchase_date[:7]
-    is_income_val = (1 if payload.is_income else 0) if payload.is_income is not None else (1 if payload.tx_type == "ingreso" else 0)
+    is_income_val = bool(payload.is_income) if payload.is_income is not None else (payload.tx_type == "ingreso")
 
-    with get_conn() as conn:
+    with runtime_conn(tenant_id) as conn:
         if payload.account_type == "credit_cmr":
             resolved_card_id = _resolve_credit_card_id(conn, explicit_card_id=payload.credit_card_id)
         elif payload.credit_card_id is not None:
@@ -430,7 +447,7 @@ def create_manual_transaction(payload: ManualTransactionCreate):
             credit_card_id=resolved_card_id,
         )
         cat_by = "manual" if (payload.category_id or payload.tx_type != "gasto") else "uncategorized"
-        cur = conn.execute(
+        tx_id = conn.insert_returning_id(
             """
             INSERT INTO transactions (
                 dedup_key, occurrence_index, account_type, credit_card_id, purchase_date, purchase_month, billing_cycle,
@@ -461,13 +478,13 @@ def create_manual_transaction(payload: ManualTransactionCreate):
                 cat_by,
             ),
         )
-        row = conn.execute("SELECT * FROM transactions WHERE id = ?", (cur.lastrowid,)).fetchone()
+        row = conn.execute("SELECT * FROM transactions WHERE id = ?", (tx_id,)).fetchone()
     return dict(row)
 
 
 @router.delete("/api/transactions/{tx_id}")
-def delete_transaction(tx_id: int):
-    with get_conn() as conn:
+def delete_transaction(tx_id: int, tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         cur = conn.execute("DELETE FROM transactions WHERE id = ?", (tx_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Movimiento no encontrado.")
@@ -485,6 +502,7 @@ def export_transactions_csv(
     subcategory_id: str | None = None,
     only_uncategorized: bool = False,
     search: str | None = None,
+    tenant_id: str | None = Depends(get_tenant_user_id),
 ):
     month_col = "t.billing_cycle" if month_mode == "billing_cycle" else "t.purchase_month"
     where = ["1=1"]
@@ -518,13 +536,13 @@ def export_transactions_csv(
         q = f"%{search.strip().lower()}%"
         params.extend([q, q])
 
-    with get_conn() as conn:
+    with runtime_conn(tenant_id) as conn:
         rows = conn.execute(
             f"""
             SELECT t.purchase_date, t.billing_cycle, t.account_type, t.description_clean,
                    t.titular_adicional, t.tx_type, COALESCE(c.name, '') AS category_name,
                    COALESCE(s.name, '') AS subcategory_name, COALESCE(t.third_party_name, '') AS third_party_name,
-                   t.cuotas_pendientes, t.valor_cuota, t.monto, COALESCE(t.saldo, '') AS saldo
+                   t.cuotas_pendientes, t.valor_cuota, t.monto, t.saldo
             FROM transactions t
             LEFT JOIN categories c ON c.id = t.category_id
             LEFT JOIN subcategories s ON s.id = t.subcategory_id
@@ -543,12 +561,17 @@ def export_transactions_csv(
     ])
     for r in rows:
         writer.writerow([
-            r["purchase_date"], r["billing_cycle"], r["account_type"], r["description_clean"],
-            r["titular_adicional"], r["tx_type"], r["category_name"], r["subcategory_name"],
-            r["third_party_name"], r["cuotas_pendientes"], r["valor_cuota"], r["monto"], r["saldo"],
+            sanitize_csv_cell(v)
+            for v in (
+                r["purchase_date"], r["billing_cycle"], r["account_type"], r["description_clean"],
+                r["titular_adicional"], r["tx_type"], r["category_name"], r["subcategory_name"],
+                r["third_party_name"], r["cuotas_pendientes"], r["valor_cuota"], r["monto"],
+                "" if r["saldo"] is None else r["saldo"],
+            )
         ])
 
-    filename = f"gastos_{month or 'todos'}.csv"
+    safe_month = re.sub(r"[^A-Za-z0-9_-]", "", month or "todos") or "todos"
+    filename = f"gastos_{safe_month}.csv"
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv; charset=utf-8",

@@ -624,6 +624,10 @@ def test_phases_1_to_4_scenarios_cae_networth_pacing_and_suggestions(tmp_path: P
         assert nw["assets"]["liquid_cash"] == 3500000
         assert nw["assets"]["third_party_receivable"] == 300000
         assert nw["liabilities"]["own_installments_debt"] == 3 * (128557 + 43330)
+        assert nw["liabilities"]["current_cycle_due"] >= 0
+        assert nw["assets"]["net_liquid_cash"] == nw["assets"]["liquid_cash"] - nw["liabilities"]["current_cycle_due"]
+        assert nw["assets"]["emergency_liquid_cash"] == max(0, nw["assets"]["net_liquid_cash"])
+        assert nw["emergency_months"] == round(nw["assets"]["emergency_liquid_cash"] / nw["monthly_base_burn"], 2)
         assert nw["emergency_months"] > 0
 
         # Verificar sugeridor de reglas desde manuales
@@ -1040,6 +1044,11 @@ def test_audit_regression_fixes_dedup_networth_filters_and_rules(client: TestCli
     assert nw["liabilities"]["third_party_installments_debt"] == 300000
     assert nw["liabilities"]["own_installments_debt"] == 4 * 158421
     assert nw["liabilities"]["cmr_current_1c"] == 10000
+    assert nw["liabilities"]["current_cycle_own_installments"] == 158421
+    assert nw["liabilities"]["current_cycle_due"] == 10000 + 158421
+    assert nw["assets"]["net_liquid_cash"] == 1300000 - (10000 + 158421)
+    assert nw["assets"]["emergency_liquid_cash"] == 1300000 - (10000 + 158421)
+    assert nw["emergency_months"] == round(nw["assets"]["emergency_liquid_cash"] / nw["monthly_base_burn"], 2)
     assert nw["net_worth"] == 1300000 - (4 * 158421) - 10000
 
     # Verificar filtros GET /api/transactions con ahorro_inversion y traspaso_propio (antes daba 422)
@@ -1506,3 +1515,70 @@ def test_cmr_disappeared_pending_preauth_is_cleaned_up_on_reupload(client: TestC
 
 
 
+
+
+from app.debit_parser import DebitStatement, DebitTransaction
+
+def test_debit_upload_normalizes_negative_amount_and_dedups(client, tmp_path):
+    tx = DebitTransaction(
+        dedup_key="deb_test_neg",
+        occurrence_index=1,
+        purchase_date="2026-12-01",
+        purchase_month="2026-12",
+        billing_cycle="2026-12",
+        description_raw="TRANSFERENCIA BANCARIA",
+        description_clean="TRANSFERENCIA BANCARIA",
+        monto=-69109,
+        saldo=100000,
+        is_income=0,
+        tx_type="gasto"
+    )
+    stmt = DebitStatement(
+        statement_date="2026-12-31",
+        billing_cycle="2026-12",
+        account_number="123456",
+        saldo_disponible=100000,
+        transactions=[tx]
+    )
+    with patch("app.routers.uploads.parse_falabella_debit_pdf", return_value=stmt):
+        r1 = client.post("/api/uploads/pdf/debit", files={"file": ("debit.pdf", b"%PDF-1.4", "application/pdf")})
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["inserted_rows"] == 1
+
+    txs = client.get("/api/transactions?month=2026-12").json()
+    assert len(txs) == 1
+    assert txs[0]["monto"] == 69109
+    assert txs[0]["valor_cuota"] == 69109
+
+    with patch("app.routers.uploads.parse_falabella_debit_pdf", return_value=stmt):
+        r2 = client.post("/api/uploads/pdf/debit", files={"file": ("debit.pdf", b"%PDF-1.4", "application/pdf")})
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert d2["inserted_rows"] == 0
+    assert d2["skipped_rows"] == 1
+
+
+def test_manual_debit_vs_credit_transaction_amounts(client):
+    res_debit = client.post("/api/transactions/manual", json={
+        "account_type": "debit_checking",
+        "purchase_date": "2026-12-02",
+        "description": "Supermercado Lider",
+        "monto": -15000,
+        "tx_type": "gasto",
+        "is_income": False
+    })
+    assert res_debit.status_code == 200
+    assert res_debit.json()["monto"] == 15000
+    assert res_debit.json()["valor_cuota"] == 15000
+
+    res_credit = client.post("/api/transactions/manual", json={
+        "account_type": "credit_cmr",
+        "purchase_date": "2026-12-02",
+        "description": "Devolucion",
+        "monto": -5000,
+        "tx_type": "pago_anticipado",
+        "is_income": True
+    })
+    assert res_credit.status_code == 200
+    assert res_credit.json()["monto"] == -5000

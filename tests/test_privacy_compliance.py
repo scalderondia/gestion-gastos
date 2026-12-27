@@ -355,7 +355,9 @@ def test_pg_export_and_purge_strict_tenant_isolation(tmp_path, monkeypatch):
     from alembic import command
     from alembic.config import Config
     from sqlalchemy import create_engine, text
+    from sqlalchemy.engine.url import make_url
 
+    from app.pg import dispose_engine
     from app.privacy import build_user_export_zip, purge_account
 
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -368,8 +370,22 @@ def test_pg_export_and_purge_strict_tenant_isolation(tmp_path, monkeypatch):
     admin = create_engine(TEST_DB_URL)
     user_a = str(uuid.uuid4())
     user_b = str(uuid.uuid4())
+    app_role = "gastos_test_app"
+    app_password = "gastos_test_app_pw"
+    app_db_url = (
+        make_url(TEST_DB_URL)
+        .set(username=app_role, password=app_password)
+        .render_as_string(hide_password=False)
+    )
     try:
         with admin.begin() as c:
+            c.execute(text(f"DROP ROLE IF EXISTS {app_role}"))
+            c.execute(
+                text(
+                    f"CREATE ROLE {app_role} LOGIN NOSUPERUSER NOBYPASSRLS "
+                    f"PASSWORD '{app_password}' IN ROLE gastos_app"
+                )
+            )
             for uid, email in ((user_a, f"{user_a}@example.com"), (user_b, f"{user_b}@example.com")):
                 c.execute(
                     text("INSERT INTO users (id, email, password_hash, display_name, is_active) VALUES (:id, :email, :ph, :dn, TRUE)"),
@@ -383,6 +399,10 @@ def test_pg_export_and_purge_strict_tenant_isolation(tmp_path, monkeypatch):
                     text("INSERT INTO fixed_expenses (user_id, name, amount) VALUES (:uid, :name, 50000)"),
                     {"uid": uid, "name": f"Fix-{uid[:6]}"},
                 )
+
+        # Run export and purge as the non-superuser gastos_app role so RLS is enforced.
+        dispose_engine()
+        monkeypatch.setenv("DATABASE_URL", app_db_url)
 
         auth_a = auth_mod.AuthUser(id=user_a, email=f"{user_a}@example.com", display_name=f"User {user_a[:6]}")
         zip_bytes, _ = build_user_export_zip(auth_a)
@@ -401,5 +421,9 @@ def test_pg_export_and_purge_strict_tenant_isolation(tmp_path, monkeypatch):
             assert c.execute(text("SELECT COUNT(*) FROM users WHERE id = :id"), {"id": user_b}).scalar() == 1
             assert c.execute(text("SELECT COUNT(*) FROM categories WHERE user_id = :id"), {"id": user_b}).scalar() == 1
     finally:
-        command.downgrade(cfg, "base")
+        dispose_engine()
+        with admin.begin() as c:
+            c.execute(text(f"DROP ROLE IF EXISTS {app_role}"))
         admin.dispose()
+        monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
+        command.downgrade(cfg, "base")

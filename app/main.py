@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from app.auth import validate_auth_config
 from app.billing import validate_billing_config
 from app.db import init_db
+from app.db_runtime import validate_runtime_config
 from app.migrations import migrate
 from app.pg import check_pg_health, dispose_engine, is_postgres_enabled
 from app.routers import analytics, auth, billing, categories, privacy, projections, settings, transactions, uploads
@@ -43,16 +44,17 @@ def _read_app_version() -> str:
 
 APP_VERSION = _read_app_version()
 
-
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    validate_runtime_config()
     validate_auth_config()
     validate_billing_config()
     validate_storage_config()
-    init_db()
-    seed_initial_data()
-    migrate()
-    sync_missing_rules()
+    if not is_postgres_enabled():
+        init_db()
+        seed_initial_data()
+        migrate()
+        sync_missing_rules()
     yield
     reset_storage_client()
     if is_postgres_enabled():
@@ -67,8 +69,6 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 def get_version() -> dict[str, str]:
     """Return the active application version."""
     return {"version": APP_VERSION}
-
-
 
 @app.get("/")
 def serve_index():

@@ -365,6 +365,54 @@ def test_cli_dry_run_offline_and_arg_validation(tmp_path):
     assert report["user_email"] == "test@example.com"
 
 
+class _FakeScalarResult:
+    def __init__(self, scalar_val=None, rows=None):
+        self._scalar = scalar_val
+        self._rows = rows or []
+
+    def scalar_one(self):
+        return self._scalar
+
+    def fetchall(self):
+        return self._rows
+
+
+class _FakePgConn:
+    def __init__(self, alembic_exists: bool, revisions: list[str]):
+        self._alembic_exists = alembic_exists
+        self._revisions = [(r,) for r in revisions]
+
+    def execute(self, stmt):
+        sql = str(stmt)
+        if "to_regclass" in sql:
+            return _FakeScalarResult(scalar_val=self._alembic_exists)
+        if "alembic_version" in sql:
+            return _FakeScalarResult(rows=self._revisions)
+        raise AssertionError(f"Unexpected SQL: {sql}")
+
+
+@pytest.mark.parametrize(
+    ("alembic_exists", "revisions", "should_pass"),
+    [
+        (False, [], False),
+        (True, [], False),
+        (True, ["0001"], False),
+        (True, ["0002"], True),
+        (True, ["0006"], True),
+        (True, ["9999"], False),
+    ],
+)
+def test_check_pg_schema_revision_ancestry(alembic_exists, revisions, should_pass):
+    from app.migrate_sqlite_to_pg import SchemaValidationError, _check_pg_schema
+
+    conn = _FakePgConn(alembic_exists=alembic_exists, revisions=revisions)
+    if should_pass:
+        _check_pg_schema(conn)
+    else:
+        with pytest.raises(SchemaValidationError):
+            _check_pg_schema(conn)
+
+
 # ---------------- PostgreSQL Integration Tests ----------------
 
 @pytest.fixture()
@@ -378,9 +426,11 @@ def pg_schema(monkeypatch):
     cfg.set_main_option("script_location", str(ROOT / "alembic"))
     command.upgrade(cfg, "head")
     admin = create_engine(TEST_DB_URL)
-    yield admin
-    command.downgrade(cfg, "base")
-    admin.dispose()
+    try:
+        yield admin
+    finally:
+        admin.dispose()
+        command.downgrade(cfg, "base")
 
 
 @pg_only
@@ -464,8 +514,10 @@ def test_pg_multi_tenant_overlapping_ids_and_replace(pg_schema, tmp_path):
     assert rep_a2.committed is True
 
     with pg_conn(rep_a.user_id, engine=pg_schema) as conn:
+        conn.execute(text("SET LOCAL ROLE gastos_app"))
         assert conn.execute(text("SELECT monto FROM transactions WHERE dedup_key = 'dedup-1'")).scalar_one() == 99999
     with pg_conn(rep_b.user_id, engine=pg_schema) as conn:
+        conn.execute(text("SET LOCAL ROLE gastos_app"))
         assert conn.execute(text("SELECT monto FROM transactions WHERE dedup_key = 'dedup-1'")).scalar_one() == 45990
 
 
@@ -530,3 +582,49 @@ def test_pg_preserve_ids_and_sequence_sync(pg_schema, tmp_path):
             {"u": rep.user_id},
         ).scalar_one()
         assert new_id > 102
+
+
+@pg_only
+def test_pg_schema_revision_validation(pg_schema, tmp_path):
+    from alembic import command
+    from alembic.config import Config
+
+    from app.migrate_sqlite_to_pg import MigrationConfig, SchemaValidationError, migrate_sqlite_to_pg
+
+    db_path = tmp_path / "rev_check.db"
+    _create_populated_sqlite(db_path)
+    cfg = Config(str(ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ROOT / "alembic"))
+
+    # Pre-RLS revision 0001 must be rejected
+    command.downgrade(cfg, "0001")
+    with pytest.raises(SchemaValidationError):
+        migrate_sqlite_to_pg(
+            MigrationConfig(
+                sqlite_path=db_path,
+                database_url=TEST_DB_URL,
+                user_email="rev0001@example.com",
+            )
+        )
+
+    # Minimum required revision 0002 must succeed
+    command.upgrade(cfg, "0002")
+    rep_0002 = migrate_sqlite_to_pg(
+        MigrationConfig(
+            sqlite_path=db_path,
+            database_url=TEST_DB_URL,
+            user_email="rev0002@example.com",
+        )
+    )
+    assert rep_0002.committed is True
+
+    # Current head (>= 0006) must also succeed
+    command.upgrade(cfg, "head")
+    rep_head = migrate_sqlite_to_pg(
+        MigrationConfig(
+            sqlite_path=db_path,
+            database_url=TEST_DB_URL,
+            user_email="revhead@example.com",
+        )
+    )
+    assert rep_head.committed is True

@@ -44,19 +44,26 @@ const { pathToFileURL } = require("url");
 const jsDir = path.join(__dirname, "../../app/static/js");
 const load = (name) => import(pathToFileURL(path.join(jsDir, name)).href);
 
-let fmtCLP, fmtCurrency, fmtMonth, esc, getCookie, buildRequestHeaders, buildHistorySnapshot, buildHashFromSnapshot,
-  parseHashToSnapshot, applySnapshotToState, state, VALID_TABS, renderBillingCard, handleBillingReturnQueryParams,
-  isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle;
+let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders, buildHistorySnapshot, buildHashFromSnapshot,
+  parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS,
+  state, VALID_TABS, historyNav, renderKPIs, PREF_KEYS, getScopedPrefKey, readPref, writePref,
+  clearUserPrefs, resetSessionState, renderBillingCard, handleBillingReturnQueryParams,
+  isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle,
+  renderNetWorth, renderMonthHealthCard;
 
 test.before(async () => {
-  ({ fmtCLP, fmtCurrency, fmtMonth, esc, getCookie, buildRequestHeaders } = await load("utils.js"));
-  ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState } =
+  ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders } = await load("utils.js"));
+  ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS } =
     await load("navigation.js"));
-  ({ state, VALID_TABS } = await load("state.js"));
+  ({ state, VALID_TABS, historyNav, PREF_KEYS, getScopedPrefKey, readPref, writePref, clearUserPrefs, resetSessionState } =
+    await load("state.js"));
+  ({ renderKPIs } = await load("dashboard.js"));
   ({ renderBillingCard, handleBillingReturnQueryParams } = await load("billing.js"));
   ({ isPurgeConfirmationValid } = await load("privacy.js"));
   ({ shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle } =
     await load("onboarding.js"));
+  ({ renderNetWorth } = await load("projections.js"));
+  ({ renderMonthHealthCard } = await load("history.js"));
 });
 
 test.describe("Frontend Unit Tests - Formatting & Escaping", () => {
@@ -78,6 +85,16 @@ test.describe("Frontend Unit Tests - Formatting & Escaping", () => {
     assert.strictEqual(esc("<script>alert('xss')</script>"), "&lt;script&gt;alert('xss')&lt;/script&gt;");
     assert.strictEqual(esc('Hello & "World"'), "Hello &amp; &quot;World&quot;");
     assert.strictEqual(esc(null), "");
+  });
+
+  test("safeColor allows only hex colors and blocks CSS injection", () => {
+    assert.strictEqual(safeColor("#10b981"), "#10b981");
+    assert.strictEqual(safeColor("#abc"), "#abc");
+    assert.strictEqual(safeColor("  #ABCDEF  "), "#ABCDEF");
+    assert.strictEqual(safeColor("red; background-image:url(x)"), "#64748b");
+    assert.strictEqual(safeColor("#111111\" onclick=\"alert(1)"), "#64748b");
+    assert.strictEqual(safeColor("javascript:alert(1)", "#ef4444"), "#ef4444");
+    assert.strictEqual(safeColor(null), "#64748b");
   });
 });
 
@@ -284,5 +301,397 @@ test.describe("Frontend Unit Tests - Onboarding & Multi-Currency Helpers", () =>
       "Hogar Silva · CLP"
     );
     assert.strictEqual(formatWorkspaceSubtitle(null), "Mi Espacio · CLP");
+  });
+});
+
+function createMockClassList(initialClasses = []) {
+  const set = new Set(initialClasses);
+  return {
+    add: (...cls) => cls.forEach((c) => set.add(c)),
+    remove: (...cls) => cls.forEach((c) => set.delete(c)),
+    contains: (c) => set.has(c),
+    toggle: (c, force) => {
+      if (force === undefined) {
+        if (set.has(c)) {
+          set.delete(c);
+          return false;
+        }
+        set.add(c);
+        return true;
+      }
+      if (force) set.add(c);
+      else set.delete(c);
+      return Boolean(force);
+    },
+  };
+}
+
+test.describe("Frontend Unit Tests - Issue #46 Regressions", () => {
+  test("renderKPIs in debit_checking mode does not throw ReferenceError (TDZ)", () => {
+    const prevGetElementById = global.document.getElementById;
+    const prevAccountType = state.dash.accountType;
+    const prevCreditCardId = state.dash.creditCardId;
+    const prevCreditCards = state.creditCards;
+    const prevData = state.dash.data;
+
+    try {
+      const scenarios = [
+        { creditCards: [], creditCardId: "all" },
+        { creditCards: [{ id: 1, is_active: 1 }], creditCardId: "all" },
+        { creditCards: [{ id: 1, is_active: 1 }, { id: 2, is_active: 1 }], creditCardId: "1" },
+      ];
+
+      for (const sc of scenarios) {
+        const kpiGridEl = { innerHTML: "" };
+        let clickListener = null;
+        const kpiUncatCardEl = {
+          addEventListener: (evt, fn) => {
+            if (evt === "click") clickListener = fn;
+          },
+        };
+
+        global.document.getElementById = (id) => {
+          if (id === "kpiGrid") return kpiGridEl;
+          if (id === "kpiUncatCard") return kpiUncatCardEl;
+          return prevGetElementById(id);
+        };
+
+        state.dash.accountType = "debit_checking";
+        state.dash.creditCardId = sc.creditCardId;
+        state.creditCards = sc.creditCards;
+        state.dash.data = { kpis: { uncategorized_count: 2 } };
+
+        assert.doesNotThrow(() => {
+          renderKPIs({
+            debit_balance: 500000,
+            debit_raw_balance: 500000,
+            debit_future_income: 0,
+            income_total: 1000000,
+            debit_spent: 200000,
+            transfers_total: 50000,
+            payments_total: 100000,
+            tx_count: 12,
+            uncategorized_count: 2,
+          });
+        });
+
+        assert.ok(kpiGridEl.innerHTML.includes("Saldo Disponible"));
+        assert.ok(kpiGridEl.innerHTML.includes("Ingresos del Período"));
+        assert.ok(kpiGridEl.innerHTML.includes("Egresos Débito"));
+        assert.ok(kpiGridEl.innerHTML.includes("Flujo Neto del Mes"));
+        assert.strictEqual(typeof clickListener, "function");
+      }
+    } finally {
+      global.document.getElementById = prevGetElementById;
+      state.dash.accountType = prevAccountType;
+      state.dash.creditCardId = prevCreditCardId;
+      state.creditCards = prevCreditCards;
+      state.dash.data = prevData;
+    }
+  });
+
+  test("closeAllModals closes creditCardModal and purgeAccountModal", () => {
+    const prevGetElementById = global.document.getElementById;
+    const prevOpenModal = state.openModal;
+    const prevHistoryState = global.history.state;
+    const prevSuppress = historyNav.suppressPopstate;
+
+    try {
+      assert.ok(Array.isArray(MODAL_IDS));
+      assert.ok(MODAL_IDS.includes("creditCardModal"));
+      assert.ok(MODAL_IDS.includes("purgeAccountModal"));
+
+      for (const modalId of ["creditCardModal", "purgeAccountModal"]) {
+        const modalEl = { classList: createMockClassList(["hidden"]) };
+        global.document.getElementById = (id) => (id === modalId ? modalEl : null);
+
+        state.openModal = null;
+        openModal(modalId);
+        assert.strictEqual(modalEl.classList.contains("hidden"), false);
+        assert.strictEqual(state.openModal, modalId);
+
+        closeAllModals({ fromHistory: true });
+        assert.strictEqual(modalEl.classList.contains("hidden"), true);
+        assert.strictEqual(state.openModal, null);
+      }
+    } finally {
+      global.document.getElementById = prevGetElementById;
+      state.openModal = prevOpenModal;
+      global.history.state = prevHistoryState;
+      historyNav.suppressPopstate = prevSuppress;
+    }
+  });
+
+  test("handlePopState closes creditCardModal / purgeAccountModal on Back without reloading view", () => {
+    const prevGetElementById = global.document.getElementById;
+    const prevOpenModal = state.openModal;
+    const prevTab = state.tab;
+    const prevHistoryState = global.history.state;
+    const prevSuppress = historyNav.suppressPopstate;
+    const prevIdx = historyNav.index;
+
+    try {
+      for (const modalId of ["creditCardModal", "purgeAccountModal"]) {
+        const modalEl = { classList: createMockClassList(["hidden"]) };
+        global.document.getElementById = (id) => (id === modalId ? modalEl : null);
+
+        state.tab = "settings";
+        state.openModal = null;
+        openModal(modalId);
+        assert.strictEqual(modalEl.classList.contains("hidden"), false);
+        assert.strictEqual(state.openModal, modalId);
+
+        const baseSnap = { ...buildHistorySnapshot(null), tab: "settings", modal: null, idx: 0 };
+        handlePopState({ state: baseSnap });
+
+        assert.strictEqual(modalEl.classList.contains("hidden"), true);
+        assert.strictEqual(state.openModal, null);
+      }
+    } finally {
+      global.document.getElementById = prevGetElementById;
+      state.openModal = prevOpenModal;
+      state.tab = prevTab;
+      global.history.state = prevHistoryState;
+      historyNav.suppressPopstate = prevSuppress;
+      historyNav.index = prevIdx;
+    }
+  });
+
+  test("closeAllModals applies defensive fallback for dynamic modals in state.openModal", () => {
+    const prevGetElementById = global.document.getElementById;
+    const prevOpenModal = state.openModal;
+    const prevHistoryState = global.history.state;
+    const prevSuppress = historyNav.suppressPopstate;
+
+    try {
+      const dynamicId = "customDynamicModal";
+      const modalEl = { classList: createMockClassList(["hidden"]) };
+      global.document.getElementById = (id) => (id === dynamicId ? modalEl : null);
+
+      state.openModal = null;
+      openModal(dynamicId);
+      assert.strictEqual(modalEl.classList.contains("hidden"), false);
+      assert.strictEqual(state.openModal, dynamicId);
+
+      closeAllModals({ fromHistory: true });
+      assert.strictEqual(modalEl.classList.contains("hidden"), true);
+      assert.strictEqual(state.openModal, null);
+    } finally {
+      global.document.getElementById = prevGetElementById;
+      state.openModal = prevOpenModal;
+      global.history.state = prevHistoryState;
+      historyNav.suppressPopstate = prevSuppress;
+    }
+  });
+});
+
+test.describe("Frontend Unit Tests - Emergency Fund Net Liquidity (Issue #65)", () => {
+  test("renderNetWorth displays net liquidity, cycle deduction, deficit, and zero-cycle states", () => {
+    const prevGetEl = global.document.getElementById;
+    const wrap = { innerHTML: "" };
+    const subEl = { textContent: "" };
+    global.document.getElementById = (id) => {
+      if (id === "netWorthSummary") return wrap;
+      if (id === "netWorthSub") return subEl;
+      return null;
+    };
+
+    try {
+      state.workspace = { default_currency: "CLP" };
+
+      // Normal case with current_cycle_due > 0
+      renderNetWorth({
+        assets: {
+          debit_balance: 1000000,
+          mercado_pago_balance: 0,
+          cash_balance: 0,
+          fintual_balance: 0,
+          liquid_cash: 1000000,
+          net_liquid_cash: 890000,
+          emergency_liquid_cash: 890000,
+          third_party_receivable: 0,
+        },
+        liabilities: {
+          own_installments_debt: 60000,
+          third_party_installments_debt: 0,
+          cmr_current_1c: 80000,
+          current_cycle_due: 110000,
+          total_liabilities: 140000,
+          by_card: [],
+        },
+        net_worth: 860000,
+        monthly_base_burn: 500000,
+        emergency_months: 1.78,
+        emergency_target_months: 6,
+        emergency_target_amount: 3000000,
+      });
+      assert.ok(wrap.innerHTML.includes("Liquidez neta $890.000 (−$110.000 ciclo)"));
+
+      // Deficit case: net_liquid_cash < 0 and progress bar clamped to 0%
+      renderNetWorth({
+        assets: {
+          debit_balance: 200000,
+          mercado_pago_balance: 0,
+          cash_balance: 0,
+          fintual_balance: 0,
+          liquid_cash: 200000,
+          net_liquid_cash: -300000,
+          emergency_liquid_cash: 0,
+          third_party_receivable: 0,
+        },
+        liabilities: {
+          own_installments_debt: 0,
+          third_party_installments_debt: 0,
+          cmr_current_1c: 500000,
+          current_cycle_due: 500000,
+          total_liabilities: 500000,
+          by_card: [],
+        },
+        net_worth: -300000,
+        monthly_base_burn: 500000,
+        emergency_months: 0,
+        emergency_target_months: 6,
+        emergency_target_amount: 3000000,
+      });
+      assert.ok(wrap.innerHTML.includes("Déficit de liquidez -$300.000 (Bruto $200.000 − Ciclo $500.000)"));
+      assert.ok(wrap.innerHTML.includes("width:0%"));
+
+      // Zero cycle due case
+      renderNetWorth({
+        assets: {
+          debit_balance: 1000000,
+          mercado_pago_balance: 0,
+          cash_balance: 0,
+          fintual_balance: 0,
+          liquid_cash: 1000000,
+          net_liquid_cash: 1000000,
+          emergency_liquid_cash: 1000000,
+          third_party_receivable: 0,
+        },
+        liabilities: {
+          own_installments_debt: 0,
+          third_party_installments_debt: 0,
+          cmr_current_1c: 0,
+          current_cycle_due: 0,
+          total_liabilities: 0,
+          by_card: [],
+        },
+        net_worth: 1000000,
+        monthly_base_burn: 500000,
+        emergency_months: 2.0,
+        emergency_target_months: 6,
+        emergency_target_amount: 3000000,
+      });
+      assert.ok(wrap.innerHTML.includes("de tu colchón objetivo en liquidez neta"));
+    } finally {
+      global.document.getElementById = prevGetEl;
+    }
+  });
+
+  test("renderMonthHealthCard displays net liquidity and cycle deduction", () => {
+    const prevGetEl = global.document.getElementById;
+    const card = { classList: { add() {}, remove() {} } };
+    const grid = { innerHTML: "", querySelectorAll: () => [] };
+    const badge = { textContent: "", style: {} };
+    const titleEl = { textContent: "" };
+    const subEl = { textContent: "" };
+    global.document.getElementById = (id) => {
+      if (id === "monthHealthCard") return card;
+      if (id === "monthHealthGrid") return grid;
+      if (id === "monthHealthBadge") return badge;
+      if (id === "monthHealthTitle") return titleEl;
+      if (id === "monthHealthSub") return subEl;
+      return null;
+    };
+
+    try {
+      state.dash.accountType = "all";
+      state.dash.titular = "all";
+      state.dash.data = { by_category: [] };
+      state.netWorth = {
+        active_fixed_total: 400000,
+        emergency_months: 1.78,
+        emergency_target_months: 6,
+        assets: { fintual_balance: 0, liquid_cash: 1000000, net_liquid_cash: 890000 },
+        liabilities: { current_cycle_due: 110000 },
+      };
+
+      renderMonthHealthCard("2026-11", { income_total: 2000000 }, null);
+      assert.ok(grid.innerHTML.includes("Liquidez neta $890.000 (−$110.000 ciclo)"));
+
+      state.netWorth.liabilities.current_cycle_due = 0;
+      state.netWorth.assets.net_liquid_cash = 1000000;
+      renderMonthHealthCard("2026-11", { income_total: 2000000 }, null);
+      assert.ok(grid.innerHTML.includes("Liquidez neta $1.000.000 · Fintual en $0 (Config.)"));
+    } finally {
+      global.document.getElementById = prevGetEl;
+    }
+  });
+});
+
+test.describe("Frontend Unit Tests - Session & Storage Isolation", () => {
+  test("getScopedPrefKey, readPref, writePref isolate preferences per user and keep flat keys without user", () => {
+    localStorage.clear();
+    state.auth.user = null;
+    assert.strictEqual(getScopedPrefKey(PREF_KEYS.activeCard), PREF_KEYS.activeCard);
+    writePref(PREF_KEYS.activeCard, "99");
+    assert.strictEqual(readPref(PREF_KEYS.activeCard, "all"), "99");
+
+    state.auth.user = { id: "user-a", email: "a@example.com" };
+    assert.strictEqual(getScopedPrefKey(PREF_KEYS.activeCard), `${PREF_KEYS.activeCard}::user-a`);
+    writePref(PREF_KEYS.activeCard, "5");
+    writePref(PREF_KEYS.month, "2026-03");
+    assert.strictEqual(readPref(PREF_KEYS.activeCard, "all"), "5");
+
+    state.auth.user = { id: "user-b", email: "b@example.com" };
+    assert.strictEqual(readPref(PREF_KEYS.activeCard, "all"), "all");
+    assert.strictEqual(readPref(PREF_KEYS.month, "latest"), "latest");
+    writePref(PREF_KEYS.activeCard, "12");
+    assert.strictEqual(readPref(PREF_KEYS.activeCard, "all"), "12");
+
+    clearUserPrefs("user-a");
+    state.auth.user = { id: "user-a", email: "a@example.com" };
+    assert.strictEqual(readPref(PREF_KEYS.activeCard, "all"), "all");
+
+    state.auth.user = { id: "user-b", email: "b@example.com" };
+    assert.strictEqual(readPref(PREF_KEYS.activeCard, "all"), "12");
+    state.auth.user = null;
+    localStorage.clear();
+  });
+
+  test("resetSessionState clears business state, filters, workspace and billing status", () => {
+    state.tab = "transactions";
+    state.categories = [{ id: 1, name: "Comida" }];
+    state.creditCards = [{ id: 5, name: "CMR A" }];
+    state.workspace.workspace_name = "Usuario A";
+    state.dash.month = "2026-03";
+    state.dash.creditCardId = "5";
+    state.txFilters.creditCardId = "5";
+    state.txFilters.search = "uber";
+    state.transactions = [{ id: 100 }];
+    state.projections = { months: [1] };
+    state.netWorth = { net_worth: 500000 };
+    state.rules = [{ id: 1 }];
+    state.billing.status = { tier: "pro", is_pro: true };
+    state.openModal = "txModal";
+    state.cameFromDash = true;
+
+    resetSessionState();
+
+    assert.strictEqual(state.tab, "dashboard");
+    assert.deepStrictEqual(state.categories, []);
+    assert.deepStrictEqual(state.creditCards, []);
+    assert.strictEqual(state.workspace.workspace_name, "Mi Espacio");
+    assert.strictEqual(state.dash.month, "latest");
+    assert.strictEqual(state.dash.creditCardId, "all");
+    assert.strictEqual(state.txFilters.creditCardId, "all");
+    assert.strictEqual(state.txFilters.search, "");
+    assert.deepStrictEqual(state.transactions, []);
+    assert.strictEqual(state.projections, null);
+    assert.strictEqual(state.netWorth, null);
+    assert.deepStrictEqual(state.rules, []);
+    assert.strictEqual(state.billing.status, null);
+    assert.strictEqual(state.openModal, null);
+    assert.strictEqual(state.cameFromDash, false);
   });
 });

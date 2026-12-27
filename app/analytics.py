@@ -68,7 +68,7 @@ def compute_net_worth(conn: sqlite3.Connection, credit_card_id: int | None = Non
     def _acct_net(acct: str, init_val: int) -> int:
         row = conn.execute(
             """
-            SELECT COALESCE(SUM(CASE WHEN is_income = 1 OR tx_type = 'ingreso' THEN ABS(valor_cuota) ELSE -ABS(valor_cuota) END), 0) AS net
+            SELECT COALESCE(SUM(CASE WHEN is_income = TRUE OR tx_type = 'ingreso' THEN ABS(valor_cuota) ELSE -ABS(valor_cuota) END), 0) AS net
             FROM transactions
             WHERE account_type = ?
             """,
@@ -90,16 +90,20 @@ def compute_net_worth(conn: sqlite3.Connection, credit_card_id: int | None = Non
     # Las cuotas de terceros también se deben al banco CMR (se compensan con third_party_receivable en Patrimonio Neto)
     third_party_receivable = third_party_installments_debt
     cmr_current_unbilled = sum(int(c["current_cycle_1c"]) for c in by_card)
+    current_cycle_own_installments = sum(int(c.get("current_cycle_own_installments", 0)) for c in by_card)
+    current_cycle_due = sum(int(c.get("current_cycle_due", 0)) for c in by_card)
     total_credit_limit = sum(int(c["credit_limit"]) for c in by_card)
     total_credit_used = sum(int(c["used_limit"]) for c in by_card)
 
     liquid_cash = debit_balance + mp_balance + cash_balance + fintual_balance
+    net_liquid_cash = liquid_cash - current_cycle_due
+    emergency_liquid_cash = max(0, net_liquid_cash)
     total_assets = liquid_cash + third_party_receivable
     total_liabilities = own_installments_debt + third_party_installments_debt + cmr_current_unbilled
     net_worth = total_assets - total_liabilities
 
     monthly_base_burn = max(1, int(proj["active_fixed_total"]) + int(proj["active_variable_total"]))
-    emergency_months = round(liquid_cash / monthly_base_burn, 2)
+    emergency_months = round(emergency_liquid_cash / monthly_base_burn, 2)
 
     return {
         "reference_cycle": ref_cycle,
@@ -110,6 +114,8 @@ def compute_net_worth(conn: sqlite3.Connection, credit_card_id: int | None = Non
             "cash_balance": cash_balance,
             "fintual_balance": fintual_balance,
             "liquid_cash": liquid_cash,
+            "net_liquid_cash": net_liquid_cash,
+            "emergency_liquid_cash": emergency_liquid_cash,
             "third_party_receivable": third_party_receivable,
             "total_assets": total_assets,
         },
@@ -117,6 +123,8 @@ def compute_net_worth(conn: sqlite3.Connection, credit_card_id: int | None = Non
             "own_installments_debt": own_installments_debt,
             "third_party_installments_debt": third_party_installments_debt,
             "cmr_current_1c": cmr_current_unbilled,
+            "current_cycle_own_installments": current_cycle_own_installments,
+            "current_cycle_due": current_cycle_due,
             "total_liabilities": total_liabilities,
             "by_card": by_card,
             "total_credit_limit": total_credit_limit,
@@ -147,14 +155,14 @@ def suggest_rules_from_manual(conn: sqlite3.Connection, min_count: int = 2, limi
     rows = conn.execute(
         """
         SELECT
-            t.description_clean,
+            MIN(t.description_clean) AS description_clean,
             t.tx_type,
             t.category_id,
             t.subcategory_id,
-            t.third_party_name,
-            c.name AS category_name,
-            c.color AS category_color,
-            s.name AS subcategory_name,
+            MIN(t.third_party_name) AS third_party_name,
+            MIN(c.name) AS category_name,
+            MIN(c.color) AS category_color,
+            MIN(s.name) AS subcategory_name,
             COUNT(*) AS cnt,
             SUM(ABS(t.valor_cuota)) AS total_amount
         FROM transactions t
