@@ -11,7 +11,7 @@ from app.billing import (
     is_billing_enabled,
     process_stripe_webhook,
 )
-from app.db import get_conn
+from app.db_runtime import runtime_conn
 from app.schemas import (
     BillingCheckoutRequest,
     BillingCheckoutResponse,
@@ -33,7 +33,7 @@ def get_billing_config():
 
 @router.get("/status", response_model=BillingStatusOut)
 def get_billing_status(user: AuthUser = Depends(require_authenticated_user)):
-    with get_conn() as conn:
+    with runtime_conn(user.id) as conn:
         return get_user_billing_status(conn, user.id)
 
 
@@ -45,7 +45,7 @@ def create_checkout_session(
     if not is_billing_enabled():
         raise HTTPException(status_code=503, detail="La facturación no está habilitada")
     rate_limiter.check(f"billing:checkout:user:{user.id}", limit=10, window_seconds=300)
-    with get_conn() as conn:
+    with runtime_conn(user.id) as conn:
         checkout_url, session_id = create_checkout_session_for_user(conn, user, body.plan_code)
     return {"checkout_url": checkout_url, "session_id": session_id}
 
@@ -55,7 +55,7 @@ def create_portal_session(user: AuthUser = Depends(require_authenticated_user)):
     if not is_billing_enabled():
         raise HTTPException(status_code=503, detail="La facturación no está habilitada")
     rate_limiter.check(f"billing:portal:user:{user.id}", limit=10, window_seconds=300)
-    with get_conn() as conn:
+    with runtime_conn(user.id) as conn:
         portal_url = create_portal_session_for_user(conn, user)
     return {"portal_url": portal_url}
 

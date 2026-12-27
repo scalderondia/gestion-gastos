@@ -121,7 +121,7 @@ def compute_variable_expenses_from_history(
           AND billing_cycle <= ?
           AND billing_cycle < ?
           AND tx_type = 'gasto'
-          AND COALESCE(exclude_from_summary, 0) = 0
+          AND COALESCE(exclude_from_summary, FALSE) = FALSE
         GROUP BY billing_cycle
         HAVING COUNT(*) > 0
            AND (SUM(CASE WHEN categorized_by = 'uncategorized' THEN 1 ELSE 0 END) * 1.0 / COUNT(*)) <= 0.15
@@ -137,7 +137,7 @@ def compute_variable_expenses_from_history(
             WHERE billing_cycle IS NOT NULL
               AND billing_cycle <= ?
               AND tx_type = 'gasto'
-              AND COALESCE(exclude_from_summary, 0) = 0
+              AND COALESCE(exclude_from_summary, FALSE) = FALSE
             GROUP BY billing_cycle
             HAVING COUNT(*) > 0
                AND (SUM(CASE WHEN categorized_by = 'uncategorized' THEN 1 ELSE 0 END) * 1.0 / COUNT(*)) <= 0.15
@@ -158,7 +158,7 @@ def compute_variable_expenses_from_history(
             """
             SELECT 1 FROM fixed_expenses
             WHERE entry_type = 'expense'
-              AND is_active = 1
+              AND is_active = TRUE
               AND (LOWER(name) LIKE '%psicolog%' OR LOWER(name) LIKE '%psicólog%')
             LIMIT 1
             """
@@ -183,13 +183,13 @@ def compute_variable_expenses_from_history(
         JOIN categories c ON c.id = t.category_id
         LEFT JOIN subcategories s ON s.id = t.subcategory_id
         WHERE t.tx_type = 'gasto'
-          AND COALESCE(t.exclude_from_summary, 0) = 0
+          AND COALESCE(t.exclude_from_summary, FALSE) = FALSE
           AND t.cuotas_pendientes = 0
           AND c.name NOT IN ('Arriendo', 'CAE / Créditos', 'Ingresos', 'Hijos', 'Familia', 'Mamá', 'Cuentas y Suscripciones')
           AND (COALESCE(c.monthly_budget, 0) > 0 OR c.name = 'Viajes / Vacaciones')
           AND t.billing_cycle IN ({placeholders})
           {psicologo_filter_sql}
-        GROUP BY c.id, c.name, t.billing_cycle
+        GROUP BY c.id, c.name, c.color, t.billing_cycle
         ORDER BY c.name, t.billing_cycle
         """,
         hist_cycles,
@@ -307,7 +307,7 @@ def sync_variable_expenses_from_history(
         conn.execute(
             """
             INSERT INTO fixed_expenses (name, amount, entry_type, is_active, active_months, notes)
-            VALUES (?, ?, 'variable', 1, ?, ?)
+            VALUES (?, ?, 'variable', TRUE, ?, ?)
             """,
             (it["name"], it["amount"], it["active_months"], it["notes"]),
         )
@@ -317,9 +317,8 @@ def sync_variable_expenses_from_history(
             INSERT INTO fixed_expenses (name, amount, entry_type, is_active, active_months, notes)
             VALUES (?, ?, 'variable', ?, ?, ?)
             """,
-            (cr["name"], cr["amount"], cr["is_active"], cr["active_months"], cr["notes"]),
+            (cr["name"], cr["amount"], bool(cr["is_active"]), cr["active_months"], cr["notes"]),
         )
-    conn.commit()
     return new_items
 
 
@@ -868,7 +867,7 @@ def compute_credit_cards_usage(
               AND billing_cycle = ?
               AND cuotas_pendientes = 0
               AND tx_type IN ('gasto', 'terceros')
-              AND COALESCE(exclude_from_summary, 0) = 0
+              AND COALESCE(exclude_from_summary, FALSE) = FALSE
             """,
             (*cid_params, card_cycle),
         ).fetchone()[0]

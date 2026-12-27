@@ -9,7 +9,8 @@ Guía rápida del repositorio para agentes y subagentes. Léela primero antes de
   - `app/helpers.py`: helpers compartidos entre routers (`_read_settings`, `_resolve_credit_card_id`, `_has_fixed_psicologo`, `ensure_month_pending_items_seeded`).
   - `app/routers/`: routers FastAPI (`settings.py`, `uploads.py`, `transactions.py`, `categories.py`, `analytics.py`, `projections.py`).
   - `app/db.py`: conexión SQLite (`GASTOS_DB_PATH`) y `SCHEMA_SQL` base.
-  - `app/pg.py`: capa PostgreSQL opt-in (`DATABASE_URL`, `pg_conn(user_id)` con RLS). `alembic/`: esquema PG (0001 baseline, 0002 RLS, 0003 auth, 0004 R2 object storage).
+  - `app/db_runtime.py`: adaptador dual SQLite/PG (`CompatConnection`, `CompatRow`, `runtime_conn`, `system_conn`, `get_tenant_user_id`).
+  - `app/pg.py`: capa PostgreSQL opt-in (`DATABASE_URL`, `pg_conn(user_id)` con RLS). `alembic/`: esquema PG (0001 baseline, 0002 RLS, 0003 auth, 0004 R2, 0005 billing, 0006 purge grants, 0007 `user_id` defaults).
   - `app/storage.py`: cliente Cloudflare R2 opt-in (`boto3` S3v4, URLs firmadas, validación de PDFs y comprobantes).
   - `app/migrate_sqlite_to_pg.py`: migración determinista y atómica de SQLite → PostgreSQL (multi-tenant, validación pre-flight y paridad SHA-256).
   - `app/migrations.py`: migraciones incrementales no destructivas (`CURRENT_SCHEMA_VERSION = 8`).

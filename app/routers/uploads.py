@@ -8,7 +8,8 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 
 from app.auth import AuthUser, require_auth
 from app.categorizer import match_transaction
-from app.db import backup_database, get_conn
+from app.db import backup_database
+from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.debit_parser import parse_falabella_debit_pdf
 from app.helpers import _resolve_credit_card_id
 from app.parsers import (
@@ -18,6 +19,7 @@ from app.parsers import (
     default_registry,
 )
 from app.pdf_parser import make_dedup_key, parse_falabella_pdf
+from app.pg import is_postgres_enabled
 from app.utils import make_legacy_signed_debit_dedup_key
 from app.projections import resolve_salary_billing_cycle
 from app.schemas import ReceiptDownloadUrlOut, ReceiptOut, UploadDownloadUrlOut
@@ -154,7 +156,7 @@ def _resolve_pdf_parser(
 
 
 def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject | None = None) -> dict:
-    upload_cur = conn.execute(
+    upload_id = conn.insert_returning_id(
         """
         INSERT INTO uploads (
             filename, account_type, statement_date, billing_cycle, account_number,
@@ -177,7 +179,6 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
             stored.content_type if stored else None,
         ),
     )
-    upload_id = upload_cur.lastrowid
 
     inserted_rows = skipped_rows = uncategorized_new = 0
     new_items: list[dict] = []
@@ -234,17 +235,17 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
             sub_id = match.subcategory_id
             cat_by = match.categorized_by
             rule_id = match.rule_id
-            excl_sum = match.exclude_from_summary
+            excl_sum = bool(match.exclude_from_summary)
         else:
             tx_type = tx.tx_type
             cat_id = sub_id = rule_id = None
-            excl_sum = 0
+            excl_sum = False
             cat_by = "auto_payment" if tx_type == "pago_tarjeta" else ("rule" if tx_type == "ingreso" else "uncategorized")
 
         effective_cycle = resolve_salary_billing_cycle(
             tx.purchase_date, tx.description_clean, tx_type, norm_income, tx.billing_cycle
         )
-        cur = conn.execute(
+        tx_id = conn.insert_returning_id(
             """
             INSERT INTO transactions (
                 dedup_key, occurrence_index, account_type, purchase_date, purchase_month,
@@ -256,14 +257,14 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
             (
                 effective_dedup_key, tx.occurrence_index, tx.purchase_date, tx.purchase_month,
                 effective_cycle, tx.description_raw, tx.description_clean, norm_monto,
-                tx.saldo, norm_income, norm_monto, tx_type, cat_id, sub_id, cat_by, rule_id, excl_sum, upload_id,
+                tx.saldo, bool(norm_income), norm_monto, tx_type, cat_id, sub_id, cat_by, rule_id, excl_sum, upload_id,
             ),
         )
         inserted_rows += 1
         if cat_by == "uncategorized":
             uncategorized_new += 1
         new_items.append({
-            "id": cur.lastrowid,
+            "id": tx_id,
             "purchase_date": tx.purchase_date,
             "description": tx.description_clean,
             "monto": norm_monto,
@@ -395,10 +396,10 @@ def _cleanup_stale_pending_cmr_transactions(
         return 0
 
     newer_upload = conn.execute(
-        """
+        f"""
         SELECT 1 FROM uploads
         WHERE account_type = 'credit_cmr'
-          AND credit_card_id IS ?
+          AND {conn.null_safe_eq_sql("credit_card_id")}
           AND billing_cycle = ?
           AND id != ?
           AND statement_date IS NOT NULL
@@ -411,11 +412,11 @@ def _cleanup_stale_pending_cmr_transactions(
         return 0
 
     candidates = conn.execute(
-        """
+        f"""
         SELECT id, description_raw
         FROM transactions
         WHERE account_type = 'credit_cmr'
-          AND credit_card_id IS ?
+          AND {conn.null_safe_eq_sql("credit_card_id")}
           AND billing_cycle = ?
           AND upload_id IS NOT NULL
           AND upload_id != ?
@@ -504,16 +505,18 @@ async def upload_pdf(
                 status_code=422,
                 detail="No se detectaron movimientos en la cartola de Cuenta Corriente.",
             )
-        backup_database(reason="pre_upload_debit")
+        if not is_postgres_enabled():
+            backup_database(reason="pre_upload_debit")
+        tenant_id = current_user.id if current_user else None
         stored = _archive_pdf_to_r2(
             content,
             filename=file.filename,
-            tenant_id=current_user.id if current_user else None,
+            tenant_id=tenant_id,
             account_type="debit_checking",
             billing_cycle=statement.billing_cycle,
         )
         try:
-            with get_conn() as conn:
+            with runtime_conn(tenant_id) as conn:
                 result = _ingest_debit_statement(conn, file.filename, statement, stored=stored)
         except Exception:
             _cleanup_r2_orphan(stored)
@@ -530,22 +533,24 @@ async def upload_pdf(
             detail="No se detectaron movimientos en la cartola. Verifica que corresponda a un banco y formato soportado (Falabella, Banco de Chile, Santander o BCI).",
         )
 
-    backup_database(reason="pre_upload")
+    if not is_postgres_enabled():
+        backup_database(reason="pre_upload")
+    tenant_id = current_user.id if current_user else None
     stored = _archive_pdf_to_r2(
         content,
         filename=file.filename,
-        tenant_id=current_user.id if current_user else None,
+        tenant_id=tenant_id,
         account_type="credit_cmr",
         billing_cycle=statement.billing_cycle,
     )
     try:
-        with get_conn() as conn:
+        with runtime_conn(tenant_id) as conn:
             resolved_card_id = _resolve_credit_card_id(
                 conn,
                 explicit_card_id=credit_card_id,
                 card_last4=statement.card_last4,
             )
-            upload_cur = conn.execute(
+            upload_id = conn.insert_returning_id(
                 """
                 INSERT INTO uploads (
                     filename, statement_date, next_billing_date, billing_cycle, card_last4,
@@ -569,7 +574,6 @@ async def upload_pdf(
                     stored.content_type if stored else None,
                 ),
             )
-            upload_id = upload_cur.lastrowid
 
             inserted_rows = 0
             updated_rows = 0
@@ -600,10 +604,10 @@ async def upload_pdf(
                 card_dedup_key = _card_dedup_key(tx)
                 if tx.cuotas_pendientes >= 1:
                     existing = conn.execute(
-                        """
+                        f"""
                         SELECT id, cuotas_pendientes, billing_cycle FROM transactions
                         WHERE account_type = 'credit_cmr'
-                          AND credit_card_id IS ?
+                          AND {conn.null_safe_eq_sql("credit_card_id")}
                           AND billing_cycle = ?
                           AND (
                             dedup_key = ?
@@ -613,7 +617,7 @@ async def upload_pdf(
                               AND monto = ?
                               AND titular_adicional = ?
                               AND ABS(valor_cuota - ?) <= 2
-                              AND ABS(julianday(purchase_date) - julianday(?)) <= 3
+                              AND {conn.date_diff_days_sql("purchase_date")} <= 3
                               AND occurrence_index = ?
                             )
                           )
@@ -633,9 +637,9 @@ async def upload_pdf(
                     ).fetchone()
                 else:
                     existing = conn.execute(
-                        """
+                        f"""
                         SELECT id, cuotas_pendientes, billing_cycle FROM transactions
-                        WHERE dedup_key = ? OR (dedup_key = ? AND credit_card_id IS ?)
+                        WHERE dedup_key = ? OR (dedup_key = ? AND {conn.null_safe_eq_sql("credit_card_id")})
                         LIMIT 1
                         """,
                         (card_dedup_key, tx.dedup_key, resolved_card_id),
@@ -651,7 +655,7 @@ async def upload_pdf(
                         conn.execute(
                             """
                             UPDATE transactions
-                            SET cuotas_pendientes = ?, upload_id = ?, updated_at = datetime('now')
+                            SET cuotas_pendientes = ?, upload_id = ?, updated_at = CURRENT_TIMESTAMP
                             WHERE id = ?
                             """,
                             (tx.cuotas_pendientes, upload_id, existing["id"]),
@@ -701,7 +705,7 @@ async def upload_pdf(
                             rule_id = ?,
                             exclude_from_summary = ?,
                             upload_id = ?,
-                            updated_at = datetime('now')
+                            updated_at = CURRENT_TIMESTAMP
                         WHERE id = ?
                         """,
                         (
@@ -719,7 +723,7 @@ async def upload_pdf(
                             match.third_party_name,
                             match.categorized_by,
                             match.rule_id,
-                            match.exclude_from_summary,
+                            bool(match.exclude_from_summary),
                             upload_id,
                             best_cand_row["id"],
                         ),
@@ -737,7 +741,7 @@ async def upload_pdf(
                             monto = ?,
                             valor_cuota = ?,
                             upload_id = ?,
-                            updated_at = datetime('now')
+                            updated_at = CURRENT_TIMESTAMP
                         WHERE id = ?
                         """,
                         (
@@ -760,18 +764,18 @@ async def upload_pdf(
             for tx in sorted(unmatched_txs, key=lambda t: (t.purchase_date, t.occurrence_index)):
                 if tx.cuotas_pendientes == 0:
                     candidates = conn.execute(
-                        """
+                        f"""
                         SELECT id, purchase_date, description_raw, occurrence_index,
                                monto, valor_cuota, categorized_by
                         FROM transactions
                         WHERE account_type = 'credit_cmr'
-                          AND credit_card_id IS ?
+                          AND {conn.null_safe_eq_sql("credit_card_id")}
                           AND billing_cycle = ?
                           AND cuotas_pendientes = 0
                           AND monto = ?
                           AND valor_cuota = ?
                           AND titular_adicional = ?
-                          AND ABS(julianday(purchase_date) - julianday(?)) <= 3
+                          AND {conn.date_diff_days_sql("purchase_date")} <= 3
                         ORDER BY purchase_date ASC, id ASC
                         """,
                         (
@@ -834,18 +838,18 @@ async def upload_pdf(
             for tx in still_unmatched_txs:
                 if tx.cuotas_pendientes == 0 and tx.monto > 0 and tx.valor_cuota > 0:
                     candidates = conn.execute(
-                        """
+                        f"""
                         SELECT id, purchase_date, description_raw, occurrence_index,
                                monto, valor_cuota, categorized_by
                         FROM transactions
                         WHERE account_type = 'credit_cmr'
-                          AND credit_card_id IS ?
+                          AND {conn.null_safe_eq_sql("credit_card_id")}
                           AND billing_cycle = ?
                           AND cuotas_pendientes = 0
                           AND monto > 0
                           AND valor_cuota > 0
                           AND titular_adicional = ?
-                          AND ABS(julianday(purchase_date) - julianday(?)) <= 3
+                          AND {conn.date_diff_days_sql("purchase_date")} <= 3
                         ORDER BY purchase_date ASC, id ASC
                         """,
                         (
@@ -923,17 +927,17 @@ async def upload_pdf(
                 inherited = None
                 if tx.cuotas_pendientes >= 1:
                     inherited = conn.execute(
-                        """
+                        f"""
                         SELECT tx_type, category_id, subcategory_id, third_party_name, categorized_by, rule_id,
-                               COALESCE(exclude_from_summary, 0) AS exclude_from_summary, notes
+                               COALESCE(exclude_from_summary, FALSE) AS exclude_from_summary, notes
                         FROM transactions
                         WHERE account_type = 'credit_cmr'
-                          AND credit_card_id IS ?
+                          AND {conn.null_safe_eq_sql("credit_card_id")}
                           AND billing_cycle != ?
                           AND monto = ?
                           AND titular_adicional = ?
                           AND ABS(valor_cuota - ?) <= 10
-                          AND ABS(julianday(purchase_date) - julianday(?)) <= 35
+                          AND {conn.date_diff_days_sql("purchase_date")} <= 35
                           AND categorized_by != 'uncategorized'
                         ORDER BY (CASE WHEN categorized_by = 'manual' THEN 1 ELSE 0 END) DESC,
                                  billing_cycle DESC,
@@ -957,7 +961,7 @@ async def upload_pdf(
                     third_party_val = inherited["third_party_name"]
                     cat_by_val = inherited["categorized_by"]
                     rule_id_val = inherited["rule_id"]
-                    excl_sum_val = int(inherited["exclude_from_summary"] or 0)
+                    excl_sum_val = bool(inherited["exclude_from_summary"])
                     notes_val = inherited["notes"]
                 else:
                     match = match_transaction(
@@ -973,10 +977,10 @@ async def upload_pdf(
                     third_party_val = match.third_party_name
                     cat_by_val = match.categorized_by
                     rule_id_val = match.rule_id
-                    excl_sum_val = match.exclude_from_summary
+                    excl_sum_val = bool(match.exclude_from_summary)
                     notes_val = None
 
-                cur = conn.execute(
+                tx_id = conn.insert_returning_id(
                     """
                     INSERT INTO transactions (
                         dedup_key, occurrence_index, purchase_date, purchase_month, billing_cycle,
@@ -1009,13 +1013,13 @@ async def upload_pdf(
                         resolved_card_id,
                     ),
                 )
-                consumed_db_ids.add(cur.lastrowid)
+                consumed_db_ids.add(tx_id)
                 inserted_rows += 1
                 if cat_by_val == "uncategorized":
                     uncategorized_new += 1
 
                 new_items.append({
-                    "id": cur.lastrowid,
+                    "id": tx_id,
                     "purchase_date": tx.purchase_date,
                     "description": tx.description_clean,
                     "titular_adicional": tx.titular_adicional,
@@ -1076,8 +1080,8 @@ def list_parsers():
 
 
 @router.get("/api/uploads")
-def list_uploads():
-    with get_conn() as conn:
+def list_uploads(tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         rows = conn.execute(
             "SELECT * FROM uploads ORDER BY id DESC LIMIT 30"
         ).fetchall()
@@ -1109,16 +1113,18 @@ async def upload_debit_pdf(
             detail="No se detectaron movimientos. Verifica que sea una Cartola de Movimientos de Cuenta Corriente de Banco Falabella.",
         )
 
-    backup_database(reason="pre_upload_debit")
+    if not is_postgres_enabled():
+        backup_database(reason="pre_upload_debit")
+    tenant_id = current_user.id if current_user else None
     stored = _archive_pdf_to_r2(
         content,
         filename=file.filename,
-        tenant_id=current_user.id if current_user else None,
+        tenant_id=tenant_id,
         account_type="debit_checking",
         billing_cycle=statement.billing_cycle,
     )
     try:
-        with get_conn() as conn:
+        with runtime_conn(tenant_id) as conn:
             result = _ingest_debit_statement(conn, file.filename, statement, stored=stored)
     except Exception:
         _cleanup_r2_orphan(stored)
@@ -1131,8 +1137,12 @@ async def upload_debit_pdf(
 
 
 @router.get("/api/uploads/{upload_id}/download-url", response_model=UploadDownloadUrlOut)
-def get_upload_download_url(upload_id: int, inline: bool = False):
-    with get_conn() as conn:
+def get_upload_download_url(
+    upload_id: int,
+    inline: bool = False,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         row = conn.execute(
             "SELECT id, filename, storage_key FROM uploads WHERE id = ?",
             (upload_id,),
@@ -1182,8 +1192,9 @@ async def upload_receipt(
     except StorageValidationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
+    tenant_id = current_user.id if current_user else None
     if transaction_id is not None:
-        with get_conn() as conn:
+        with runtime_conn(tenant_id) as conn:
             tx_exists = conn.execute(
                 "SELECT 1 FROM transactions WHERE id = ?",
                 (transaction_id,),
@@ -1195,7 +1206,7 @@ async def upload_receipt(
     sha256 = hashlib.sha256(content).hexdigest()
     key = build_object_key(
         "receipt",
-        tenant_id=current_user.id if current_user else None,
+        tenant_id=tenant_id,
         filename=filename,
         content_sha256=sha256,
         prefix=client.config.key_prefix,
@@ -1214,8 +1225,8 @@ async def upload_receipt(
         ) from exc
 
     try:
-        with get_conn() as conn:
-            cur = conn.execute(
+        with runtime_conn(tenant_id) as conn:
+            receipt_id = conn.insert_returning_id(
                 """
                 INSERT INTO receipts (
                     transaction_id, filename, content_type, file_size_bytes,
@@ -1241,7 +1252,7 @@ async def upload_receipt(
                 FROM receipts
                 WHERE id = ?
                 """,
-                (cur.lastrowid,),
+                (receipt_id,),
             ).fetchone()
     except Exception:
         _cleanup_r2_orphan(stored)
@@ -1254,8 +1265,9 @@ async def upload_receipt(
 def list_receipts(
     transaction_id: int | None = None,
     limit: int = Query(default=50, ge=1, le=200),
+    tenant_id: str | None = Depends(get_tenant_user_id),
 ):
-    with get_conn() as conn:
+    with runtime_conn(tenant_id) as conn:
         if transaction_id is not None:
             rows = conn.execute(
                 """
@@ -1283,8 +1295,12 @@ def list_receipts(
 
 
 @router.get("/api/receipts/{receipt_id}/download-url", response_model=ReceiptDownloadUrlOut)
-def get_receipt_download_url(receipt_id: int, inline: bool = False):
-    with get_conn() as conn:
+def get_receipt_download_url(
+    receipt_id: int,
+    inline: bool = False,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         row = conn.execute(
             "SELECT id, filename, content_type, storage_key FROM receipts WHERE id = ?",
             (receipt_id,),
@@ -1309,8 +1325,11 @@ def get_receipt_download_url(receipt_id: int, inline: bool = False):
 
 
 @router.delete("/api/receipts/{receipt_id}")
-def delete_receipt(receipt_id: int):
-    with get_conn() as conn:
+def delete_receipt(
+    receipt_id: int,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         row = conn.execute(
             "SELECT id, storage_key FROM receipts WHERE id = ?",
             (receipt_id,),

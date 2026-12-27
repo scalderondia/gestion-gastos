@@ -46,7 +46,8 @@ const load = (name) => import(pathToFileURL(path.join(jsDir, name)).href);
 
 let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders, buildHistorySnapshot, buildHashFromSnapshot,
   parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS,
-  state, VALID_TABS, historyNav, renderKPIs, renderBillingCard, handleBillingReturnQueryParams,
+  state, VALID_TABS, historyNav, renderKPIs, PREF_KEYS, getScopedPrefKey, readPref, writePref,
+  clearUserPrefs, resetSessionState, renderBillingCard, handleBillingReturnQueryParams,
   isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle,
   renderNetWorth, renderMonthHealthCard;
 
@@ -54,7 +55,8 @@ test.before(async () => {
   ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders } = await load("utils.js"));
   ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS } =
     await load("navigation.js"));
-  ({ state, VALID_TABS, historyNav } = await load("state.js"));
+  ({ state, VALID_TABS, historyNav, PREF_KEYS, getScopedPrefKey, readPref, writePref, clearUserPrefs, resetSessionState } =
+    await load("state.js"));
   ({ renderKPIs } = await load("dashboard.js"));
   ({ renderBillingCard, handleBillingReturnQueryParams } = await load("billing.js"));
   ({ isPurgeConfirmationValid } = await load("privacy.js"));
@@ -624,5 +626,72 @@ test.describe("Frontend Unit Tests - Emergency Fund Net Liquidity (Issue #65)", 
     } finally {
       global.document.getElementById = prevGetEl;
     }
+  });
+});
+
+test.describe("Frontend Unit Tests - Session & Storage Isolation", () => {
+  test("getScopedPrefKey, readPref, writePref isolate preferences per user and keep flat keys without user", () => {
+    localStorage.clear();
+    state.auth.user = null;
+    assert.strictEqual(getScopedPrefKey(PREF_KEYS.activeCard), PREF_KEYS.activeCard);
+    writePref(PREF_KEYS.activeCard, "99");
+    assert.strictEqual(readPref(PREF_KEYS.activeCard, "all"), "99");
+
+    state.auth.user = { id: "user-a", email: "a@example.com" };
+    assert.strictEqual(getScopedPrefKey(PREF_KEYS.activeCard), `${PREF_KEYS.activeCard}::user-a`);
+    writePref(PREF_KEYS.activeCard, "5");
+    writePref(PREF_KEYS.month, "2026-03");
+    assert.strictEqual(readPref(PREF_KEYS.activeCard, "all"), "5");
+
+    state.auth.user = { id: "user-b", email: "b@example.com" };
+    assert.strictEqual(readPref(PREF_KEYS.activeCard, "all"), "all");
+    assert.strictEqual(readPref(PREF_KEYS.month, "latest"), "latest");
+    writePref(PREF_KEYS.activeCard, "12");
+    assert.strictEqual(readPref(PREF_KEYS.activeCard, "all"), "12");
+
+    clearUserPrefs("user-a");
+    state.auth.user = { id: "user-a", email: "a@example.com" };
+    assert.strictEqual(readPref(PREF_KEYS.activeCard, "all"), "all");
+
+    state.auth.user = { id: "user-b", email: "b@example.com" };
+    assert.strictEqual(readPref(PREF_KEYS.activeCard, "all"), "12");
+    state.auth.user = null;
+    localStorage.clear();
+  });
+
+  test("resetSessionState clears business state, filters, workspace and billing status", () => {
+    state.tab = "transactions";
+    state.categories = [{ id: 1, name: "Comida" }];
+    state.creditCards = [{ id: 5, name: "CMR A" }];
+    state.workspace.workspace_name = "Usuario A";
+    state.dash.month = "2026-03";
+    state.dash.creditCardId = "5";
+    state.txFilters.creditCardId = "5";
+    state.txFilters.search = "uber";
+    state.transactions = [{ id: 100 }];
+    state.projections = { months: [1] };
+    state.netWorth = { net_worth: 500000 };
+    state.rules = [{ id: 1 }];
+    state.billing.status = { tier: "pro", is_pro: true };
+    state.openModal = "txModal";
+    state.cameFromDash = true;
+
+    resetSessionState();
+
+    assert.strictEqual(state.tab, "dashboard");
+    assert.deepStrictEqual(state.categories, []);
+    assert.deepStrictEqual(state.creditCards, []);
+    assert.strictEqual(state.workspace.workspace_name, "Mi Espacio");
+    assert.strictEqual(state.dash.month, "latest");
+    assert.strictEqual(state.dash.creditCardId, "all");
+    assert.strictEqual(state.txFilters.creditCardId, "all");
+    assert.strictEqual(state.txFilters.search, "");
+    assert.deepStrictEqual(state.transactions, []);
+    assert.strictEqual(state.projections, null);
+    assert.strictEqual(state.netWorth, null);
+    assert.deepStrictEqual(state.rules, []);
+    assert.strictEqual(state.billing.status, null);
+    assert.strictEqual(state.openModal, null);
+    assert.strictEqual(state.cameFromDash, false);
   });
 });

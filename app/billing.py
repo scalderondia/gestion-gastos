@@ -12,7 +12,7 @@ from fastapi import HTTPException, Request
 import stripe
 
 from app.auth import AuthUser, get_optional_user, require_authenticated_user
-from app.db import get_conn
+from app.db_runtime import runtime_conn, system_conn
 
 logger = logging.getLogger(__name__)
 
@@ -204,7 +204,7 @@ def require_pro_plan(request: Request) -> AuthUser | None:
     if not is_billing_enabled():
         return get_optional_user(request)
     user = require_authenticated_user(request)
-    with get_conn() as conn:
+    with runtime_conn(user.id) as conn:
         if not is_pro_user(conn, user.id):
             raise HTTPException(status_code=402, detail="Requiere suscripción Pro activa")
     return user
@@ -240,7 +240,7 @@ def get_or_create_stripe_customer(
         raise HTTPException(status_code=502, detail="Respuesta inválida del proveedor de pagos")
 
     conn.execute(
-        "UPDATE users SET stripe_customer_id = ?, updated_at = datetime('now') WHERE id = ?",
+        "UPDATE users SET stripe_customer_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (customer_id, user.id),
     )
     return customer_id
@@ -339,6 +339,7 @@ def _resolve_user_id_from_stripe(
     customer_id: str | None,
     metadata: dict[str, Any] | None = None,
     client_reference_id: str | None = None,
+    subscription_id: str | None = None,
 ) -> str | None:
     if client_reference_id:
         row = conn.execute("SELECT id FROM users WHERE id = ?", (client_reference_id,)).fetchone()
@@ -354,6 +355,13 @@ def _resolve_user_id_from_stripe(
         ).fetchone()
         if row:
             return row["id"]
+    if subscription_id:
+        row = conn.execute(
+            "SELECT user_id FROM subscriptions WHERE stripe_subscription_id = ?",
+            (subscription_id,),
+        ).fetchone()
+        if row:
+            return row["user_id"]
     return None
 
 
@@ -383,7 +391,7 @@ def _upsert_subscription_from_object(
         return
 
     conn.execute(
-        "UPDATE users SET stripe_customer_id = ?, updated_at = datetime('now') "
+        "UPDATE users SET stripe_customer_id = ?, updated_at = CURRENT_TIMESTAMP "
         "WHERE id = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = '')",
         (customer_id, user_id),
     )
@@ -396,7 +404,7 @@ def _upsert_subscription_from_object(
     status = str(_obj_get(sub_obj, "status", "incomplete"))
     current_period_start = _ts_to_iso(_obj_get(sub_obj, "current_period_start"))
     current_period_end = _ts_to_iso(_obj_get(sub_obj, "current_period_end"))
-    cancel_at_period_end = 1 if _obj_get(sub_obj, "cancel_at_period_end", False) else 0
+    cancel_at_period_end = bool(_obj_get(sub_obj, "cancel_at_period_end", False))
     canceled_at = _ts_to_iso(_obj_get(sub_obj, "canceled_at"))
     trial_end = _ts_to_iso(_obj_get(sub_obj, "trial_end"))
 
@@ -407,7 +415,7 @@ def _upsert_subscription_from_object(
             plan_code, status, current_period_start, current_period_end,
             cancel_at_period_end, canceled_at, trial_end, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
         ON CONFLICT(stripe_subscription_id) DO UPDATE SET
             user_id = excluded.user_id,
             stripe_customer_id = excluded.stripe_customer_id,
@@ -425,7 +433,7 @@ def _upsert_subscription_from_object(
             cancel_at_period_end = excluded.cancel_at_period_end,
             canceled_at = COALESCE(excluded.canceled_at, subscriptions.canceled_at),
             trial_end = COALESCE(excluded.trial_end, subscriptions.trial_end),
-            updated_at = datetime('now')
+            updated_at = CURRENT_TIMESTAMP
         """,
         (
             user_id,
@@ -450,7 +458,7 @@ def _handle_checkout_session_completed(conn: sqlite3.Connection, session_obj: An
     user_id = _resolve_user_id_from_stripe(conn, customer_id, metadata, client_ref)
     if user_id and customer_id:
         conn.execute(
-            "UPDATE users SET stripe_customer_id = ?, updated_at = datetime('now') "
+            "UPDATE users SET stripe_customer_id = ?, updated_at = CURRENT_TIMESTAMP "
             "WHERE id = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = '')",
             (customer_id, user_id),
         )
@@ -466,7 +474,7 @@ def _handle_checkout_session_completed(conn: sqlite3.Connection, session_obj: An
                 user_id, stripe_customer_id, stripe_subscription_id, stripe_price_id,
                 plan_code, status, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, 'active', datetime('now'), datetime('now'))
+            VALUES (?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             ON CONFLICT(stripe_subscription_id) DO NOTHING
             """,
             (user_id, customer_id, sub_id, price_id, plan_code),
@@ -486,9 +494,9 @@ def _handle_subscription_deleted(conn: sqlite3.Connection, sub_obj: Any) -> None
             """
             UPDATE subscriptions
             SET status = 'canceled',
-                cancel_at_period_end = 0,
-                canceled_at = COALESCE(?, canceled_at, datetime('now')),
-                updated_at = datetime('now')
+                cancel_at_period_end = FALSE,
+                canceled_at = COALESCE(?, canceled_at, CURRENT_TIMESTAMP),
+                updated_at = CURRENT_TIMESTAMP
             WHERE stripe_subscription_id = ?
             """,
             (canceled_at, sub_id),
@@ -499,9 +507,9 @@ def _handle_subscription_deleted(conn: sqlite3.Connection, sub_obj: Any) -> None
             """
             UPDATE subscriptions
             SET status = 'canceled',
-                cancel_at_period_end = 0,
-                canceled_at = COALESCE(?, canceled_at, datetime('now')),
-                updated_at = datetime('now')
+                cancel_at_period_end = FALSE,
+                canceled_at = COALESCE(?, canceled_at, CURRENT_TIMESTAMP),
+                updated_at = CURRENT_TIMESTAMP
             WHERE stripe_subscription_id = ?
             """,
             (canceled_at, sub_id),
@@ -523,7 +531,7 @@ def _handle_invoice_payment_succeeded(conn: sqlite3.Connection, invoice_obj: Any
         UPDATE subscriptions
         SET status = CASE WHEN status IN ('past_due', 'incomplete') THEN 'active' ELSE status END,
             current_period_end = COALESCE(?, current_period_end),
-            updated_at = datetime('now')
+            updated_at = CURRENT_TIMESTAMP
         WHERE stripe_subscription_id = ?
         """,
         (period_end, sub_id),
@@ -538,7 +546,7 @@ def _handle_invoice_payment_failed(conn: sqlite3.Connection, invoice_obj: Any) -
         """
         UPDATE subscriptions
         SET status = 'past_due',
-            updated_at = datetime('now')
+            updated_at = CURRENT_TIMESTAMP
         WHERE stripe_subscription_id = ?
         """,
         (sub_id,),
@@ -568,7 +576,7 @@ def process_stripe_webhook(payload: bytes, sig_header: str | None) -> dict[str, 
     data_obj = _obj_get(_obj_get(event, "data"), "object")
     payload_hash = hashlib.sha256(payload).hexdigest()
 
-    with get_conn() as conn:
+    with system_conn() as conn:
         existing = conn.execute(
             "SELECT status FROM stripe_webhook_events WHERE event_id = ?",
             (event_id,),
@@ -593,33 +601,62 @@ def process_stripe_webhook(payload: bytes, sig_header: str | None) -> dict[str, 
                 (event_id, event_type, payload_hash),
             )
 
-    ignored = False
+    handled_events = {
+        "checkout.session.completed",
+        "customer.subscription.created",
+        "customer.subscription.updated",
+        "customer.subscription.deleted",
+        "invoice.payment_succeeded",
+        "invoice.payment_failed",
+    }
+    ignored = event_type not in handled_events
     try:
-        with get_conn() as conn:
-            if event_type == "checkout.session.completed":
-                _handle_checkout_session_completed(conn, data_obj)
-            elif event_type in {"customer.subscription.created", "customer.subscription.updated"}:
-                _upsert_subscription_from_object(conn, data_obj)
-            elif event_type == "customer.subscription.deleted":
-                _handle_subscription_deleted(conn, data_obj)
-            elif event_type == "invoice.payment_succeeded":
-                _handle_invoice_payment_succeeded(conn, data_obj)
-            elif event_type == "invoice.payment_failed":
-                _handle_invoice_payment_failed(conn, data_obj)
-            else:
-                ignored = True
+        if not ignored:
+            with system_conn() as sys_conn:
+                customer_id = _obj_get(data_obj, "customer")
+                metadata = _obj_get(data_obj, "metadata") or {}
+                client_ref = (
+                    _obj_get(data_obj, "client_reference_id")
+                    if event_type == "checkout.session.completed"
+                    else None
+                )
+                sub_id = (
+                    _obj_get(data_obj, "subscription")
+                    if event_type.startswith("invoice.")
+                    else _obj_get(data_obj, "id")
+                )
+                user_id = _resolve_user_id_from_stripe(
+                    sys_conn, customer_id, metadata, client_ref, subscription_id=sub_id
+                )
 
+            if not user_id:
+                logger.warning("Cannot resolve user_id for Stripe webhook event %s (%s)", event_id, event_type)
+                ignored = True
+            else:
+                with runtime_conn(user_id) as conn:
+                    if event_type == "checkout.session.completed":
+                        _handle_checkout_session_completed(conn, data_obj)
+                    elif event_type in {"customer.subscription.created", "customer.subscription.updated"}:
+                        _upsert_subscription_from_object(conn, data_obj)
+                    elif event_type == "customer.subscription.deleted":
+                        _handle_subscription_deleted(conn, data_obj)
+                    elif event_type == "invoice.payment_succeeded":
+                        _handle_invoice_payment_succeeded(conn, data_obj)
+                    elif event_type == "invoice.payment_failed":
+                        _handle_invoice_payment_failed(conn, data_obj)
+
+        with system_conn() as conn:
             conn.execute(
                 """
                 UPDATE stripe_webhook_events
-                SET status = 'processed', processed_at = datetime('now'), error_message = NULL
+                SET status = 'processed', processed_at = CURRENT_TIMESTAMP, error_message = NULL
                 WHERE event_id = ?
                 """,
                 (event_id,),
             )
     except Exception as exc:
         logger.exception("Error processing Stripe webhook event %s (%s)", event_id, event_type)
-        with get_conn() as err_conn:
+        with system_conn() as err_conn:
             err_conn.execute(
                 """
                 UPDATE stripe_webhook_events

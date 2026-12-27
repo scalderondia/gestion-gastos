@@ -9,9 +9,13 @@ export const PREF_KEYS = {
   projHorizon: "gestion_gastos_proj_horizon",
 };
 
+export function getScopedPrefKey(key, userId = state.auth?.user?.id) {
+  return userId ? `${key}::${userId}` : key;
+}
+
 export function readPref(key, fallback) {
   try {
-    const val = localStorage.getItem(key);
+    const val = localStorage.getItem(getScopedPrefKey(key));
     return val !== null ? val : fallback;
   } catch (e) {
     return fallback;
@@ -20,12 +24,99 @@ export function readPref(key, fallback) {
 
 export function writePref(key, value) {
   try {
+    const scopedKey = getScopedPrefKey(key);
     if (value === null || value === undefined) {
-      localStorage.removeItem(key);
+      localStorage.removeItem(scopedKey);
     } else {
-      localStorage.setItem(key, String(value));
+      localStorage.setItem(scopedKey, String(value));
     }
   } catch (e) {}
+}
+
+export function clearUserPrefs(userId) {
+  try {
+    for (const key of Object.values(PREF_KEYS)) {
+      localStorage.removeItem(getScopedPrefKey(key, userId));
+    }
+  } catch (e) {}
+}
+
+function createInitialWorkspace() {
+  return {
+    workspace_name: "Mi Espacio",
+    workspace_type: "personal",
+    default_currency: "CLP",
+    primary_bank: "",
+    onboarding_completed: false,
+    onboarding_skipped: false,
+    has_existing_data: false,
+    needs_onboarding: false,
+  };
+}
+
+function createInitialDash() {
+  return {
+    month: "latest",
+    monthMode: "billing_cycle",
+    amountMode: "valor_cuota",
+    titular: "all",
+    accountType: "all",
+    creditCardId: "all",
+    data: null,
+    matrix: null,
+    expandedCat: null,
+    expandedTotalCat: null,
+    budgetMode: "single",
+    forecastExpanded: false,
+    pendingExpanded: false,
+    avgMode: "total",
+    expandedAvgCat: null,
+    historyCategory: "all",
+    historySubcategory: "all",
+    matrixView: "total",
+    matrixSubcatCategory: "all",
+    activeMatrixCats: null,
+    activeMatrixSubs: null,
+    expandedMatrixCats: new Set(),
+  };
+}
+
+function createInitialTxFilters() {
+  return {
+    month: "all",
+    accountType: "all",
+    creditCardId: "all",
+    txType: "all",
+    titular: "all",
+    categoryId: "",
+    subcategoryId: "",
+    budgetScope: "all",
+    onlyUncat: false,
+    search: "",
+  };
+}
+
+export function resetSessionState() {
+  state.tab = "dashboard";
+  state.billing.status = null;
+  state.workspace = createInitialWorkspace();
+  state.categories = [];
+  state.creditCards = [];
+  state.dash = createInitialDash();
+  state.txFilters = createInitialTxFilters();
+  state.cameFromDash = false;
+  state.returnTab = "dashboard";
+  state.transactions = [];
+  state.projections = null;
+  state.projScenario = "plan";
+  state.projCreditCardId = "all";
+  state.projVarCatsExpanded = false;
+  state.netWorth = null;
+  state.selectedProjMonth = null;
+  state.activePlansFilter = "all";
+  state.activePlansPerson = null;
+  state.rules = [];
+  state.openModal = null;
 }
 
 export const state = {

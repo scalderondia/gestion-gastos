@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends
 
 from app.analytics import compute_month_pacing, compute_net_worth
 from app.auth import require_auth
-from app.db import get_conn
+from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.helpers import (
     _has_fixed_psicologo,
     _read_settings,
@@ -91,6 +91,7 @@ def analytics_summary(
     titular: Literal["all", "Titular", "Adicional"] = "all",
     account_type: AccountFilter = "all",
     credit_card_id: int | None = None,
+    tenant_id: str | None = Depends(get_tenant_user_id),
 ):
     month_col = "t.billing_cycle" if month_mode == "billing_cycle" else "t.purchase_month"
     amount_col = (
@@ -104,7 +105,7 @@ def analytics_summary(
         acct_sql += " AND t.credit_card_id = ?"
         acct_params.append(credit_card_id)
 
-    with get_conn() as conn:
+    with runtime_conn(tenant_id) as conn:
         months_rows = conn.execute(
             f"SELECT DISTINCT {month_col} AS m FROM transactions t WHERE 1=1{acct_sql} ORDER BY m DESC",
             acct_params,
@@ -600,7 +601,7 @@ def analytics_summary(
                 SUM({amount_col}) AS total
             FROM transactions t
             WHERE t.tx_type NOT IN ('pago_tarjeta', 'pago_anticipado')
-              AND COALESCE(t.exclude_from_summary, 0) = 0
+              AND COALESCE(t.exclude_from_summary, FALSE) = FALSE
               {hist_titular_sql} {acct_sql} {hist_skip_sql}
             GROUP BY m, t.tx_type, t.account_type
             ORDER BY m ASC
@@ -718,7 +719,7 @@ def analytics_summary(
         )
 
         total_uncategorized_count = conn.execute(
-            "SELECT COUNT(*) FROM transactions WHERE categorized_by = 'uncategorized' AND COALESCE(exclude_from_summary, 0) = 0"
+            "SELECT COUNT(*) FROM transactions WHERE categorized_by = 'uncategorized' AND COALESCE(exclude_from_summary, FALSE) = FALSE"
         ).fetchone()[0]
 
         settings = _read_settings(conn)
@@ -726,7 +727,7 @@ def analytics_summary(
         def _wallet_balance(acct: str, init_val: int) -> int:
             net_row = conn.execute(
                 f"""
-                SELECT COALESCE(SUM(CASE WHEN is_income = 1 OR tx_type = 'ingreso' THEN monto ELSE -monto END), 0) AS net
+                SELECT COALESCE(SUM(CASE WHEN is_income = TRUE OR tx_type = 'ingreso' THEN monto ELSE -monto END), 0) AS net
                 FROM transactions t
                 WHERE t.account_type = ?
                   AND t.tx_type != 'pago_tarjeta'
@@ -852,6 +853,7 @@ def analytics_category_matrix(
     titular: Literal["all", "Titular", "Adicional"] = "all",
     account_type: AccountFilter = "all",
     credit_card_id: int | None = None,
+    tenant_id: str | None = Depends(get_tenant_user_id),
 ):
     month_col = "t.billing_cycle" if month_mode == "billing_cycle" else "t.purchase_month"
     amount_col = (
@@ -872,7 +874,7 @@ def analytics_category_matrix(
         acct_sql += " AND t.credit_card_id = ?"
         params.append(credit_card_id)
 
-    with get_conn() as conn:
+    with runtime_conn(tenant_id) as conn:
         categories = conn.execute(
             "SELECT id, name, color, monthly_budget, sort_order FROM categories ORDER BY sort_order ASC, id ASC"
         ).fetchall()
@@ -897,9 +899,9 @@ def analytics_category_matrix(
             FROM transactions t
             LEFT JOIN subcategories s ON s.id = t.subcategory_id
             WHERE t.tx_type = 'gasto'
-              AND COALESCE(t.exclude_from_summary, 0) = 0
+              AND COALESCE(t.exclude_from_summary, FALSE) = FALSE
               {titular_sql} {acct_sql} {skip_sql}
-            GROUP BY m, t.category_id, t.subcategory_id, t.account_type
+            GROUP BY m, t.category_id, t.subcategory_id, s.name, t.account_type
             ORDER BY m ASC
             """,
             params,
@@ -1073,6 +1075,9 @@ def analytics_category_matrix(
 
 
 @router.get("/api/analytics/net-worth")
-def get_net_worth(credit_card_id: int | None = None):
-    with get_conn() as conn:
+def get_net_worth(
+    credit_card_id: int | None = None,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         return compute_net_worth(conn, credit_card_id=credit_card_id)
