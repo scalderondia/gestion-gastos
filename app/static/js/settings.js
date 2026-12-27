@@ -4,7 +4,7 @@ import { openModal } from "./navigation.js";
 import { loadWorkspace } from "./onboarding.js";
 import { loadCategories, loadCreditCards } from "./selects.js";
 import { state } from "./state.js";
-import { api, esc, fmtCLP, fmtMonth, toast } from "./utils.js";
+import { api, esc, fmtCLP, fmtMonth, safeColor, toast } from "./utils.js";
 
 export async function loadSettings() {
   let uploads, settings;
@@ -58,7 +58,7 @@ export function renderCreditCardsManager() {
   tbody.innerHTML = cards
     .map((c) => {
       const isActive = Number(c.is_active) === 1;
-      const color = c.color || "#ef4444";
+      const color = safeColor(c.color, "#ef4444");
       return `
         <tr data-card-id="${c.id}" class="${isActive ? "" : "cc-row-archived"}">
           <td data-label="Tarjeta">
@@ -157,7 +157,7 @@ export function renderCategoriesManager() {
       <div class="cat-item" data-cat-id="${c.id}">
         <div class="cat-item-head">
           <div class="cat-name-wrap">
-            <span class="dot" style="background:${c.color}"></span>
+            <span class="dot" style="background:${safeColor(c.color)}"></span>
             <strong>${esc(c.name)}</strong>
           </div>
           <div class="cat-item-budget">

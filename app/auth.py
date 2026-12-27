@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import ipaddress
 import os
 import secrets
 import sqlite3
@@ -437,11 +438,55 @@ def reset_rate_limiter() -> None:
     rate_limiter.reset()
 
 
+def _trusted_proxy_networks() -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    raw = os.environ.get("TRUSTED_PROXY_IPS", "")
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for part in raw.split(","):
+        item = part.strip()
+        if not item:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(item, strict=False))
+        except ValueError:
+            continue
+    return networks
+
+
+def _parse_ip(ip_str: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return None
+
+
+def _is_trusted_proxy(
+    ip_str: str,
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network],
+) -> bool:
+    addr = _parse_ip(ip_str)
+    if addr is None:
+        return False
+    return any(addr in net for net in networks)
+
+
 def get_client_ip(request: Request) -> str:
+    peer_ip = request.client.host if request.client and request.client.host else "unknown"
+    networks = _trusted_proxy_networks()
+    if not networks or not _is_trusted_proxy(peer_ip, networks):
+        return peer_ip
+
     forwarded = request.headers.get("X-Forwarded-For")
     if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+        for part in reversed(forwarded.split(",")):
+            candidate = part.strip()
+            if not candidate:
+                continue
+            addr = _parse_ip(candidate)
+            if addr is None:
+                return peer_ip
+            if not _is_trusted_proxy(candidate, networks):
+                return str(addr)
+    return peer_ip
 
 
 def get_optional_user(request: Request) -> AuthUser | None:

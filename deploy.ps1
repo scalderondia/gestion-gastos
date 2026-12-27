@@ -127,7 +127,7 @@ if ($listeners) {
 
 # 7. Start uvicorn in a minimized window and verify health
 Write-Step "Iniciando Gestion Gastos en http://127.0.0.1:$Port ..."
-$uvicornArgs = "-m uvicorn app.main:app --host 0.0.0.0 --port $Port"
+$uvicornArgs = "-m uvicorn app.main:app --host 127.0.0.1 --port $Port"
 Start-Process -FilePath $pythonExe -ArgumentList $uvicornArgs -WorkingDirectory $PSScriptRoot -WindowStyle Minimized | Out-Null
 
 $healthUrl = "http://127.0.0.1:$Port/api/version"

@@ -14,6 +14,7 @@ import zipfile
 from app.auth import AuthUser
 from app.db import get_conn, get_db_path
 from app.pg import is_postgres_enabled, pg_conn
+from app.utils import sanitize_csv_cell
 
 logger = logging.getLogger("gestion_gastos.privacy")
 
@@ -152,7 +153,9 @@ def _serialize_cell(value: Any) -> str:
         return value.isoformat()
     if isinstance(value, UUID):
         return str(value)
-    return str(value)
+    if isinstance(value, (int, float)):
+        return str(value)
+    return str(sanitize_csv_cell(str(value)))
 
 
 def _rows_to_csv_bytes(columns: list[str], rows: list[tuple[Any, ...]]) -> bytes:

@@ -44,14 +44,14 @@ const { pathToFileURL } = require("url");
 const jsDir = path.join(__dirname, "../../app/static/js");
 const load = (name) => import(pathToFileURL(path.join(jsDir, name)).href);
 
-let fmtCLP, fmtCurrency, fmtMonth, esc, getCookie, buildRequestHeaders, buildHistorySnapshot, buildHashFromSnapshot,
+let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders, buildHistorySnapshot, buildHashFromSnapshot,
   parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS,
   state, VALID_TABS, historyNav, renderKPIs, renderBillingCard, handleBillingReturnQueryParams,
   isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle,
   renderNetWorth, renderMonthHealthCard;
 
 test.before(async () => {
-  ({ fmtCLP, fmtCurrency, fmtMonth, esc, getCookie, buildRequestHeaders } = await load("utils.js"));
+  ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders } = await load("utils.js"));
   ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS } =
     await load("navigation.js"));
   ({ state, VALID_TABS, historyNav } = await load("state.js"));
@@ -83,6 +83,16 @@ test.describe("Frontend Unit Tests - Formatting & Escaping", () => {
     assert.strictEqual(esc("<script>alert('xss')</script>"), "&lt;script&gt;alert('xss')&lt;/script&gt;");
     assert.strictEqual(esc('Hello & "World"'), "Hello &amp; &quot;World&quot;");
     assert.strictEqual(esc(null), "");
+  });
+
+  test("safeColor allows only hex colors and blocks CSS injection", () => {
+    assert.strictEqual(safeColor("#10b981"), "#10b981");
+    assert.strictEqual(safeColor("#abc"), "#abc");
+    assert.strictEqual(safeColor("  #ABCDEF  "), "#ABCDEF");
+    assert.strictEqual(safeColor("red; background-image:url(x)"), "#64748b");
+    assert.strictEqual(safeColor("#111111\" onclick=\"alert(1)"), "#64748b");
+    assert.strictEqual(safeColor("javascript:alert(1)", "#ef4444"), "#ef4444");
+    assert.strictEqual(safeColor(null), "#64748b");
   });
 });
 
