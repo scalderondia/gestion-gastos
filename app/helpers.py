@@ -14,6 +14,7 @@ def _read_settings(conn) -> dict[str, int]:
         "initial_balance_cash",
         "investment_balance_fintual",
         "emergency_fund_target_months",
+        "default_partner_income",
     )
     rows = conn.execute(
         f"SELECT key, value FROM app_settings WHERE key IN ({','.join('?' for _ in keys)})",
@@ -26,6 +27,7 @@ def _read_settings(conn) -> dict[str, int]:
         "initial_balance_cash": m.get("initial_balance_cash", 0),
         "investment_balance_fintual": m.get("investment_balance_fintual", 0),
         "emergency_fund_target_months": m.get("emergency_fund_target_months", 6),
+        "default_partner_income": m.get("default_partner_income", 0),
     }
 
 
@@ -57,19 +59,17 @@ def _resolve_credit_card_id(
     return row["id"] if row else None
 
 
-def _has_fixed_psicologo(conn) -> bool:
-    return (
-        conn.execute(
-            """
-            SELECT 1 FROM fixed_expenses
-            WHERE entry_type = 'expense'
-              AND is_active = 1
-              AND (LOWER(name) LIKE '%psicolog%' OR LOWER(name) LIKE '%psicólog%')
-            LIMIT 1
-            """
-        ).fetchone()
-        is not None
-    )
+def _get_fixed_excluded_subcategory_ids(conn) -> set[int]:
+    rows = conn.execute(
+        """
+        SELECT subcategory_id
+        FROM fixed_expenses
+        WHERE entry_type = 'expense'
+          AND is_active = 1
+          AND subcategory_id IS NOT NULL
+        """
+    ).fetchall()
+    return {int(r["subcategory_id"]) for r in rows}
 
 
 def _import_third_party_for_month(conn, ym: str) -> dict:
@@ -130,7 +130,7 @@ def _import_third_party_for_month(conn, ym: str) -> dict:
     for lbl, amt, note in generic_items:
         candidates.append((lbl, amt, note, False))
 
-    # Incluir cobros recurrentes configurados en Ingresos Fijos (ej. TNT premium), excluyendo Sueldo/Aguinaldo
+    # Incluir cobros recurrentes configurados en Ingresos Fijos, excluyendo sueldo/aguinaldo
     cal_month = str(int(ym.split("-")[1]))
     rec_incomes = conn.execute(
         """
@@ -193,29 +193,13 @@ def _fixed_expense_matches_tx(fx_name: str, fx_notes: str | None, fx_amount: int
     notes_f = _fold_ascii_lower(fx_notes or "")
     desc_f = _fold_ascii_lower(tx_desc)
 
-    alias_map = {
-        "cae": ("tgr", "tesoreria"),
-        "tesoreria": ("tgr", "tesoreria"),
-        "arriendo": ("arriendo", "khipu"),
-        "pension": ("pension",),
-        "entel": ("entel",),
-        "spotify": ("spotify",),
-        "crunchy": ("crunchy",),
-        "gemini": ("gemini", "google one"),
-        "movistar": ("movistar",),
-        "psicologo": ("psico", "terapia"),
-        "seguro": ("seguro", "bci seguros", "hdi", "sura", "mapfre", "consorcio"),
-    }
-    stop_words = {"de", "la", "el", "los", "las", "del", "casa", "auto", "depto", "mensual", "roll"}
+    stop_words = {"de", "la", "el", "los", "las", "del", "para", "por", "con", "mensual", "cuota", "pago"}
 
     tokens: set[str] = set()
     for src in (name_f, notes_f):
         for w in src.replace("/", " ").replace("-", " ").split():
             if len(w) >= 3 and w not in stop_words:
                 tokens.add(w)
-            for key, aliases in alias_map.items():
-                if key in w or key in src:
-                    tokens.update(aliases)
 
     return any(tok in desc_f for tok in tokens)
 

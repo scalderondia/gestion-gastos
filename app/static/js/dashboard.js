@@ -415,7 +415,7 @@ export function renderBudgetBars(byCat) {
         extraNotes.push(`+${fmtCLP(c.spent_installments)} en cuotas anteriores`);
       }
       if (isSingle && (c.spent_fixed_excluded || 0) > 0) {
-        extraNotes.push(`excl. ${fmtCLP(c.spent_fixed_excluded)} Psicólogo fijo`);
+        extraNotes.push(`excl. ${fmtCLP(c.spent_fixed_excluded)} en gastos fijos`);
       }
       const extraNoteHtml = extraNotes.length > 0
         ? `<div style="font-size:11px;color:#64748b;margin-top:3px;">${extraNotes.join(" · ")}</div>`

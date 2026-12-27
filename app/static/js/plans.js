@@ -170,7 +170,7 @@ export function renderActivePlans(plans, totalActiveInterest = 0) {
         ? "min-width:155px;border-color:#f59e0b;background:#fffbeb;"
         : "min-width:155px;";
       const thirdCell = isThird
-        ? `<input type="text" class="inline-input plan-third" list="thirdPartySuggestions" placeholder="¿Quién paga? Ej. Mamá" value="${esc(p.third_party_name || "")}" style="${thirdInputStyle}" title="Escribe quién paga esta cuota y presiona Enter (se propaga a todo el plan)" />`
+        ? `<input type="text" class="inline-input plan-third" list="thirdPartySuggestions" placeholder="¿Quién paga? Ej. Persona / Tercero" value="${esc(p.third_party_name || "")}" style="${thirdInputStyle}" title="Escribe quién paga esta cuota y presiona Enter (se propaga a todo el plan)" />`
         : esc(p.category_name || "Sin categorizar");
       return `
       <tr data-plan-id="${p.id}">

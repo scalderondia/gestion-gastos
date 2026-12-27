@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS fixed_expenses (
     entry_type TEXT NOT NULL DEFAULT 'expense', -- expense | income | variable
     is_active INTEGER NOT NULL DEFAULT 1,
     active_months TEXT,                         -- NULL = todos los meses, o "7,8,9"
+    subcategory_id INTEGER REFERENCES subcategories(id) ON DELETE SET NULL,
     notes TEXT
 );
 

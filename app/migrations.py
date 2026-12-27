@@ -4,7 +4,7 @@ from pathlib import Path
 from app.db import get_conn
 
 
-CURRENT_SCHEMA_VERSION = 10
+CURRENT_SCHEMA_VERSION = 11
 
 
 def migrate(db_path: Path | None = None) -> None:
@@ -100,34 +100,6 @@ def migrate(db_path: Path | None = None) -> None:
             conn.execute("ALTER TABLE fixed_expenses ADD COLUMN active_months TEXT")
             added_active_months = True
 
-        cnt_fixed = conn.execute("SELECT COUNT(*) FROM fixed_expenses").fetchone()[0]
-        if cnt_fixed == 0:
-            defaults = [
-                ("Arriendo", 550000, "expense", 1, "Vivienda"),
-                ("Crédito / CAE", 200000, "expense", 1, "Cuota mensual"),
-                ("Seguro Auto", 50000, "expense", 1, "Mensual"),
-            ]
-            conn.executemany(
-                "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, notes) VALUES (?, ?, ?, ?, ?)",
-                defaults,
-            )
-
-        cnt_inc = conn.execute("SELECT COUNT(*) FROM fixed_expenses WHERE entry_type='income'").fetchone()[0]
-        if cnt_inc == 0:
-            conn.execute(
-                "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, notes) VALUES (?, ?, 'income', 1, ?)",
-                ("Sueldo", 1500000, "Ingreso base"),
-            )
-
-        has_aguinaldo = conn.execute(
-            "SELECT 1 FROM fixed_expenses WHERE entry_type='income' AND LOWER(name) LIKE '%aguinaldo%'"
-        ).fetchone()
-        if not has_aguinaldo:
-            conn.execute(
-                "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, active_months, notes) VALUES (?, ?, 'income', 1, ?, ?)",
-                ("Aguinaldo", 150000, "9,12", "Septiembre y Diciembre"),
-            )
-
         # Los presupuestos variables base ahora viven en categories.monthly_budget;
         # fixed_expenses (entry_type='variable') queda solo para estacionales/extras.
 
@@ -158,7 +130,7 @@ def migrate(db_path: Path | None = None) -> None:
             """
         )
 
-        # Migración v2: Integridad contable (Ahorro/Inversión y categoría Arriendo)
+        # Migración v2: Integridad contable (Ahorro/Inversión y categoría Arriendo) — solo cuando hay datos legados
         mig_v2 = conn.execute(
             "SELECT value FROM app_settings WHERE key = 'migration_v2_accounting_integrity_done'"
         ).fetchone()
@@ -168,42 +140,42 @@ def migrate(db_path: Path | None = None) -> None:
                 from app.db import backup_database
                 backup_database(db_path, reason="pre_migration_v2")
 
-            # 1. Categoría dedicada Arriendo (excluida de variables en Proyecciones)
-            arr_row = conn.execute("SELECT id FROM categories WHERE name = 'Arriendo'").fetchone()
-            if not arr_row:
-                max_order = conn.execute("SELECT COALESCE(MAX(sort_order), 0) FROM categories").fetchone()[0]
-                conn.execute(
-                    "INSERT INTO categories (name, color, monthly_budget, sort_order) VALUES (?, ?, ?, ?)",
-                    ("Arriendo", "#0284c7", 0, max_order + 1),
-                )
+                # 1. Categoría dedicada Arriendo (excluida de variables en Proyecciones)
+                arr_row = conn.execute("SELECT id FROM categories WHERE name = 'Arriendo'").fetchone()
+                if not arr_row:
+                    max_order = conn.execute("SELECT COALESCE(MAX(sort_order), 0) FROM categories").fetchone()[0]
+                    conn.execute(
+                        "INSERT INTO categories (name, color, monthly_budget, sort_order) VALUES (?, ?, ?, ?)",
+                        ("Arriendo", "#0284c7", 0, max_order + 1),
+                    )
 
-            # 2. Reclasificar movimientos de ahorro/inversión conocidos (Fintual)
-            conn.execute(
-                """
-                UPDATE transactions
-                SET tx_type = 'ahorro_inversion', category_id = NULL, subcategory_id = NULL,
-                    updated_at = datetime('now')
-                WHERE LOWER(description_clean) LIKE '%fintual%'
-                """
-            )
-
-            # 3. Asegurar regla automática para aportes a Fintual
-            ex = conn.execute(
-                "SELECT id FROM rules WHERE UPPER(pattern) = UPPER(?) AND COALESCE(min_amount, -1) = -1",
-                ("FINTUAL AGF",),
-            ).fetchone()
-            if ex:
-                conn.execute(
-                    "UPDATE rules SET tx_type = 'ahorro_inversion', category_id = NULL, subcategory_id = NULL, priority = 95 WHERE id = ?",
-                    (ex["id"],),
-                )
-            else:
+                # 2. Reclasificar movimientos de ahorro/inversión conocidos (Fintual)
                 conn.execute(
                     """
-                    INSERT INTO rules (pattern, match_type, titular_filter, tx_type, category_id, subcategory_id, min_amount, priority)
-                    VALUES ('FINTUAL AGF', 'contains', 'all', 'ahorro_inversion', NULL, NULL, NULL, 95)
+                    UPDATE transactions
+                    SET tx_type = 'ahorro_inversion', category_id = NULL, subcategory_id = NULL,
+                        updated_at = datetime('now')
+                    WHERE LOWER(description_clean) LIKE '%fintual%'
                     """
                 )
+
+                # 3. Asegurar regla automática para aportes a Fintual
+                ex = conn.execute(
+                    "SELECT id FROM rules WHERE UPPER(pattern) = UPPER(?) AND COALESCE(min_amount, -1) = -1",
+                    ("FINTUAL AGF",),
+                ).fetchone()
+                if ex:
+                    conn.execute(
+                        "UPDATE rules SET tx_type = 'ahorro_inversion', category_id = NULL, subcategory_id = NULL, priority = 95 WHERE id = ?",
+                        (ex["id"],),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO rules (pattern, match_type, titular_filter, tx_type, category_id, subcategory_id, min_amount, priority)
+                        VALUES ('FINTUAL AGF', 'contains', 'all', 'ahorro_inversion', NULL, NULL, NULL, 95)
+                        """
+                    )
 
             conn.execute(
                 "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('migration_v2_accounting_integrity_done', '1')"
@@ -438,7 +410,40 @@ def migrate(db_path: Path | None = None) -> None:
                         (norm_monto, norm_vc, row["id"])
                     )
 
-        conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
+        if user_ver < 11:
+            # v10 -> v11: fixed_expenses.subcategory_id + backfill no destructivo para BDs legadas
+            cols_fx_v10 = {r[1] for r in conn.execute("PRAGMA table_info(fixed_expenses)").fetchall()}
+            if "subcategory_id" not in cols_fx_v10:
+                conn.execute(
+                    "ALTER TABLE fixed_expenses ADD COLUMN subcategory_id INTEGER REFERENCES subcategories(id) ON DELETE SET NULL"
+                )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_fixed_expenses_subcategory ON fixed_expenses(subcategory_id)")
+
+            if user_ver < 11:
+                import unicodedata
+
+                def _norm(s: str) -> str:
+                    raw = unicodedata.normalize("NFKD", s or "")
+                    return "".join(ch for ch in raw if not unicodedata.combining(ch)).lower().strip()
+
+                sub_by_norm: dict[str, int] = {}
+                for sr in conn.execute("SELECT id, name FROM subcategories ORDER BY id ASC").fetchall():
+                    key = _norm(sr["name"])
+                    if key and key not in sub_by_norm:
+                        sub_by_norm[key] = int(sr["id"])
+
+                fx_legacy = conn.execute(
+                    "SELECT id, name FROM fixed_expenses WHERE entry_type = 'expense' AND subcategory_id IS NULL"
+                ).fetchall()
+                for fx in fx_legacy:
+                    matched_sub_id = sub_by_norm.get(_norm(fx["name"]))
+                    if matched_sub_id is not None:
+                        conn.execute(
+                            "UPDATE fixed_expenses SET subcategory_id = ? WHERE id = ?",
+                            (matched_sub_id, fx["id"]),
+                        )
+
+            conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
 
 if __name__ == "__main__":

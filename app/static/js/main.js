@@ -294,6 +294,7 @@ async function init() {
   });
   document.getElementById("newFixedForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const subVal = document.getElementById("fixedSubcategory")?.value;
     await api("/api/fixed-expenses", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -302,6 +303,7 @@ async function init() {
         amount: Number(document.getElementById("fixedAmount").value || 0),
         entry_type: "expense",
         is_active: true,
+        subcategory_id: subVal ? Number(subVal) : null,
       }),
     });
     e.target.reset();

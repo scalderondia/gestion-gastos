@@ -36,6 +36,7 @@ def update_settings(payload: SettingsPatch):
             "initial_balance_cash",
             "investment_balance_fintual",
             "emergency_fund_target_months",
+            "default_partner_income",
         ):
             val = getattr(payload, key)
             if val is not None:
@@ -141,9 +142,23 @@ def _normalize_active_months(raw: str | None) -> str | None:
 def create_fixed_expense(payload: FixedExpenseCreate):
     active_months = _normalize_active_months(payload.active_months)
     with get_conn() as conn:
+        if payload.subcategory_id is not None:
+            sub_ok = conn.execute(
+                "SELECT 1 FROM subcategories WHERE id = ?", (payload.subcategory_id,)
+            ).fetchone()
+            if not sub_ok:
+                raise HTTPException(status_code=404, detail="Subcategoría no encontrada.")
         cur = conn.execute(
-            "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, active_months, notes) VALUES (?, ?, ?, ?, ?, ?)",
-            (payload.name.strip(), payload.amount, payload.entry_type, 1 if payload.is_active else 0, active_months, payload.notes),
+            "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, active_months, subcategory_id, notes) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                payload.name.strip(),
+                payload.amount,
+                payload.entry_type,
+                1 if payload.is_active else 0,
+                active_months,
+                payload.subcategory_id,
+                payload.notes,
+            ),
         )
         row = conn.execute("SELECT * FROM fixed_expenses WHERE id=?", (cur.lastrowid,)).fetchone()
     return dict(row)
@@ -159,10 +174,22 @@ def update_fixed_expense(fx_id: int, payload: FixedExpensePatch):
         amount = payload.amount if payload.amount is not None else row["amount"]
         is_active = (1 if payload.is_active else 0) if payload.is_active is not None else row["is_active"]
         active_months = _normalize_active_months(payload.active_months) if "active_months" in payload.model_fields_set else row["active_months"]
+        if payload.clear_subcategory:
+            subcategory_id = None
+        elif "subcategory_id" in payload.model_fields_set:
+            if payload.subcategory_id is not None:
+                sub_ok = conn.execute(
+                    "SELECT 1 FROM subcategories WHERE id = ?", (payload.subcategory_id,)
+                ).fetchone()
+                if not sub_ok:
+                    raise HTTPException(status_code=404, detail="Subcategoría no encontrada.")
+            subcategory_id = payload.subcategory_id
+        else:
+            subcategory_id = row["subcategory_id"]
         notes = payload.notes if payload.notes is not None else row["notes"]
         conn.execute(
-            "UPDATE fixed_expenses SET name=?, amount=?, is_active=?, active_months=?, notes=? WHERE id=?",
-            (name, amount, is_active, active_months, notes, fx_id),
+            "UPDATE fixed_expenses SET name=?, amount=?, is_active=?, active_months=?, subcategory_id=?, notes=? WHERE id=?",
+            (name, amount, is_active, active_months, subcategory_id, notes, fx_id),
         )
         updated = conn.execute("SELECT * FROM fixed_expenses WHERE id=?", (fx_id,)).fetchone()
     return dict(updated)

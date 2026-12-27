@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 from app.auth import require_auth
 from app.categorizer import apply_rules_to_existing
 from app.db import get_conn
-from app.helpers import _has_fixed_psicologo, _resolve_credit_card_id
+from app.helpers import _get_fixed_excluded_subcategory_ids, _resolve_credit_card_id
 from app.utils import clean_description, make_dedup_key
 from app.projections import resolve_billing_cycle, resolve_salary_billing_cycle
 from app.schemas import AccountFilter, ManualTransactionCreate, TransactionPatch
@@ -20,7 +20,7 @@ router = APIRouter(tags=["transactions"], dependencies=[Depends(require_auth)])
 
 def _compute_tx_budget_status(
     tx: dict,
-    has_fixed_psicologo: bool,
+    fixed_excluded_sub_ids: set[int],
     base_budgets: dict[int, int],
     month_overrides: dict[tuple[str, int], int],
     month_mode: str = "billing_cycle",
@@ -33,13 +33,8 @@ def _compute_tx_budget_status(
     if int(tx.get("cuotas_pendientes") or 0) > 0:
         return (False, "cuota")
     cat_id = tx.get("category_id")
-    cat_name = tx.get("category_name") or ""
-    sub_low = (tx.get("subcategory_name") or "").lower()
-    if (
-        has_fixed_psicologo
-        and cat_name == "Salud"
-        and ("psicolog" in sub_low or "psicólog" in sub_low)
-    ):
+    sub_id = tx.get("subcategory_id")
+    if sub_id is not None and int(sub_id) in fixed_excluded_sub_ids:
         return (False, "gasto_fijo")
     if cat_id is None:
         return (False, "sin_categoria")
@@ -57,7 +52,7 @@ def _compute_tx_budget_status(
 def _annotate_tx_budget_rows(conn, rows: list[dict], month_mode: str = "billing_cycle") -> list[dict]:
     if not rows:
         return rows
-    has_fixed_psico = _has_fixed_psicologo(conn)
+    fixed_excluded_sub_ids = _get_fixed_excluded_subcategory_ids(conn)
     base_budgets = {
         int(r["id"]): int(r["monthly_budget"] or 0)
         for r in conn.execute("SELECT id, monthly_budget FROM categories").fetchall()
@@ -68,7 +63,7 @@ def _annotate_tx_budget_rows(conn, rows: list[dict], month_mode: str = "billing_
     }
     for row in rows:
         in_b, reason = _compute_tx_budget_status(
-            row, has_fixed_psico, base_budgets, month_overrides, month_mode=month_mode
+            row, fixed_excluded_sub_ids, base_budgets, month_overrides, month_mode=month_mode
         )
         row["in_budget"] = in_b
         row["budget_exclusion_reason"] = reason

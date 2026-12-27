@@ -253,6 +253,7 @@ fixed_expenses_tbl = Table(
     Column("entry_type", Text, nullable=False),
     Column("is_active", Boolean, nullable=False),
     Column("active_months", Text, nullable=True),
+    Column("subcategory_id", BigInteger, nullable=True),
     Column("notes", Text, nullable=True),
 )
 
@@ -664,6 +665,7 @@ def _convert_row(table: str, row: dict[str, Any]) -> dict[str, Any]:
             "entry_type": txt("entry_type"),
             "is_active": b("is_active", default=True),
             "active_months": txt("active_months", nullable=True),
+            "subcategory_id": i64("subcategory_id", nullable=True),
             "notes": txt("notes", nullable=True),
         }
     if table == "pending_items":
@@ -765,6 +767,7 @@ def _validate_and_fix_fks(
     nullable_fk_specs: list[tuple[str, str, str]] = [
         ("rules", "category_id", "categories"),
         ("rules", "subcategory_id", "subcategories"),
+        ("fixed_expenses", "subcategory_id", "subcategories"),
         ("uploads", "credit_card_id", "credit_cards"),
         ("transactions", "category_id", "categories"),
         ("transactions", "subcategory_id", "subcategories"),
@@ -961,6 +964,7 @@ def _compute_summary_from_tables(tables: dict[str, list[dict[str, Any]]]) -> Mig
                 "entry_type": r["entry_type"],
                 "is_active": r["is_active"],
                 "active_months": r["active_months"],
+                "subcategory": list(sub_key_by_id[r["subcategory_id"]]) if r["subcategory_id"] is not None else None,
                 "notes": r["notes"],
             }
             for r in tables["fixed_expenses"]
@@ -1215,6 +1219,9 @@ def _remap_row(
             payload["upload_id"] = id_map["uploads"][row["upload_id"]]
         if row["credit_card_id"] is not None:
             payload["credit_card_id"] = id_map["credit_cards"][row["credit_card_id"]]
+    elif table == "fixed_expenses":
+        if row["subcategory_id"] is not None:
+            payload["subcategory_id"] = id_map["subcategories"][row["subcategory_id"]]
     elif table == "monthly_category_budgets":
         payload["category_id"] = id_map["categories"][row["category_id"]]
 

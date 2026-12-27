@@ -6,13 +6,13 @@ Guía rápida del repositorio para agentes y subagentes. Léela primero antes de
 - **Backend (FastAPI + SQLite):**
   - `app/main.py`: entrypoint FastAPI, lifespan startup (`init_db()` + `migrate()`), montaje de `/static` y registro de routers.
   - `app/schemas.py`: modelos Pydantic de request y alias `Literal` compartidos.
-  - `app/helpers.py`: helpers compartidos entre routers (`_read_settings`, `_resolve_credit_card_id`, `_has_fixed_psicologo`, `ensure_month_pending_items_seeded`).
+  - `app/helpers.py`: helpers compartidos entre routers (`_read_settings`, `_resolve_credit_card_id`, `_get_fixed_excluded_subcategory_ids`, `ensure_month_pending_items_seeded`).
   - `app/routers/`: routers FastAPI (`settings.py`, `uploads.py`, `transactions.py`, `categories.py`, `analytics.py`, `projections.py`).
   - `app/db.py`: conexión SQLite (`GASTOS_DB_PATH`) y `SCHEMA_SQL` base.
   - `app/pg.py`: capa PostgreSQL opt-in (`DATABASE_URL`, `pg_conn(user_id)` con RLS). `alembic/`: esquema PG (0001 baseline, 0002 RLS, 0003 auth, 0004 R2 object storage).
   - `app/storage.py`: cliente Cloudflare R2 opt-in (`boto3` S3v4, URLs firmadas, validación de PDFs y comprobantes).
   - `app/migrate_sqlite_to_pg.py`: migración determinista y atómica de SQLite → PostgreSQL (multi-tenant, validación pre-flight y paridad SHA-256).
-  - `app/migrations.py`: migraciones incrementales no destructivas (`CURRENT_SCHEMA_VERSION = 8`).
+  - `app/migrations.py`: migraciones incrementales no destructivas (`CURRENT_SCHEMA_VERSION = 10`).
   - `app/projections.py`: proyección de cuotas y cupo usado (soporta `credit_card_id` + histórico `credit_cmr`).
   - `app/analytics.py`: matriz de categorías (`category-matrix`) y patrimonio neto (`net-worth`).
   - `app/categorizer.py`, `app/seed_data.py`, `app/utils.py`: categorización, datos iniciales y helpers de parseo/hash.

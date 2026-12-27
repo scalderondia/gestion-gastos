@@ -11,7 +11,7 @@ from app.analytics import compute_month_pacing, compute_net_worth
 from app.auth import require_auth
 from app.db import get_conn
 from app.helpers import (
-    _has_fixed_psicologo,
+    _get_fixed_excluded_subcategory_ids,
     _read_settings,
     ensure_month_pending_items_seeded,
 )
@@ -237,7 +237,7 @@ def analytics_summary(
         income_groups: dict[str, dict] = {}
         income_items: list[dict] = []
 
-        has_fixed_psicologo = _has_fixed_psicologo(conn)
+        fixed_excluded_sub_ids = _get_fixed_excluded_subcategory_ids(conn)
 
         for r in tx_rows:
             if r["exclude_from_summary"]:
@@ -321,12 +321,11 @@ def analytics_summary(
 
             cid = r["category_id"]
             is_inst = int(r["cuotas_pendientes"] or 0) > 0
-            sub_low = (r["subcategory_name"] or "").lower()
-            is_fixed_psico = (
-                has_fixed_psicologo
-                and not is_inst
-                and (r["category_name"] or "") == "Salud"
-                and ("psicolog" in sub_low or "psicólog" in sub_low)
+            sub_id = r["subcategory_id"]
+            is_fixed_excluded = (
+                not is_inst
+                and sub_id is not None
+                and int(sub_id) in fixed_excluded_sub_ids
             )
             cat_totals[cid] += amt
             cat_counts[cid] += 1
@@ -335,7 +334,7 @@ def analytics_summary(
             else:
                 cat_totals_1c[cid] += amt
                 cat_counts_1c[cid] += 1
-                if is_fixed_psico:
+                if is_fixed_excluded:
                     cat_fixed_excluded[cid] += amt
                 else:
                     cat_counts_budget[cid] += 1
@@ -348,7 +347,7 @@ def analytics_summary(
             else:
                 sub_totals_1c[cid][sub_key] += amt
                 sub_counts_1c[cid][sub_key] += 1
-                if is_fixed_psico:
+                if is_fixed_excluded:
                     sub_totals_fixed_excl[cid][sub_key] += amt
                     sub_counts_fixed_excl[cid][sub_key] += 1
                 else:
@@ -501,14 +500,6 @@ def analytics_summary(
                 if vname in cat_names_set:
                     return vname
                 low = vname.strip().lower()
-                if low.startswith("auto"):
-                    return "Auto" if "Auto" in cat_names_set else None
-                if low.startswith("salud"):
-                    return "Salud" if "Salud" in cat_names_set else None
-                if "vacaciones" in low or "viaje" in low:
-                    return "Viajes / Vacaciones" if "Viajes / Vacaciones" in cat_names_set else None
-                if "mascota" in low:
-                    return "Mascotas" if "Mascotas" in cat_names_set else None
                 for cn in cat_names_set:
                     if cn.lower() == low:
                         return cn

@@ -153,23 +153,32 @@ def compute_variable_expenses_from_history(
     full_range_label = _format_cycle_range(hist_cycles)
     placeholders = ",".join("?" for _ in hist_cycles)
 
-    has_fixed_psicologo = (
-        conn.execute(
+    fixed_excluded_sub_ids = [
+        int(r[0])
+        for r in conn.execute(
             """
-            SELECT 1 FROM fixed_expenses
+            SELECT DISTINCT subcategory_id
+            FROM fixed_expenses
             WHERE entry_type = 'expense'
               AND is_active = 1
-              AND (LOWER(name) LIKE '%psicolog%' OR LOWER(name) LIKE '%psicólog%')
-            LIMIT 1
+              AND subcategory_id IS NOT NULL
             """
-        ).fetchone()
-        is not None
-    )
-    psicologo_filter_sql = (
-        " AND NOT (c.name = 'Salud' AND (LOWER(COALESCE(s.name, '')) LIKE '%psicolog%' OR LOWER(COALESCE(s.name, '')) LIKE '%psicólog%'))"
-        if has_fixed_psicologo
-        else ""
-    )
+        ).fetchall()
+    ]
+    excluded_cat_ids: set[int] = set()
+    sub_filter_sql = ""
+    query_params: list = list(hist_cycles)
+    if fixed_excluded_sub_ids:
+        sub_ph = ",".join("?" for _ in fixed_excluded_sub_ids)
+        excluded_cat_ids = {
+            int(r[0])
+            for r in conn.execute(
+                f"SELECT DISTINCT category_id FROM subcategories WHERE id IN ({sub_ph})",
+                fixed_excluded_sub_ids,
+            ).fetchall()
+        }
+        sub_filter_sql = f" AND (t.subcategory_id IS NULL OR t.subcategory_id NOT IN ({sub_ph}))"
+        query_params.extend(fixed_excluded_sub_ids)
 
     rows = conn.execute(
         f"""
@@ -181,18 +190,16 @@ def compute_variable_expenses_from_history(
             SUM(t.valor_cuota) AS total
         FROM transactions t
         JOIN categories c ON c.id = t.category_id
-        LEFT JOIN subcategories s ON s.id = t.subcategory_id
         WHERE t.tx_type = 'gasto'
           AND COALESCE(t.exclude_from_summary, 0) = 0
           AND t.cuotas_pendientes = 0
-          AND c.name NOT IN ('Arriendo', 'CAE / Créditos', 'Ingresos', 'Hijos', 'Familia', 'Mamá', 'Cuentas y Suscripciones')
-          AND (COALESCE(c.monthly_budget, 0) > 0 OR c.name = 'Viajes / Vacaciones')
+          AND COALESCE(c.monthly_budget, 0) > 0
           AND t.billing_cycle IN ({placeholders})
-          {psicologo_filter_sql}
+          {sub_filter_sql}
         GROUP BY c.id, c.name, t.billing_cycle
         ORDER BY c.name, t.billing_cycle
         """,
-        hist_cycles,
+        query_params,
     ).fetchall()
 
     cat_meta: dict[int, tuple[str, str]] = {}
@@ -205,73 +212,33 @@ def compute_variable_expenses_from_history(
     new_items: list[dict] = []
     for cid, (cname, color) in sorted(cat_meta.items(), key=lambda x: -sum(cat_piv[x[0]].values())):
         m_vals = [cat_piv[cid].get(m, 0) for m in hist_cycles]
-        if cname == "Auto":
-            snow_vals = [cat_piv[cid].get(m, 0) for m in hist_cycles if m[5:] in ("07", "08", "09")]
-            regular_vals = [cat_piv[cid].get(m, 0) for m in hist_cycles if m[5:] not in ("07", "08", "09")]
-            reg_avg = round(sum(regular_vals) / len(regular_vals)) if regular_vals else round(sum(m_vals) / num_cycles)
-            snow_avg = round(sum(snow_vals) / len(snow_vals)) if snow_vals else reg_avg
-            diff = max(0, snow_avg - reg_avg)
-            new_items.append({
-                "id": None,
-                "name": "Auto (Bencina, Tag, Estac.)",
-                "amount": reg_avg,
-                "entry_type": "variable",
-                "is_active": 1,
-                "active_months": None,
-                "notes": f"Promedio histórico regular ({len(regular_vals)} meses: {full_range_label})",
-            })
-            if diff > 10000:
-                new_items.append({
-                    "id": None,
-                    "name": "Auto (Extra Nieve)",
-                    "amount": diff,
-                    "entry_type": "variable",
-                    "is_active": 1,
-                    "active_months": "7,8,9",
-                    "notes": "Estacional Jul-Sep (temporada nieve)",
-                })
-        elif cname == "Viajes / Vacaciones":
-            snow_vals = [cat_piv[cid].get(m, 0) for m in hist_cycles if m[5:] in ("07", "08")]
-            if snow_vals and sum(snow_vals) > 0:
-                v_avg = round(sum(snow_vals) / len(snow_vals))
-                new_items.append({
-                    "id": None,
-                    "name": "Vacaciones Invierno",
-                    "amount": v_avg,
-                    "entry_type": "variable",
-                    "is_active": 1,
-                    "active_months": "7,8",
-                    "notes": "Histórico vacaciones invierno (Jul-Ago)",
-                })
+        first_idx = next((i for i, m in enumerate(hist_cycles) if cat_piv[cid].get(m, 0) > 0), 0)
+        active_cycles = hist_cycles[first_idx:]
+        active_vals = [cat_piv[cid].get(m, 0) for m in active_cycles]
+        nonzero_active = sum(1 for v in active_vals if v > 0)
+        if first_idx > 0 and len(active_cycles) >= 3 and nonzero_active >= len(active_cycles) / 2:
+            used_cycles = active_cycles
+            used_vals = active_vals
         else:
-            first_idx = next((i for i, m in enumerate(hist_cycles) if cat_piv[cid].get(m, 0) > 0), 0)
-            active_cycles = hist_cycles[first_idx:]
-            active_vals = [cat_piv[cid].get(m, 0) for m in active_cycles]
-            nonzero_active = sum(1 for v in active_vals if v > 0)
-            if first_idx > 0 and len(active_cycles) >= 3 and nonzero_active >= len(active_cycles) / 2:
-                used_cycles = active_cycles
-                used_vals = active_vals
-            else:
-                used_cycles = hist_cycles
-                used_vals = m_vals
+            used_cycles = hist_cycles
+            used_vals = m_vals
 
-            avg_amt = round(sum(used_vals) / len(used_cycles))
-            range_label = _format_cycle_range(used_cycles)
-            item_name = "Salud (sin Psicólogo)" if (cname == "Salud" and has_fixed_psicologo) else cname
-            item_notes = (
-                f"Promedio histórico sin Psicólogo ({len(used_cycles)} meses: {range_label})"
-                if (cname == "Salud" and has_fixed_psicologo)
-                else f"Promedio histórico ({len(used_cycles)} meses: {range_label})"
-            )
-            new_items.append({
-                "id": None,
-                "name": item_name,
-                "amount": avg_amt,
-                "entry_type": "variable",
-                "is_active": 1,
-                "active_months": None,
-                "notes": item_notes,
-            })
+        avg_amt = round(sum(used_vals) / len(used_cycles))
+        range_label = _format_cycle_range(used_cycles)
+        item_notes = (
+            f"Promedio histórico ({len(used_cycles)} meses: {range_label}; excl. gastos fijos vinculados)"
+            if cid in excluded_cat_ids
+            else f"Promedio histórico ({len(used_cycles)} meses: {range_label})"
+        )
+        new_items.append({
+            "id": None,
+            "name": cname,
+            "amount": avg_amt,
+            "entry_type": "variable",
+            "is_active": 1,
+            "active_months": None,
+            "notes": item_notes,
+        })
 
     return new_items
 
@@ -287,19 +254,12 @@ def sync_variable_expenses_from_history(
     if not new_items:
         return []
 
-    legacy_seeded_names = {
-        "Alimentación", "Comida rápida", "Bencina", "Bencina (extra nieve)",
-        "Tag y Estacionamiento", "Tag y Estac. (extra nieve)", "Salud / Farmacia",
-        "Restaurantes", "Mascotas", "Auto (Extra Nieve)", "Auto (Bencina, Tag, Estac.)",
-        "Vacaciones Invierno", "Entretenimiento", "Salud", "Salud (sin Psicólogo)",
-        "Transporte", "Hogar", "Otros", "Compras / Personal", "Regalos",
-    }
     existing_rows = conn.execute(
         "SELECT name, amount, is_active, active_months, notes FROM fixed_expenses WHERE entry_type = 'variable'"
     ).fetchall()
     custom_rows = [
         r for r in existing_rows
-        if r["name"] not in legacy_seeded_names and "histórico" not in (r["notes"] or "").lower()
+        if "histórico" not in (r["notes"] or "").lower()
     ]
 
     conn.execute("DELETE FROM fixed_expenses WHERE entry_type = 'variable'")
@@ -430,16 +390,7 @@ def get_plan_variable_expenses(conn: sqlite3.Connection) -> list[dict]:
     def _is_duplicate_base_cat(name: str, active_months: str | None) -> bool:
         if (active_months or "").strip():
             return False
-        low = name.strip().lower()
-        if low in budgeted_names_low:
-            return True
-        if low.startswith("auto") and "auto" in budgeted_names_low:
-            return True
-        if low.startswith("salud") and "salud" in budgeted_names_low:
-            return True
-        if "mascota" in low and "mascotas" in budgeted_names_low:
-            return True
-        return False
+        return name.strip().lower() in budgeted_names_low
 
     for r in extra_rows:
         rd = dict(r)
@@ -561,7 +512,7 @@ def build_installment_projections(
     target_set = set(target_months)
 
     fixed_rows = conn.execute(
-        "SELECT id, name, amount, entry_type, is_active, active_months, notes FROM fixed_expenses ORDER BY amount DESC, id ASC"
+        "SELECT id, name, amount, entry_type, is_active, active_months, subcategory_id, notes FROM fixed_expenses ORDER BY amount DESC, id ASC"
     ).fetchall()
     fixed_expenses = [dict(r) for r in fixed_rows if r["entry_type"] == "expense"]
     fixed_incomes = [dict(r) for r in fixed_rows if r["entry_type"] == "income"]
@@ -597,6 +548,10 @@ def build_installment_projections(
         "SELECT month, amount FROM projection_partner_incomes"
     ).fetchall()
     partner_map = {r["month"]: int(r["amount"] or 0) for r in partner_rows}
+    default_partner_row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'default_partner_income'"
+    ).fetchone()
+    default_partner_income = int(default_partner_row["value"]) if default_partner_row else 0
 
     monthly_map: dict[str, dict] = {}
     plan_var_sum_horizon = 0
@@ -611,7 +566,7 @@ def build_installment_projections(
         plan_var_sum_horizon += m_var_plan
         hist_var_sum_horizon += m_var_hist
         m_inc = sum(int(f["amount"]) for f in fixed_incomes if _applies_to_month(f, m))
-        m_partner = partner_map.get(m, 300000)
+        m_partner = partner_map.get(m, default_partner_income)
         bal_no_vars = (m_inc + m_partner) - m_fixed
         monthly_map[m] = {
             "month": m,

@@ -157,8 +157,8 @@ def _create_populated_sqlite(db_path: Path, id_offset: int = 0) -> None:
             "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('emergency_fund', '3000000')"
         )
         conn.execute(
-            "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, active_months, notes) "
-            "VALUES ('Arriendo', 550000, 'expense', 1, NULL, 'Mensual')"
+            "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, active_months, subcategory_id, notes) "
+            "VALUES ('Arriendo', 550000, 'expense', 1, NULL, NULL, 'Mensual')"
         )
         conn.execute(
             "INSERT INTO pending_items (month, name, amount, direction, is_done, settled_month, notes) "

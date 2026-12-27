@@ -349,7 +349,7 @@ def test_amount_range_rules_split_same_merchant(client: TestClient):
     auto_cat = cats["Auto"]
     bencina_sub = next(s for s in auto_cat["subcategories"] if s["name"] == "Bencina")
     fast_cat = cats["Comida rápida"]
-    pronto_sub = next(s for s in fast_cat["subcategories"] if s["name"] == "Pronto")
+    pronto_sub = next(s for s in fast_cat["subcategories"] if s["name"] == "Comida al paso")
 
     r1 = client.post(
         "/api/rules",
@@ -391,7 +391,7 @@ def test_amount_range_rules_split_same_merchant(client: TestClient):
 
     txs = {t["valor_cuota"]: t for t in client.get("/api/transactions?month=2026-11").json()}
     assert txs[3890]["category_name"] == "Comida rápida"
-    assert txs[3890]["subcategory_name"] == "Pronto"
+    assert txs[3890]["subcategory_name"] == "Comida al paso"
     assert txs[35000]["category_name"] == "Auto"
     assert txs[35000]["subcategory_name"] == "Bencina"
 
@@ -431,8 +431,10 @@ def test_sync_variable_expenses_includes_all_classified_months_and_late_start(tm
         cats = {r["name"]: r["id"] for r in conn.execute("SELECT id, name FROM categories").fetchall()}
         if "Viajes / Vacaciones" not in cats:
             cats["Viajes / Vacaciones"] = conn.execute(
-                "INSERT INTO categories (name, color) VALUES ('Viajes / Vacaciones', '#0ea5e9')"
+                "INSERT INTO categories (name, color, monthly_budget) VALUES ('Viajes / Vacaciones', '#0ea5e9', 150000)"
             ).lastrowid
+        for cname in ("Alimentación", "Mascotas", "Salud", "Viajes / Vacaciones"):
+            conn.execute("UPDATE categories SET monthly_budget = 100000 WHERE id = ?", (cats[cname],))
         # 2026-01 sin categorizar -> no debe entrar al histórico
         conn.execute(
             """
@@ -488,10 +490,7 @@ def test_sync_variable_expenses_includes_all_classified_months_and_late_start(tm
             """,
             (cats["Viajes / Vacaciones"],),
         )
-        # Psicologo en gastos fijos -> debe excluirse la subcategoria Psicólogo del variable Salud
-        conn.execute(
-            "INSERT INTO fixed_expenses (name, amount, entry_type, is_active) VALUES ('Psicologo', 46600, 'expense', 1)"
-        )
+        # Psicologo en gastos fijos vinculado vía subcategory_id -> debe excluirse del variable Salud
         psico_sub = conn.execute(
             "SELECT id FROM subcategories WHERE category_id = ? AND name = 'Psicólogo'",
             (cats["Salud"],),
@@ -500,6 +499,10 @@ def test_sync_variable_expenses_includes_all_classified_months_and_late_start(tm
             "INSERT INTO subcategories (category_id, name) VALUES (?, 'Psicólogo')",
             (cats["Salud"],),
         ).lastrowid
+        conn.execute(
+            "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, subcategory_id) VALUES ('Psicologo', 46600, 'expense', 1, ?)",
+            (psico_sub_id,),
+        )
         farm_sub_id = conn.execute(
             "SELECT id FROM subcategories WHERE category_id = ? AND name = 'Farmacia'",
             (cats["Salud"],),
@@ -535,12 +538,11 @@ def test_sync_variable_expenses_includes_all_classified_months_and_late_start(tm
     assert items["Mascotas"]["amount"] == 40000
     assert "4 meses: Abr-Jul" in items["Mascotas"]["notes"]
 
-    assert items["Salud (sin Psicólogo)"]["amount"] == 60000
-    assert "sin Psicólogo" in items["Salud (sin Psicólogo)"]["notes"]
+    assert items["Salud"]["amount"] == 60000
+    assert "excl. gastos fijos vinculados" in items["Salud"]["notes"]
 
-    assert items["Vacaciones Invierno"]["amount"] == 200000
-    assert items["Vacaciones Invierno"]["active_months"] == "7,8"
-    assert "Viajes / Vacaciones" not in items
+    assert items["Viajes / Vacaciones"]["amount"] == 250000
+    assert "Vacaciones Invierno" not in items
 
 
 def test_phases_1_to_4_scenarios_cae_networth_pacing_and_suggestions(tmp_path: Path):
@@ -746,7 +748,7 @@ def test_import_fixed_expenses_pending_items_marks_already_paid(client: TestClie
             client.delete(f"/api/fixed-expenses/{fx['id']}")
 
     client.post("/api/fixed-expenses", json={"name": "Arriendo", "amount": 550000, "entry_type": "expense", "notes": "Depto"})
-    client.post("/api/fixed-expenses", json={"name": "CAE", "amount": 250000, "entry_type": "expense", "notes": "Tesorería"})
+    client.post("/api/fixed-expenses", json={"name": "CAE", "amount": 250000, "entry_type": "expense", "notes": "TGR Tesorería"})
     client.post("/api/fixed-expenses", json={"name": "Entel", "amount": 16990, "entry_type": "expense"})
     client.post("/api/fixed-expenses", json={"name": "Gemini", "amount": 5400, "entry_type": "expense"})
     client.post("/api/fixed-expenses", json={"name": "Patente", "amount": 80000, "entry_type": "expense", "active_months": "3"})
@@ -994,6 +996,7 @@ def test_audit_regression_fixes_dedup_networth_filters_and_rules(client: TestCli
     cats = {c["name"]: c for c in client.get("/api/categories").json()}
     alim_id = cats["Alimentación"]["id"]
     otros_id = cats["Otros"]["id"]
+    assert client.patch(f"/api/categories/{alim_id}", json={"monthly_budget": 250000}).status_code == 200
 
     with get_conn() as conn:
         up1 = conn.execute("INSERT INTO uploads (filename, account_type) VALUES ('d1.pdf', 'debit_checking')").lastrowid
@@ -1348,7 +1351,7 @@ def test_budget_inclusion_metadata_and_transactions_scope_filter(client: TestCli
     if not any("psicolog" in f["name"].lower() and f["entry_type"] == "expense" for f in fxs):
         assert client.post(
             "/api/fixed-expenses",
-            json={"name": "Psicologo", "amount": 80000, "entry_type": "expense"},
+            json={"name": "Psicologo", "amount": 80000, "entry_type": "expense", "subcategory_id": psico_id},
         ).status_code == 200
 
     # 1) Compra Farmacia en 1 cuota -> EN presupuesto

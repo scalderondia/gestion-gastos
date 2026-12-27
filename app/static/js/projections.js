@@ -265,7 +265,17 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
         });
         loadProjections();
       });
-      row.querySelector(".fx-months").addEventListener("change", async (e) => {
+      row.querySelector(".fx-subcategory")?.addEventListener("change", async (e) => {
+      const val = e.target.value;
+      await api(`/api/fixed-expenses/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(val ? { subcategory_id: Number(val) } : { clear_subcategory: true }),
+      });
+      toast("Subcategoría vinculada actualizada");
+      loadProjections();
+    });
+    row.querySelector(".fx-months").addEventListener("change", async (e) => {
         await api(`/api/fixed-expenses/${id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -290,6 +300,24 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
       });
     });
     return;
+  }
+
+  const isFixedExpenseList = listElId === "fixedExpensesList";
+  const allSubOptions = (state.categories || []).flatMap((cat) =>
+    (cat.subcategories || []).map((sub) => ({
+      id: sub.id,
+      label: `${cat.name} / ${sub.name}`,
+    }))
+  );
+  if (isFixedExpenseList) {
+    const subSelectEl = document.getElementById("fixedSubcategory");
+    if (subSelectEl) {
+      const prevVal = subSelectEl.value;
+      subSelectEl.innerHTML =
+        `<option value="">Sin subcategoría</option>` +
+        allSubOptions.map((s) => `<option value="${s.id}">${esc(s.label)}</option>`).join("");
+      if (prevVal) subSelectEl.value = prevVal;
+    }
   }
 
   const hasSeasonal = (list || []).some((f) => f.is_active && f.active_months);
@@ -320,6 +348,12 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
       const opts = SEASON_PRESETS.map(
         (p) => `<option value="${p.value}" ${am === p.value ? "selected" : ""}>${p.label}</option>`
       ).join("") + (hasPreset ? "" : `<option value="${esc(am)}" selected>${esc(formatActiveMonths(am))}</option>`);
+      const subSelectHtml = isFixedExpenseList
+        ? `<select class="inline-input fx-subcategory" title="Subcategoría vinculada (excluye del presupuesto variable)" style="max-width:130px;font-size:11px;padding:3px 4px;">
+            <option value="">Sin subcat.</option>
+            ${allSubOptions.map((s) => `<option value="${s.id}" ${Number(f.subcategory_id) === Number(s.id) ? "selected" : ""}>${esc(s.label)}</option>`).join("")}
+          </select>`
+        : "";
       return `
       <div class="top-item fx-row" data-fx-id="${f.id}" style="padding:7px 10px;">
         <label class="checkbox-label" style="flex:1;min-width:0;align-items:flex-start;">
@@ -330,6 +364,7 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
           </div>
         </label>
         <div class="item-controls">
+          ${subSelectHtml}
           <select class="inline-input fx-months" title="Meses activos" style="width:76px;font-size:11px;padding:3px 4px;${am ? "background:#fff1f2;color:#be123c;border-color:#fda4af;" : ""}">${opts}</select>
           <input type="number" class="inline-input fx-amount" value="${f.amount}" min="0" step="1" style="width:92px;text-align:right;" />
           <button type="button" class="btn-danger-ghost fx-del" title="Eliminar">✕</button>
@@ -347,6 +382,16 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ is_active: e.target.checked }),
       });
+      loadProjections();
+    });
+    row.querySelector(".fx-subcategory")?.addEventListener("change", async (e) => {
+      const val = e.target.value;
+      await api(`/api/fixed-expenses/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(val ? { subcategory_id: Number(val) } : { clear_subcategory: true }),
+      });
+      toast("Subcategoría vinculada actualizada");
       loadProjections();
     });
     row.querySelector(".fx-months").addEventListener("change", async (e) => {
@@ -594,7 +639,7 @@ export function renderProjectionMonthCards(months) {
         <div class="proj-line"><span>Variables Est.</span><span style="color:#e11d48;font-weight:600">${fmtCLP(m.variable_total || 0)}</span></div>
         <div class="proj-line" style="align-items:center;">
           <span>Ingreso Pareja / Extra</span>
-          <input type="number" class="inline-input partner-inc-input" data-m="${m.month}" value="${m.partner_income ?? 300000}" min="0" step="1" style="width:90px;text-align:right;font-size:12px;padding:2px 4px;color:#059669;font-weight:600;" title="Editar ingreso pareja / extra para ${fmtMonth(m.month)}" />
+          <input type="number" class="inline-input partner-inc-input" data-m="${m.month}" value="${m.partner_income ?? 0}" min="0" step="1" style="width:90px;text-align:right;font-size:12px;padding:2px 4px;color:#059669;font-weight:600;" title="Editar ingreso pareja / extra para ${fmtMonth(m.month)}" />
         </div>
         <div class="proj-line"><span>Ingresos Propios</span><span style="color:#059669;font-weight:600">+${fmtCLP(m.total_income ?? 0)}</span></div>
         <div class="proj-line"><span>Saldo sin variables</span><span style="color:${(m.projected_balance_no_vars ?? 0) >= 0 ? "#0f766e" : "#e11d48"};font-weight:600">${(m.projected_balance_no_vars ?? 0) >= 0 ? "+" : ""}${fmtCLP(m.projected_balance_no_vars ?? 0)}</span></div>

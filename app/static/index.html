@@ -514,6 +514,9 @@
             <form id="newFixedForm" class="inline-form">
               <input type="text" id="fixedName" class="input" placeholder="Ej. Arriendo, Pensión..." required />
               <input type="number" id="fixedAmount" class="input input-md" placeholder="Monto $" min="0" required />
+              <select id="fixedSubcategory" class="input input-sm" title="Vincular subcategoría (opcional; excluye del presupuesto variable)">
+                <option value="">Sin subcategoría</option>
+              </select>
               <button type="submit" class="btn btn-primary btn-sm">+ Agregar</button>
             </form>
             <div id="fixedExpensesList" class="top-list" style="max-height:240px;overflow-y:auto;"></div>
@@ -530,7 +533,7 @@
               <input type="text" id="variableName" class="input" placeholder="Extra estacional (ej. Vacaciones, Navidad...)" required />
               <input type="number" id="variableAmount" class="input input-md" placeholder="Monto $" min="0" required />
               <select id="variableSeason" class="input input-sm" title="Meses en que aplica">
-                <option value="7,8,9">Nieve (Jul-Sep)</option>
+                <option value="7,8,9">Trimestre Jul-Sep</option>
                 <option value="7,8">Invierno (Jul-Ago)</option>
                 <option value="1,2">Verano (Ene-Feb)</option>
                 <option value="12">Solo Dic</option>
