@@ -145,20 +145,8 @@ export function renderKPIs(k) {
   if (state.dash.accountType === "debit_checking") {
     const totalOut = k.debit_spent + k.transfers_total + k.payments_total;
     const netFlow = k.income_total - totalOut;
-    const ccId = state.dash.creditCardId;
-  const allCards = state.creditCards || [];
-  const activeCards = allCards.filter((c) => Number(c.is_active) === 1);
-  const selectedCard = (ccId && ccId !== "all")
-    ? allCards.find((c) => String(c.id) === String(ccId))
-    : null;
-  const singleTargetCard = !selectedCard && activeCards.length === 1 ? activeCards[0] : null;
-  const targetCard = selectedCard || singleTargetCard;
-  const isMultiCardAll = !selectedCard && activeCards.length > 1;
-  const limitBtnLabel = isMultiCardAll
-    ? "Gestionar"
-    : (limit > 0 ? "Editar cupo" : "Configurar");
 
-  document.getElementById("kpiGrid").innerHTML = `
+    document.getElementById("kpiGrid").innerHTML = `
       <div class="kpi-card">
         <div class="kpi-label">
           <span>Saldo Disponible</span>
