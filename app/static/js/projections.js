@@ -69,8 +69,16 @@ export function renderNetWorth(nw) {
   const l = nw.liabilities || {};
   const efMonths = Number(nw.emergency_months || 0);
   const efTarget = Number(nw.emergency_target_months || 6);
-  const efPct = Math.min(Math.round((efMonths / Math.max(efTarget, 1)) * 100), 100);
+  const efPct = Math.max(0, Math.min(Math.round((efMonths / Math.max(efTarget, 1)) * 100), 100));
   const efColor = efMonths >= efTarget ? "#059669" : efMonths >= 3 ? "#d97706" : "#e11d48";
+  const netLiq = a.net_liquid_cash ?? a.liquid_cash ?? 0;
+  const emCash = a.emergency_liquid_cash ?? Math.max(0, netLiq);
+  const cycleDue = l.current_cycle_due ?? 0;
+  const efSub = cycleDue > 0
+    ? (netLiq >= 0
+      ? `${efPct}% de meta · Liquidez neta ${fmtCLP(emCash)} (−${fmtCLP(cycleDue)} ciclo)`
+      : `Déficit de liquidez ${fmtCLP(netLiq)} (Bruto ${fmtCLP(a.liquid_cash || 0)} − Ciclo ${fmtCLP(cycleDue)})`)
+    : `${efPct}% de tu colchón objetivo en liquidez neta`;
 
   if (subEl) {
     subEl.textContent = `Gasto base mensual (Fijos + Variables Plan): ${fmtCLP(nw.monthly_base_burn)} · Meta Fondo Emergencia (${efTarget}m): ${fmtCLP(nw.emergency_target_amount)}`;
@@ -105,7 +113,7 @@ export function renderNetWorth(nw) {
       <div class="progress-track" style="margin-top:6px;">
         <div class="progress-fill" style="width:${efPct}%;background:${efColor}"></div>
       </div>
-      <div class="closing-box-sub" style="color:#64748b;">${efPct}% de tu colchón objetivo en activos líquidos</div>
+      <div class="closing-box-sub" style="color:#64748b;">${efSub}</div>
     </div>
   `;
 }

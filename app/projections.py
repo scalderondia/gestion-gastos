@@ -849,7 +849,7 @@ def compute_credit_cards_usage(
             "SELECT id, name, bank, last4, credit_limit, color, is_active FROM credit_cards ORDER BY is_active DESC, id ASC"
         ).fetchall()
 
-    def _card_current_1c(cid: int | None) -> int:
+    def _card_current_cycle_1c_parts(cid: int | None) -> tuple[int, int, str | None]:
         cid_sql = "AND credit_card_id IS NULL" if cid is None else "AND credit_card_id = ?"
         cid_params: tuple = () if cid is None else (cid,)
         cycle_row = conn.execute(
@@ -858,7 +858,7 @@ def compute_credit_cards_usage(
         ).fetchone()
         card_cycle = cycle_row[0] if cycle_row and cycle_row[0] else reference_cycle
         if not card_cycle:
-            return 0
+            return 0, 0, None
         c1 = conn.execute(
             f"""
             SELECT COALESCE(SUM(valor_cuota), 0)
@@ -883,7 +883,7 @@ def compute_credit_cards_usage(
             """,
             (*cid_params, card_cycle),
         ).fetchone()[0]
-        return max(0, int(c1 or 0) - int(ep or 0))
+        return int(c1 or 0), int(ep or 0), card_cycle
 
     def _build_entry(
         cid: int | None,
@@ -911,7 +911,19 @@ def compute_credit_cards_usage(
             for p in card_plans
             if p["billing_cycle"] <= first_target_month <= p["end_month"]
         )
-        cur_1c = _card_current_1c(cid)
+        raw_1c, ep, card_cycle = _card_current_cycle_1c_parts(cid)
+        cur_1c = max(0, raw_1c - ep)
+        cycle_ref = reference_cycle or card_cycle
+        cur_own_inst = sum(
+            int(p["valor_cuota"])
+            for p in card_plans
+            if p["tx_type"] != "terceros"
+            and cycle_ref is not None
+            and p["billing_cycle"] <= cycle_ref <= p["end_month"]
+        )
+        # Excess early payments on this card offset its own cycle installments,
+        # while per-card clamping prevents overpayment from bleeding into other cards.
+        cur_cycle_due = max(0, raw_1c + cur_own_inst - ep)
         used = cur_1c + inst_rem
         avail = (credit_limit - used) if credit_limit > 0 else None
         util_pct = round((used / credit_limit) * 100, 1) if credit_limit > 0 else 0.0
@@ -924,6 +936,8 @@ def compute_credit_cards_usage(
             "is_active": int(is_active),
             "credit_limit": credit_limit,
             "current_cycle_1c": cur_1c,
+            "current_cycle_own_installments": cur_own_inst,
+            "current_cycle_due": cur_cycle_due,
             "own_installments_debt": own_debt,
             "third_party_installments_debt": tp_debt,
             "installments_remaining": inst_rem,

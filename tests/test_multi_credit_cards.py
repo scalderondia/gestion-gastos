@@ -667,8 +667,14 @@ def test_net_worth_multi_card_and_clamping(client: TestClient):
     # Card A clamps to 0; Card B has 80,000 1c + 60,000 installments = 140,000
     assert nw["liabilities"]["cmr_current_1c"] == 80000
     assert nw["liabilities"]["own_installments_debt"] == 60000
+    assert nw["liabilities"]["current_cycle_own_installments"] == 30000
+    assert nw["liabilities"]["current_cycle_due"] == 110000
     assert nw["liabilities"]["total_liabilities"] == 140000
     assert nw["liabilities"]["total_credit_used"] == 140000
+    assert nw["assets"]["liquid_cash"] == 1000000
+    assert nw["assets"]["net_liquid_cash"] == 890000
+    assert nw["assets"]["emergency_liquid_cash"] == 890000
+    assert nw["emergency_months"] == round(890000 / nw["monthly_base_burn"], 2)
     assert nw["net_worth"] == 860000
     assert len(nw["liabilities"]["by_card"]) >= 2
 
@@ -677,7 +683,85 @@ def test_net_worth_multi_card_and_clamping(client: TestClient):
     nw_a = res_a.json()
     assert nw_a["credit_card_id"] == card_a
     assert nw_a["liabilities"]["total_liabilities"] == 0
+    assert nw_a["liabilities"]["current_cycle_due"] == 0
+    assert nw_a["assets"]["net_liquid_cash"] == 1000000
+    assert nw_a["assets"]["emergency_liquid_cash"] == 1000000
     assert [c["credit_card_id"] for c in nw_a["liabilities"]["by_card"]] == [card_a]
+
+
+def test_net_worth_emergency_fund_edge_cases(client: TestClient):
+    card_a, card_b = _setup_two_cards(client)
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, account_type, credit_card_id, purchase_date, purchase_month,
+                billing_cycle, description_raw, description_clean, titular_adicional,
+                monto, saldo, cuotas_pendientes, valor_cuota, tx_type
+            ) VALUES
+            ('ef_deb', 'debit_checking', NULL, '2026-11-20', '2026-11', '2026-11', 'SALDO', 'SALDO', 'Titular', 0, 200000, 0, 0, 'ingreso'),
+            ('ef_a_1c', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'COMPRA A', 'COMPRA A', 'Titular', 50000, NULL, 0, 50000, 'gasto'),
+            ('ef_a_inst', 'credit_cmr', ?, '2026-11-11', '2026-11', '2026-11', 'CUOTA A', 'CUOTA A', 'Titular', 60000, NULL, 2, 30000, 'gasto'),
+            ('ef_a_ep', 'credit_cmr', ?, '2026-11-12', '2026-11', '2026-11', 'ABONO A', 'ABONO A', 'Titular', 60000, NULL, 0, -60000, 'pago_anticipado'),
+            ('ef_b_tp', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'TERCEROS B', 'TERCEROS B', 'Titular', 90000, NULL, 3, 30000, 'terceros')
+            """,
+            (card_a, card_a, card_a, card_b),
+        )
+
+    # Case 1-3: Card A has raw_1c=50k + cur_own_inst=30k - ep=60k => cur_cycle_due=20k (cur_1c=0).
+    # Card B has terceros (excluded from cur_own_inst).
+    nw = client.get("/api/analytics/net-worth").json()
+    by_id = {c["credit_card_id"]: c for c in nw["liabilities"]["by_card"]}
+    assert by_id[card_a]["current_cycle_1c"] == 0
+    assert by_id[card_a]["current_cycle_own_installments"] == 30000
+    assert by_id[card_a]["current_cycle_due"] == 20000
+    assert by_id[card_b]["current_cycle_own_installments"] == 0
+    assert by_id[card_b]["current_cycle_due"] == 0
+    assert nw["liabilities"]["own_installments_debt"] == 60000
+    assert nw["liabilities"]["current_cycle_own_installments"] == 30000
+    assert nw["liabilities"]["current_cycle_due"] == 20000
+    assert nw["assets"]["net_liquid_cash"] == 180000
+    assert nw["assets"]["emergency_liquid_cash"] == 180000
+    assert nw["emergency_months"] == round(180000 / nw["monthly_base_burn"], 2)
+
+    # Case 4: Liquidity deficit (current_cycle_due > liquid_cash) -> emergency_liquid_cash == 0, emergency_months == 0.0
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, account_type, credit_card_id, purchase_date, purchase_month,
+                billing_cycle, description_raw, description_clean, titular_adicional,
+                monto, saldo, cuotas_pendientes, valor_cuota, tx_type
+            ) VALUES
+            ('ef_b_big', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'GRANDE B', 'GRANDE B', 'Titular', 500000, NULL, 0, 500000, 'gasto')
+            """,
+            (card_b,),
+        )
+    nw_def = client.get("/api/analytics/net-worth").json()
+    assert nw_def["liabilities"]["current_cycle_due"] == 520000
+    assert nw_def["assets"]["net_liquid_cash"] == -320000
+    assert nw_def["assets"]["emergency_liquid_cash"] == 0
+    assert nw_def["emergency_months"] == 0.0
+
+    # Future plan (billing_cycle > reference_cycle): adds to own_installments_debt, NOT current_cycle_own_installments
+    from app.projections import build_installment_projections
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, account_type, credit_card_id, purchase_date, purchase_month,
+                billing_cycle, description_raw, description_clean, titular_adicional,
+                monto, saldo, cuotas_pendientes, valor_cuota, tx_type
+            ) VALUES
+            ('ef_b_fut', 'credit_cmr', ?, '2026-12-01', '2026-12', '2026-12', 'FUTURA B', 'FUTURA B', 'Titular', 100000, NULL, 2, 50000, 'gasto')
+            """,
+            (card_b,),
+        )
+        proj_nov = build_installment_projections(conn, reference_cycle="2026-11", months_ahead=2)
+    by_id_nov = {c["credit_card_id"]: c for c in proj_nov["by_card"]}
+    assert by_id_nov[card_b]["own_installments_debt"] == 100000
+    assert by_id_nov[card_b]["current_cycle_own_installments"] == 0
 
 
 def test_analytics_summary_multi_card_breakdown_and_scoping(client: TestClient):

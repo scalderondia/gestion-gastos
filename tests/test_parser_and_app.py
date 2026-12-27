@@ -624,6 +624,10 @@ def test_phases_1_to_4_scenarios_cae_networth_pacing_and_suggestions(tmp_path: P
         assert nw["assets"]["liquid_cash"] == 3500000
         assert nw["assets"]["third_party_receivable"] == 300000
         assert nw["liabilities"]["own_installments_debt"] == 3 * (128557 + 43330)
+        assert nw["liabilities"]["current_cycle_due"] >= 0
+        assert nw["assets"]["net_liquid_cash"] == nw["assets"]["liquid_cash"] - nw["liabilities"]["current_cycle_due"]
+        assert nw["assets"]["emergency_liquid_cash"] == max(0, nw["assets"]["net_liquid_cash"])
+        assert nw["emergency_months"] == round(nw["assets"]["emergency_liquid_cash"] / nw["monthly_base_burn"], 2)
         assert nw["emergency_months"] > 0
 
         # Verificar sugeridor de reglas desde manuales
@@ -1040,6 +1044,11 @@ def test_audit_regression_fixes_dedup_networth_filters_and_rules(client: TestCli
     assert nw["liabilities"]["third_party_installments_debt"] == 300000
     assert nw["liabilities"]["own_installments_debt"] == 4 * 158421
     assert nw["liabilities"]["cmr_current_1c"] == 10000
+    assert nw["liabilities"]["current_cycle_own_installments"] == 158421
+    assert nw["liabilities"]["current_cycle_due"] == 10000 + 158421
+    assert nw["assets"]["net_liquid_cash"] == 1300000 - (10000 + 158421)
+    assert nw["assets"]["emergency_liquid_cash"] == 1300000 - (10000 + 158421)
+    assert nw["emergency_months"] == round(nw["assets"]["emergency_liquid_cash"] / nw["monthly_base_burn"], 2)
     assert nw["net_worth"] == 1300000 - (4 * 158421) - 10000
 
     # Verificar filtros GET /api/transactions con ahorro_inversion y traspaso_propio (antes daba 422)

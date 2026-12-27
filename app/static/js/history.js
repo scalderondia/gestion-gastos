@@ -216,12 +216,16 @@ export function renderMonthHealthCard(month, kpis, forecast) {
   const emTarget = nw?.emergency_target_months ?? 6;
   const fintualBal = nw?.assets?.fintual_balance ?? 0;
   const liqCash = nw?.assets?.liquid_cash ?? 0;
+  const netLiq = nw?.assets?.net_liquid_cash ?? liqCash;
+  const cycleDue = nw?.liabilities?.current_cycle_due ?? 0;
   const emStatus = emMonths == null ? "warn" : emMonths >= 3 ? "ok" : emMonths >= 1.5 ? "warn" : "bad";
   tiles.push({
     label: "Fondo de Emergencia",
     value: emMonths != null ? `${emMonths.toFixed(2).replace(".", ",")} meses` : "—",
     sub: nw
-      ? `Liquidez ${fmtCLP(liqCash)}${fintualBal === 0 ? " · Fintual en $0 (Config.)" : ""}`
+      ? (cycleDue > 0
+        ? `Liquidez neta ${fmtCLP(netLiq)} (−${fmtCLP(cycleDue)} ciclo)${fintualBal === 0 ? " · Fintual en $0 (Config.)" : ""}`
+        : `Liquidez neta ${fmtCLP(netLiq)}${fintualBal === 0 ? " · Fintual en $0 (Config.)" : ""}`)
       : "Sin datos de liquidez",
     meta: `Meta: 3–${emTarget} meses`,
     status: emStatus,
