@@ -2,7 +2,7 @@ import { renderHistoryChartFiltered } from "./history.js";
 import { drillDownToTransactions } from "./navigation.js";
 import { MONTH_SHORT } from "./state.js";
 import { state } from "./state.js";
-import { esc, fmtCLP, fmtMonth, fmtShortCLP, hideTooltip, showTooltip } from "./utils.js";
+import { esc, fmtCLP, fmtMonth, fmtShortCLP, hideTooltip, safeColor, showTooltip } from "./utils.js";
 
 export const SUBCAT_CHART_PALETTE = [
   "#4f46e5", "#059669", "#e11d48", "#d97706", "#0284c7",
@@ -85,8 +85,8 @@ export function renderMatrixLegendChips(matrix, selectedMonth) {
     .map((it) => {
       const isOn = activeSet.has(it.key);
       return `
-        <button type="button" class="cat-chip-toggle ${isOn ? "active" : "inactive"}" data-series-key="${esc(it.key)}" style="--chip-color:${it.color}" title="Clic para mostrar/ocultar ${esc(it.name)}">
-          <span class="dot" style="background:${it.color}"></span>
+        <button type="button" class="cat-chip-toggle ${isOn ? "active" : "inactive"}" data-series-key="${esc(it.key)}" style="--chip-color:${safeColor(it.color)}" title="Clic para mostrar/ocultar ${esc(it.name)}">
+          <span class="dot" style="background:${safeColor(it.color)}"></span>
           <span>${esc(it.name)}</span>
           <span class="cat-chip-avg">${fmtShortCLP(it.avg)}</span>
         </button>
@@ -194,7 +194,7 @@ export function renderMatrixLineChart(matrix, selectedMonth) {
   const seriesSvg = activeRows.map((r) => {
     const pts = months.map((m, i) => `${xFor(i).toFixed(1)},${yFor(r.by_month[m] || 0).toFixed(1)}`).join(" ");
     const line = months.length > 1
-      ? `<polyline fill="none" stroke="${r.color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" points="${pts}" />`
+      ? `<polyline fill="none" stroke="${safeColor(r.color)}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" points="${pts}" />`
       : "";
     const dots = months.map((m, i) => {
       const val = r.by_month[m] || 0;
@@ -203,7 +203,7 @@ export function renderMatrixLineChart(matrix, selectedMonth) {
       return `
         <g class="matrix-pt" data-ym="${m}" data-month="${fmtMonth(m)}" data-cat-key="${esc(r.catKey)}" data-sub-id="${esc(r.subId)}" data-cat-name="${esc(r.fullName)}" data-val="${val}" data-avg="${r.avg}" style="cursor:pointer">
           <circle cx="${cx}" cy="${cy}" r="10" fill="transparent" />
-          <circle cx="${cx}" cy="${cy}" r="${val > 0 ? 4.8 : 3.2}" fill="${r.color}" stroke="#ffffff" stroke-width="2" />
+          <circle cx="${cx}" cy="${cy}" r="${val > 0 ? 4.8 : 3.2}" fill="${safeColor(r.color)}" stroke="#ffffff" stroke-width="2" />
         </g>
       `;
     }).join("");
@@ -297,7 +297,7 @@ export function renderMatrixStackedChart(matrix, selectedMonth) {
       const segH = (val / maxVal) * chartH;
       curY -= segH;
       const pct = mTotal > 0 ? Math.round((val / mTotal) * 100) : 0;
-      return `<rect class="matrix-seg" x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(segH, 1.5).toFixed(1)}" rx="2" fill="${r.color}" stroke="#ffffff" stroke-width="1" data-ym="${m}" data-month="${fmtMonth(m)}" data-cat-key="${esc(r.catKey)}" data-sub-id="${esc(r.subId)}" data-cat-name="${esc(r.fullName)}" data-val="${val}" data-pct="${pct}" style="cursor:pointer" />`;
+      return `<rect class="matrix-seg" x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(segH, 1.5).toFixed(1)}" rx="2" fill="${safeColor(r.color)}" stroke="#ffffff" stroke-width="1" data-ym="${m}" data-month="${fmtMonth(m)}" data-cat-key="${esc(r.catKey)}" data-sub-id="${esc(r.subId)}" data-cat-name="${esc(r.fullName)}" data-val="${val}" data-pct="${pct}" style="cursor:pointer" />`;
     }).join("");
 
     const topLbl = mTotal > 0
@@ -432,7 +432,7 @@ export function renderCategoryAverages(matrix) {
         <div class="budget-row avg-cat-row" data-cat-key="${catKey}">
           <div class="budget-row-top">
             <div class="cat-name-wrap" style="flex-wrap:wrap;gap:6px;">
-              <span class="dot" style="background:${r.color}"></span>
+              <span class="dot" style="background:${safeColor(r.color)}"></span>
               <span>${esc(r.name)}</span>
               <span style="color:#94a3b8;font-weight:500;font-size:11.5px">Mín ${fmtCLP(r._min)} · Máx ${fmtCLP(r._max)}</span>
             </div>
@@ -442,7 +442,7 @@ export function renderCategoryAverages(matrix) {
             </div>
           </div>
           <div class="progress-track">
-            <div class="progress-fill" style="width:${barPct}%; background:${r.color}"></div>
+            <div class="progress-fill" style="width:${barPct}%; background:${safeColor(r.color)}"></div>
           </div>
           ${subsHtml}
         </div>
@@ -589,7 +589,7 @@ export function renderCategoryMatrix(matrix, selectedMonth) {
           <td>
             <div class="cat-name-wrap">
               <span class="matrix-chevron">${chevron}</span>
-              <span class="dot" style="background:${r.color}"></span>
+              <span class="dot" style="background:${safeColor(r.color)}"></span>
               <span>${esc(r.name)}</span>
             </div>
           </td>

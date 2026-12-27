@@ -59,13 +59,13 @@ class ManualTransactionCreate(BaseModel):
 
 class CategoryCreate(BaseModel):
     name: str
-    color: str = "#64748b"
+    color: str = Field(default="#64748b", pattern=r"^#[0-9a-fA-F]{6}$")
     monthly_budget: int = 0
 
 
 class CategoryPatch(BaseModel):
     name: str | None = None
-    color: str | None = None
+    color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
     monthly_budget: int | None = Field(default=None, ge=0)
 
 

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.analytics import suggest_rules_from_manual
 from app.auth import require_auth
-from app.categorizer import apply_rules_to_existing
+from app.categorizer import apply_rules_to_existing, validate_regex_pattern
 from app.db import get_conn
 from app.schemas import (
     CategoryCreate,
@@ -140,6 +140,11 @@ def create_rule(payload: RuleCreate):
     pattern = payload.pattern.strip()
     if not pattern:
         raise HTTPException(status_code=400, detail="El patrón no puede estar vacío.")
+    if payload.match_type == "regex":
+        try:
+            validate_regex_pattern(pattern)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     with get_conn() as conn:
         cur = conn.execute(
             """
@@ -186,6 +191,11 @@ def update_rule(rule_id: int, payload: RulePatch):
         if not pattern:
             raise HTTPException(status_code=400, detail="El patrón no puede estar vacío.")
         match_type = payload.match_type or row["match_type"]
+        if match_type == "regex":
+            try:
+                validate_regex_pattern(pattern)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         titular_filter = payload.titular_filter or row["titular_filter"]
         tx_type = payload.tx_type or row["tx_type"]
         category_id = None if payload.clear_category else (

@@ -3,6 +3,20 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def sanitize_csv_cell(value: object) -> object:
+    """Neutralize spreadsheet formula injection in string CSV cells while preserving numbers."""
+    if value is None:
+        return ""
+    if isinstance(value, (bool, int, float)):
+        return value
+    text = str(value)
+    if text and (text[0] in _CSV_FORMULA_PREFIXES or text.lstrip()[:1] in _CSV_FORMULA_PREFIXES):
+        return f"'{text}"
+    return text
+
 SPANISH_MONTHS = {
     "enero": 1,
     "january": 1,

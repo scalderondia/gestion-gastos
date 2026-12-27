@@ -1,8 +1,14 @@
 from __future__ import annotations
 
-import re
-import sqlite3
 from dataclasses import dataclass
+import functools
+import re
+import re._constants as _re_constants
+import re._parser as _re_parser
+import sqlite3
+
+MAX_REGEX_PATTERN_LENGTH = 200
+_MAX_REGEX_INPUT_LENGTH = 500
 
 
 @dataclass
@@ -16,6 +22,52 @@ class MatchResult:
     exclude_from_summary: int = 0
 
 
+def _check_safe_regex_ast(subpattern, in_repeat: bool = False) -> None:
+    repeat_ops = {
+        _re_constants.MAX_REPEAT,
+        _re_constants.MIN_REPEAT,
+        getattr(_re_constants, "POSSESSIVE_REPEAT", None),
+    }
+    for op, av in subpattern:
+        if op in repeat_ops:
+            if in_repeat:
+                raise ValueError("Patrón regex rechazado: cuantificadores anidados no permitidos.")
+            _check_safe_regex_ast(av[2], in_repeat=True)
+        elif op == _re_constants.BRANCH:
+            if in_repeat:
+                raise ValueError("Patrón regex rechazado: alternancias dentro de cuantificadores no permitidas.")
+            for branch in av[1]:
+                _check_safe_regex_ast(branch, in_repeat=in_repeat)
+        elif op == _re_constants.SUBPATTERN:
+            _check_safe_regex_ast(av[-1], in_repeat=in_repeat)
+        elif op in (_re_constants.GROUPREF, _re_constants.GROUPREF_EXISTS):
+            raise ValueError("Patrón regex rechazado: backreferences no permitidas.")
+        elif op in (_re_constants.ASSERT, _re_constants.ASSERT_NOT):
+            if in_repeat:
+                raise ValueError("Patrón regex rechazado: lookarounds dentro de cuantificadores no permitidos.")
+            _check_safe_regex_ast(av[1], in_repeat=in_repeat)
+
+
+def validate_regex_pattern(pattern: str) -> re.Pattern[str]:
+    """Validate that a rule regex pattern is syntactically valid and free of ReDoS constructs."""
+    if len(pattern) > MAX_REGEX_PATTERN_LENGTH:
+        raise ValueError(f"El patrón regex excede el máximo de {MAX_REGEX_PATTERN_LENGTH} caracteres.")
+    try:
+        parsed = _re_parser.parse(pattern)
+        _check_safe_regex_ast(parsed)
+        return re.compile(pattern, re.IGNORECASE)
+    except re.error as exc:
+        raise ValueError(f"Patrón regex inválido: {exc}") from exc
+
+
+@functools.lru_cache(maxsize=512)
+def _compile_safe_regex(pattern: str) -> re.Pattern[str] | None:
+    try:
+        return validate_regex_pattern(pattern)
+    except ValueError:
+        return None
+
+
 def _rule_matches(pattern: str, match_type: str, text_upper: str) -> bool:
     pat_upper = pattern.upper().strip()
     if not pat_upper:
@@ -23,10 +75,10 @@ def _rule_matches(pattern: str, match_type: str, text_upper: str) -> bool:
     if match_type == "exact":
         return text_upper == pat_upper
     if match_type == "regex":
-        try:
-            return re.search(pattern, text_upper, re.IGNORECASE) is not None
-        except re.error:
+        compiled = _compile_safe_regex(pattern)
+        if compiled is None:
             return False
+        return compiled.search(text_upper[:_MAX_REGEX_INPUT_LENGTH]) is not None
     return pat_upper in text_upper
 
 

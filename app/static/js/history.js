@@ -4,7 +4,7 @@ import { drillDownToTransactions, switchTab } from "./navigation.js";
 import { MONTH_SHORT } from "./state.js";
 import { syncMonthSelects, syncSharedFilterButtons } from "./selects.js";
 import { state } from "./state.js";
-import { api, esc, fmtCLP, fmtMonth, fmtShortCLP, hideTooltip, showTooltip, toast } from "./utils.js";
+import { api, esc, fmtCLP, fmtMonth, fmtShortCLP, hideTooltip, safeColor, showTooltip, toast } from "./utils.js";
 
 export async function loadHistory() {
   syncSharedFilterButtons();
@@ -96,7 +96,7 @@ export function renderMonthForecastBand(month, closingBalance, forecast) {
               <div class="forecast-item" data-forecast-cat="${catKey}">
                 <div class="forecast-col-name">
                   <div class="forecast-name-line">
-                    <span class="dot" style="background:${c.color};flex-shrink:0;"></span>
+                    <span class="dot" style="background:${safeColor(c.color)};flex-shrink:0;"></span>
                     <strong class="forecast-name-txt">${esc(c.name)}</strong>
                     ${c.installments > 0 ? `<span class="forecast-inst-desktop">(+${fmtCLP(c.installments)} cuotas)</span>` : ""}
                   </div>

@@ -1,7 +1,7 @@
 import { openModal } from "./navigation.js";
 import { syncSubcategorySelect } from "./selects.js";
 import { state } from "./state.js";
-import { api, esc, fmtCLP, toast } from "./utils.js";
+import { api, esc, fmtCLP, safeColor, toast } from "./utils.js";
 
 export async function loadRules() {
   let rules, suggRes;
@@ -39,7 +39,7 @@ export function renderRuleSuggestions(list) {
         <div style="min-width:0;">
           <div class="top-item-title"><code>${esc(s.pattern)}</code> <span class="pill pill-info" style="font-size:10.5px;">${s.count}x manual</span></div>
           <div class="top-item-meta">
-            ${s.category_name ? `<span class="dot" style="background:${s.category_color}"></span> <strong>${esc(s.category_name)}</strong>${s.subcategory_name ? ` / ${esc(s.subcategory_name)}` : ""}` : `Tipo: <strong>${esc(s.tx_type)}</strong>${s.third_party_name ? ` (${esc(s.third_party_name)})` : ""}`}
+            ${s.category_name ? `<span class="dot" style="background:${safeColor(s.category_color)}"></span> <strong>${esc(s.category_name)}</strong>${s.subcategory_name ? ` / ${esc(s.subcategory_name)}` : ""}` : `Tipo: <strong>${esc(s.tx_type)}</strong>${s.third_party_name ? ` (${esc(s.third_party_name)})` : ""}`}
             · Total ${fmtCLP(s.total_amount)}
           </div>
         </div>
@@ -107,7 +107,7 @@ export function renderRulesTable() {
         <td data-label="Patrón"><code>${esc(r.pattern)}</code></td>
         <td data-label="Coincidencia">${esc(r.match_type)}</td>
         <td data-label="Tipo"><span class="pill ${r.tx_type === "terceros" || r.tx_type === "pago_anticipado" ? "pill-teal" : r.tx_type === "pago_tarjeta" ? "pill-warn" : "pill-info"}">${esc(r.tx_type)}</span></td>
-        <td data-label="Categoría">${r.category_name ? `<span class="dot" style="background:${r.category_color}"></span> ${esc(r.category_name)}` : "-"}</td>
+        <td data-label="Categoría">${r.category_name ? `<span class="dot" style="background:${safeColor(r.category_color)}"></span> ${esc(r.category_name)}` : "-"}</td>
         <td data-label="Subcategoría / Tercero">${esc(r.third_party_name || r.subcategory_name || "-")}</td>
         <td data-label="Rango $" style="white-space:nowrap;font-size:12px;color:#475569">${rangeTxt}</td>
         <td class="num" data-label="Prioridad">${r.priority}</td>

@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from app.auth import require_auth
-from app.categorizer import apply_rules_to_existing
+from app.categorizer import apply_rules_to_existing, validate_regex_pattern
 from app.db import get_conn
 from app.helpers import _has_fixed_psicologo, _resolve_credit_card_id
-from app.utils import clean_description, make_dedup_key
+from app.utils import clean_description, make_dedup_key, sanitize_csv_cell
 from app.projections import resolve_billing_cycle, resolve_salary_billing_cycle
 from app.schemas import AccountFilter, ManualTransactionCreate, TransactionPatch
 
@@ -306,6 +307,11 @@ def update_transaction(tx_id: int, payload: TransactionPatch):
         if payload.save_rule:
             pattern = (payload.rule_pattern or row["description_clean"]).strip()
             if pattern:
+                if payload.rule_match_type == "regex":
+                    try:
+                        validate_regex_pattern(pattern)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
                 existing_rule = conn.execute(
                     "SELECT id FROM rules WHERE UPPER(pattern) = UPPER(?) AND titular_filter = ?",
                     (pattern, payload.rule_titular_filter),
@@ -546,12 +552,16 @@ def export_transactions_csv(
     ])
     for r in rows:
         writer.writerow([
-            r["purchase_date"], r["billing_cycle"], r["account_type"], r["description_clean"],
-            r["titular_adicional"], r["tx_type"], r["category_name"], r["subcategory_name"],
-            r["third_party_name"], r["cuotas_pendientes"], r["valor_cuota"], r["monto"], r["saldo"],
+            sanitize_csv_cell(v)
+            for v in (
+                r["purchase_date"], r["billing_cycle"], r["account_type"], r["description_clean"],
+                r["titular_adicional"], r["tx_type"], r["category_name"], r["subcategory_name"],
+                r["third_party_name"], r["cuotas_pendientes"], r["valor_cuota"], r["monto"], r["saldo"],
+            )
         ])
 
-    filename = f"gastos_{month or 'todos'}.csv"
+    safe_month = re.sub(r"[^A-Za-z0-9_-]", "", month or "todos") or "todos"
+    filename = f"gastos_{safe_month}.csv"
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv; charset=utf-8",
