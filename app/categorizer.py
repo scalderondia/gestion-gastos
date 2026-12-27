@@ -113,7 +113,7 @@ def match_transaction(
         """
         SELECT id, pattern, match_type, titular_filter, tx_type, category_id, subcategory_id,
                third_party_name, min_amount, max_amount, priority,
-               COALESCE(exclude_from_summary, 0) AS exclude_from_summary
+               COALESCE(exclude_from_summary, FALSE) AS exclude_from_summary
         FROM rules
         ORDER BY priority DESC,
                  (CASE WHEN min_amount IS NOT NULL OR max_amount IS NOT NULL THEN 1 ELSE 0 END) DESC,
@@ -207,7 +207,7 @@ def apply_rules_to_existing(conn: sqlite3.Connection, only_uncategorized: bool =
                 """
                 UPDATE transactions
                 SET tx_type = ?, category_id = ?, subcategory_id = ?, third_party_name = ?,
-                    categorized_by = ?, rule_id = ?, exclude_from_summary = ?, updated_at = datetime('now')
+                    categorized_by = ?, rule_id = ?, exclude_from_summary = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
                 (
@@ -217,7 +217,7 @@ def apply_rules_to_existing(conn: sqlite3.Connection, only_uncategorized: bool =
                     res.third_party_name,
                     res.categorized_by,
                     res.rule_id,
-                    res.exclude_from_summary,
+                    bool(res.exclude_from_summary),
                     row["id"],
                 ),
             )

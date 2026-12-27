@@ -302,15 +302,19 @@ def rotate_refresh_token(
 
     if row["revoked_at"] is not None:
         # Reuse detected: revoke the entire token family immediately.
-        conn.execute(
-            """
+        sql_revoke = """
             UPDATE refresh_tokens
-            SET revoked_at = datetime('now')
+            SET revoked_at = CURRENT_TIMESTAMP
             WHERE family_id = ? AND revoked_at IS NULL
-            """,
-            (row["family_id"],),
-        )
-        conn.commit()
+            """
+        if not getattr(conn, "is_postgres", False):
+            conn.execute(sql_revoke, (row["family_id"],))
+            conn.commit()
+        else:
+            from app.db_runtime import system_conn
+
+            with system_conn() as rev_conn:
+                rev_conn.execute(sql_revoke, (row["family_id"],))
         raise HTTPException(status_code=401, detail="Sesión revocada por reutilización de token")
 
     try:
@@ -321,11 +325,15 @@ def rotate_refresh_token(
         exp_dt = datetime.min.replace(tzinfo=timezone.utc)
 
     if exp_dt <= datetime.now(timezone.utc):
-        conn.execute(
-            "UPDATE refresh_tokens SET revoked_at = datetime('now') WHERE id = ?",
-            (row["id"],),
-        )
-        conn.commit()
+        sql_expire = "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = ?"
+        if not getattr(conn, "is_postgres", False):
+            conn.execute(sql_expire, (row["id"],))
+            conn.commit()
+        else:
+            from app.db_runtime import system_conn
+
+            with system_conn() as rev_conn:
+                rev_conn.execute(sql_expire, (row["id"],))
         raise HTTPException(status_code=401, detail="Refresh token expirado")
 
     user_row = conn.execute(
@@ -336,7 +344,7 @@ def rotate_refresh_token(
         raise HTTPException(status_code=401, detail="Usuario inválido o inactivo")
 
     conn.execute(
-        "UPDATE refresh_tokens SET revoked_at = datetime('now') WHERE id = ?",
+        "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = ?",
         (row["id"],),
     )
 
@@ -367,7 +375,7 @@ def revoke_refresh_token(conn: sqlite3.Connection, raw_token: str | None) -> Non
     conn.execute(
         """
         UPDATE refresh_tokens
-        SET revoked_at = datetime('now')
+        SET revoked_at = CURRENT_TIMESTAMP
         WHERE token_hash = ? AND revoked_at IS NULL
         """,
         (t_hash,),
@@ -381,7 +389,7 @@ def revoke_all_user_tokens(
         cur = conn.execute(
             """
             UPDATE refresh_tokens
-            SET revoked_at = datetime('now')
+            SET revoked_at = CURRENT_TIMESTAMP
             WHERE user_id = ? AND revoked_at IS NULL AND token_hash != ?
             """,
             (user_id, exclude_hash),
@@ -390,7 +398,7 @@ def revoke_all_user_tokens(
         cur = conn.execute(
             """
             UPDATE refresh_tokens
-            SET revoked_at = datetime('now')
+            SET revoked_at = CURRENT_TIMESTAMP
             WHERE user_id = ? AND revoked_at IS NULL
             """,
             (user_id,),
@@ -502,7 +510,9 @@ def get_optional_user(request: Request) -> AuthUser | None:
     if not user_id:
         return None
 
-    with get_conn() as conn:
+    from app.db_runtime import system_conn
+
+    with system_conn() as conn:
         row = conn.execute(
             "SELECT id, email, display_name, is_active FROM users WHERE id = ?",
             (user_id,),

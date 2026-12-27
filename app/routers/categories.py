@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.analytics import suggest_rules_from_manual
 from app.auth import require_auth
 from app.categorizer import apply_rules_to_existing, validate_regex_pattern
-from app.db import get_conn
+from app.db_runtime import DBIntegrityError, get_tenant_user_id, runtime_conn
 from app.schemas import (
     CategoryCreate,
     CategoryPatch,
@@ -21,8 +21,8 @@ router = APIRouter(tags=["categories", "rules", "budgets"], dependencies=[Depend
 
 
 @router.get("/api/categories")
-def list_categories():
-    with get_conn() as conn:
+def list_categories(tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         cats = conn.execute(
             "SELECT * FROM categories ORDER BY sort_order ASC, id ASC"
         ).fetchall()
@@ -43,25 +43,32 @@ def list_categories():
 
 
 @router.post("/api/categories")
-def create_category(payload: CategoryCreate):
-    with get_conn() as conn:
+def create_category(
+    payload: CategoryCreate,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         max_order = conn.execute("SELECT COALESCE(MAX(sort_order), 0) FROM categories").fetchone()[0]
         try:
-            cur = conn.execute(
+            cat_id = conn.insert_returning_id(
                 "INSERT INTO categories (name, color, monthly_budget, sort_order) VALUES (?, ?, ?, ?)",
                 (payload.name.strip(), payload.color, payload.monthly_budget, max_order + 1),
             )
-        except Exception as exc:
+        except DBIntegrityError as exc:
             raise HTTPException(status_code=400, detail="Ya existe una categoría con ese nombre.") from exc
-        row = conn.execute("SELECT * FROM categories WHERE id = ?", (cur.lastrowid,)).fetchone()
+        row = conn.execute("SELECT * FROM categories WHERE id = ?", (cat_id,)).fetchone()
     d = dict(row)
     d["subcategories"] = []
     return d
 
 
 @router.patch("/api/categories/{cat_id}")
-def update_category(cat_id: int, payload: CategoryPatch):
-    with get_conn() as conn:
+def update_category(
+    cat_id: int,
+    payload: CategoryPatch,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         row = conn.execute("SELECT * FROM categories WHERE id = ?", (cat_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Categoría no encontrada.")
@@ -77,8 +84,8 @@ def update_category(cat_id: int, payload: CategoryPatch):
 
 
 @router.delete("/api/categories/{cat_id}")
-def delete_category(cat_id: int):
-    with get_conn() as conn:
+def delete_category(cat_id: int, tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         cur = conn.execute("DELETE FROM categories WHERE id = ?", (cat_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Categoría no encontrada.")
@@ -86,25 +93,29 @@ def delete_category(cat_id: int):
 
 
 @router.post("/api/categories/{cat_id}/subcategories")
-def create_subcategory(cat_id: int, payload: SubcategoryCreate):
-    with get_conn() as conn:
+def create_subcategory(
+    cat_id: int,
+    payload: SubcategoryCreate,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         cat = conn.execute("SELECT id FROM categories WHERE id = ?", (cat_id,)).fetchone()
         if not cat:
             raise HTTPException(status_code=404, detail="Categoría no encontrada.")
         try:
-            cur = conn.execute(
+            sub_id = conn.insert_returning_id(
                 "INSERT INTO subcategories (category_id, name) VALUES (?, ?)",
                 (cat_id, payload.name.strip()),
             )
-        except Exception as exc:
+        except DBIntegrityError as exc:
             raise HTTPException(status_code=400, detail="Esa subcategoría ya existe.") from exc
-        row = conn.execute("SELECT * FROM subcategories WHERE id = ?", (cur.lastrowid,)).fetchone()
+        row = conn.execute("SELECT * FROM subcategories WHERE id = ?", (sub_id,)).fetchone()
     return dict(row)
 
 
 @router.delete("/api/subcategories/{sub_id}")
-def delete_subcategory(sub_id: int):
-    with get_conn() as conn:
+def delete_subcategory(sub_id: int, tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         cur = conn.execute("DELETE FROM subcategories WHERE id = ?", (sub_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Subcategoría no encontrada.")
@@ -117,8 +128,8 @@ def delete_subcategory(sub_id: int):
 
 
 @router.get("/api/rules")
-def list_rules():
-    with get_conn() as conn:
+def list_rules(tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         rows = conn.execute(
             """
             SELECT
@@ -136,7 +147,10 @@ def list_rules():
 
 
 @router.post("/api/rules")
-def create_rule(payload: RuleCreate):
+def create_rule(
+    payload: RuleCreate,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
     pattern = payload.pattern.strip()
     if not pattern:
         raise HTTPException(status_code=400, detail="El patrón no puede estar vacío.")
@@ -145,8 +159,8 @@ def create_rule(payload: RuleCreate):
             validate_regex_pattern(pattern)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-    with get_conn() as conn:
-        cur = conn.execute(
+    with runtime_conn(tenant_id) as conn:
+        rule_id = conn.insert_returning_id(
             """
             INSERT INTO rules (
                 pattern, match_type, titular_filter, tx_type,
@@ -164,7 +178,7 @@ def create_rule(payload: RuleCreate):
                 payload.min_amount,
                 payload.max_amount,
                 payload.priority,
-                1 if payload.exclude_from_summary else 0,
+                bool(payload.exclude_from_summary),
             ),
         )
         retro_updated = apply_rules_to_existing(conn, only_uncategorized=True) if payload.apply_now else 0
@@ -176,14 +190,18 @@ def create_rule(payload: RuleCreate):
             LEFT JOIN subcategories s ON s.id = r.subcategory_id
             WHERE r.id = ?
             """,
-            (cur.lastrowid,),
+            (rule_id,),
         ).fetchone()
     return {"rule": dict(row), "retro_updated": retro_updated}
 
 
 @router.patch("/api/rules/{rule_id}")
-def update_rule(rule_id: int, payload: RulePatch):
-    with get_conn() as conn:
+def update_rule(
+    rule_id: int,
+    payload: RulePatch,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         row = conn.execute("SELECT * FROM rules WHERE id = ?", (rule_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Regla no encontrada.")
@@ -222,9 +240,9 @@ def update_rule(rule_id: int, payload: RulePatch):
             max_amount = payload.max_amount if "max_amount" in payload.model_fields_set else row["max_amount"]
         priority = payload.priority if payload.priority is not None else row["priority"]
         exclude_from_summary = (
-            (1 if payload.exclude_from_summary else 0)
+            bool(payload.exclude_from_summary)
             if payload.exclude_from_summary is not None
-            else int(row["exclude_from_summary"] or 0)
+            else bool(row["exclude_from_summary"])
         )
 
         conn.execute(
@@ -255,8 +273,8 @@ def update_rule(rule_id: int, payload: RulePatch):
 
 
 @router.delete("/api/rules/{rule_id}")
-def delete_rule(rule_id: int):
-    with get_conn() as conn:
+def delete_rule(rule_id: int, tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         cur = conn.execute("DELETE FROM rules WHERE id = ?", (rule_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Regla no encontrada.")
@@ -264,22 +282,33 @@ def delete_rule(rule_id: int):
 
 
 @router.post("/api/rules/apply")
-def apply_rules_endpoint(only_uncategorized: bool = Query(default=True)):
-    with get_conn() as conn:
+def apply_rules_endpoint(
+    only_uncategorized: bool = Query(default=True),
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         updated = apply_rules_to_existing(conn, only_uncategorized=only_uncategorized)
     return {"updated": updated}
 
 
 @router.get("/api/rules/suggestions")
-def get_rule_suggestions(min_count: int = Query(default=2, ge=2, le=20)):
-    with get_conn() as conn:
+def get_rule_suggestions(
+    min_count: int = Query(default=2, ge=2, le=20),
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         return {"suggestions": suggest_rules_from_manual(conn, min_count=min_count)}
 
 
 @router.put("/api/budgets/{month}/{category_id}")
-def set_monthly_budget_override(month: str, category_id: int, payload: MonthlyBudgetSet):
+def set_monthly_budget_override(
+    month: str,
+    category_id: int,
+    payload: MonthlyBudgetSet,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
     ym = month.strip()
-    with get_conn() as conn:
+    with runtime_conn(tenant_id) as conn:
         cat = conn.execute("SELECT id, name, monthly_budget FROM categories WHERE id = ?", (category_id,)).fetchone()
         if not cat:
             raise HTTPException(status_code=404, detail="Categoría no encontrada.")
@@ -295,10 +324,10 @@ def set_monthly_budget_override(month: str, category_id: int, payload: MonthlyBu
                 "has_monthly_override": False,
             }
         conn.execute(
-            """
+            f"""
             INSERT INTO monthly_category_budgets (month, category_id, budget, updated_at)
-            VALUES (?, ?, ?, datetime('now'))
-            ON CONFLICT(month, category_id) DO UPDATE SET budget = excluded.budget, updated_at = datetime('now')
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT({conn.upsert_conflict_cols('month, category_id')}) DO UPDATE SET budget = excluded.budget, updated_at = CURRENT_TIMESTAMP
             """,
             (ym, category_id, payload.budget),
         )
@@ -311,9 +340,13 @@ def set_monthly_budget_override(month: str, category_id: int, payload: MonthlyBu
 
 
 @router.delete("/api/budgets/{month}/{category_id}")
-def reset_monthly_budget_override(month: str, category_id: int):
+def reset_monthly_budget_override(
+    month: str,
+    category_id: int,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
     ym = month.strip()
-    with get_conn() as conn:
+    with runtime_conn(tenant_id) as conn:
         conn.execute(
             "DELETE FROM monthly_category_budgets WHERE month = ? AND category_id = ?",
             (ym, category_id),

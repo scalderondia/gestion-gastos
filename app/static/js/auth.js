@@ -3,6 +3,7 @@ import { getCookie, registerAuthHandlers, toast } from "./utils.js";
 
 let refreshPromise = null;
 let onAuthenticatedCallback = null;
+let onSessionClearedCallback = null;
 
 export async function attemptTokenRefresh() {
   if (refreshPromise) return refreshPromise;
@@ -109,7 +110,15 @@ async function handleAuthSubmit(url, payload) {
     }
     return false;
   }
+  const prevUserId = state.auth?.user?.id || null;
   state.auth.user = data.user || null;
+  if (prevUserId && prevUserId !== state.auth.user?.id && typeof onSessionClearedCallback === "function") {
+    onSessionClearedCallback();
+  }
+  const loginPw = document.getElementById("loginPassword");
+  const regPw = document.getElementById("registerPassword");
+  if (loginPw) loginPw.value = "";
+  if (regPw) regPw.value = "";
   renderAuthUser();
   hideAuthOverlay();
   if (typeof onAuthenticatedCallback === "function") {
@@ -118,11 +127,17 @@ async function handleAuthSubmit(url, payload) {
   return true;
 }
 
-export async function initAuth(onAuthenticated) {
+export async function initAuth(onAuthenticated, { onSessionCleared } = {}) {
   onAuthenticatedCallback = onAuthenticated;
+  onSessionClearedCallback = typeof onSessionCleared === "function" ? onSessionCleared : null;
   registerAuthHandlers({
     onRefresh: attemptTokenRefresh,
-    onUnauthorized: (msg) => showAuthOverlay(msg),
+    onUnauthorized: (msg) => {
+      if (typeof onSessionClearedCallback === "function") {
+        onSessionClearedCallback();
+      }
+      showAuthOverlay(msg);
+    },
   });
 
   document.getElementById("authTabLogin")?.addEventListener("click", () => switchAuthMode("login"));
@@ -156,6 +171,9 @@ export async function initAuth(onAuthenticated) {
     });
     state.auth.user = null;
     renderAuthUser();
+    if (typeof onSessionClearedCallback === "function") {
+      onSessionClearedCallback();
+    }
     toast("Sesión cerrada");
     if (state.auth.enabled) {
       showAuthOverlay();

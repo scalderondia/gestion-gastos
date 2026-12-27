@@ -68,7 +68,7 @@ def compute_net_worth(conn: sqlite3.Connection, credit_card_id: int | None = Non
     def _acct_net(acct: str, init_val: int) -> int:
         row = conn.execute(
             """
-            SELECT COALESCE(SUM(CASE WHEN is_income = 1 OR tx_type = 'ingreso' THEN ABS(valor_cuota) ELSE -ABS(valor_cuota) END), 0) AS net
+            SELECT COALESCE(SUM(CASE WHEN is_income = TRUE OR tx_type = 'ingreso' THEN ABS(valor_cuota) ELSE -ABS(valor_cuota) END), 0) AS net
             FROM transactions
             WHERE account_type = ?
             """,
@@ -155,14 +155,14 @@ def suggest_rules_from_manual(conn: sqlite3.Connection, min_count: int = 2, limi
     rows = conn.execute(
         """
         SELECT
-            t.description_clean,
+            MIN(t.description_clean) AS description_clean,
             t.tx_type,
             t.category_id,
             t.subcategory_id,
-            t.third_party_name,
-            c.name AS category_name,
-            c.color AS category_color,
-            s.name AS subcategory_name,
+            MIN(t.third_party_name) AS third_party_name,
+            MIN(c.name) AS category_name,
+            MIN(c.color) AS category_color,
+            MIN(s.name) AS subcategory_name,
             COUNT(*) AS cnt,
             SUM(ABS(t.valor_cuota)) AS total_amount
         FROM transactions t

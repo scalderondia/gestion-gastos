@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.auth import require_auth
-from app.db import get_conn
+from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.helpers import (
     _import_fixed_expenses_for_month,
     _import_third_party_for_month,
@@ -37,8 +37,9 @@ def get_projections(
     reference_cycle: str | None = None,
     scenario: Literal["plan", "history"] = "plan",
     credit_card_id: int | None = None,
+    tenant_id: str | None = Depends(get_tenant_user_id),
 ):
-    with get_conn() as conn:
+    with runtime_conn(tenant_id) as conn:
         return build_installment_projections(
             conn,
             reference_cycle=reference_cycle,
@@ -50,29 +51,39 @@ def get_projections(
 
 
 @router.put("/api/projections/partner-income/{month}")
-def set_partner_income(month: str, payload: PartnerIncomeSet):
-    with get_conn() as conn:
+def set_partner_income(
+    month: str,
+    payload: PartnerIncomeSet,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         conn.execute(
-            "INSERT INTO projection_partner_incomes (month, amount) VALUES (?, ?) "
-            "ON CONFLICT(month) DO UPDATE SET amount = excluded.amount",
+            f"INSERT INTO projection_partner_incomes (month, amount) VALUES (?, ?) "
+            f"ON CONFLICT({conn.upsert_conflict_cols('month')}) DO UPDATE SET amount = excluded.amount",
             (month.strip(), payload.amount),
         )
     return {"month": month.strip(), "amount": payload.amount}
 
 
 @router.post("/api/projections/sync-variable-history")
-def sync_variable_history(reference_cycle: str | None = None):
-    with get_conn() as conn:
+def sync_variable_history(
+    reference_cycle: str | None = None,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         items = sync_variable_expenses_from_history(conn, reference_cycle=reference_cycle)
         return {"status": "ok", "synced_count": len(items), "items": items}
 
 
 @router.get("/api/pending-items")
-def list_pending_items(month: str = Query(...)):
+def list_pending_items(
+    month: str = Query(...),
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
     ym = month.strip()
     current_ym = _dt.now().strftime("%Y-%m")
     next_ym = add_months(current_ym, 1)
-    with get_conn() as conn:
+    with runtime_conn(tenant_id) as conn:
         if ym in (current_ym, next_ym):
             has_tx = conn.execute("SELECT 1 FROM transactions LIMIT 1").fetchone() is not None
             if has_tx:
@@ -86,7 +97,7 @@ def list_pending_items(month: str = Query(...)):
             carryover_rows = conn.execute(
                 """
                 SELECT * FROM pending_items
-                WHERE month < ? AND (is_done = 0 OR settled_month >= ?)
+                WHERE month < ? AND (is_done = FALSE OR settled_month >= ?)
                 ORDER BY month DESC, amount DESC, id ASC
                 """,
                 (ym, ym),
@@ -130,25 +141,32 @@ def list_pending_items(month: str = Query(...)):
 
 
 @router.post("/api/pending-items")
-def create_pending_item(payload: PendingItemCreate):
-    with get_conn() as conn:
-        cur = conn.execute(
-            "INSERT INTO pending_items (month, name, amount, direction, is_done, notes) VALUES (?, ?, ?, ?, 0, ?)",
+def create_pending_item(
+    payload: PendingItemCreate,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
+        item_id = conn.insert_returning_id(
+            "INSERT INTO pending_items (month, name, amount, direction, is_done, notes) VALUES (?, ?, ?, ?, FALSE, ?)",
             (payload.month.strip(), payload.name.strip(), payload.amount, payload.direction, payload.notes),
         )
-        row = conn.execute("SELECT * FROM pending_items WHERE id=?", (cur.lastrowid,)).fetchone()
+        row = conn.execute("SELECT * FROM pending_items WHERE id=?", (item_id,)).fetchone()
     return dict(row)
 
 
 @router.patch("/api/pending-items/{item_id}")
-def update_pending_item(item_id: int, payload: PendingItemPatch):
-    with get_conn() as conn:
+def update_pending_item(
+    item_id: int,
+    payload: PendingItemPatch,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
         row = conn.execute("SELECT * FROM pending_items WHERE id=?", (item_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Pendiente no encontrado.")
         name = payload.name.strip() if payload.name is not None else row["name"]
         amount = payload.amount if payload.amount is not None else row["amount"]
-        is_done = (1 if payload.is_done else 0) if payload.is_done is not None else row["is_done"]
+        is_done = bool(payload.is_done) if payload.is_done is not None else bool(row["is_done"])
         if payload.is_done is True:
             settled_month = (payload.settled_month or "").strip() or row["month"]
         elif payload.is_done is False:
@@ -167,8 +185,8 @@ def update_pending_item(item_id: int, payload: PendingItemPatch):
 
 
 @router.delete("/api/pending-items/{item_id}")
-def delete_pending_item(item_id: int):
-    with get_conn() as conn:
+def delete_pending_item(item_id: int, tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
         cur = conn.execute("DELETE FROM pending_items WHERE id=?", (item_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Pendiente no encontrado.")
@@ -176,16 +194,22 @@ def delete_pending_item(item_id: int):
 
 
 @router.post("/api/pending-items/import-third-party")
-def import_third_party_pending_items(month: str = Query(...)):
+def import_third_party_pending_items(
+    month: str = Query(...),
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
     """Importa a pending_items (Por Cobrar) las cuotas de terceros vigentes en el mes indicado sin duplicar."""
     ym = month.strip()
-    with get_conn() as conn:
+    with runtime_conn(tenant_id) as conn:
         return _import_third_party_for_month(conn, ym)
 
 
 @router.post("/api/pending-items/import-fixed-expenses")
-def import_fixed_expenses_pending_items(month: str = Query(...)):
+def import_fixed_expenses_pending_items(
+    month: str = Query(...),
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
     """Importa a pending_items (Por Pagar) los gastos fijos activos del mes, marcando como pagados los que ya aparecen en movimientos."""
     ym = month.strip()
-    with get_conn() as conn:
+    with runtime_conn(tenant_id) as conn:
         return _import_fixed_expenses_for_month(conn, ym)

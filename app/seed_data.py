@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import sqlite3
 from pathlib import Path
 
 from app.db import get_conn
+from app.db_runtime import CompatConnection
 
 INITIAL_CATEGORIES = [
     {
@@ -178,60 +178,62 @@ INITIAL_RULES = [
 ]
 
 
+def seed_initial_data_for_conn(conn: CompatConnection) -> None:
+    """Precarga categorías, subcategorías y diccionario inicial en la conexión dada."""
+    existing_cats = conn.execute("SELECT COUNT(*) FROM categories").fetchone()[0]
+    if existing_cats > 0:
+        return
+
+    cat_map: dict[str, int] = {}
+    sub_map: dict[tuple[int, str], int] = {}
+
+    for idx, cat in enumerate(INITIAL_CATEGORIES):
+        cat_id = conn.insert_returning_id(
+            "INSERT INTO categories (name, color, monthly_budget, sort_order) VALUES (?, ?, ?, ?)",
+            (cat["name"], cat["color"], cat["monthly_budget"], idx),
+        )
+        cat_map[cat["name"]] = cat_id
+        for sub_name in cat["subcategories"]:
+            sub_id = conn.insert_returning_id(
+                "INSERT INTO subcategories (category_id, name) VALUES (?, ?)",
+                (cat_id, sub_name),
+            )
+            sub_map[(cat_id, sub_name)] = sub_id
+
+    for pattern, match_type, tx_type, cat_name, sub_name, third_party_name, priority in INITIAL_RULES:
+        cat_id = cat_map.get(cat_name) if cat_name else None
+        sub_id = sub_map.get((cat_id, sub_name)) if (cat_id and sub_name) else None
+        conn.execute(
+            """
+            INSERT INTO rules (pattern, match_type, titular_filter, tx_type, category_id, subcategory_id, third_party_name, priority)
+            VALUES (?, ?, 'all', ?, ?, ?, ?, ?)
+            """,
+            (pattern, match_type, tx_type, cat_id, sub_id, third_party_name, priority),
+        )
+
+
 def seed_initial_data(db_path: Path | None = None) -> None:
     """Precarga categorías, subcategorías y diccionario inicial solo si está vacío."""
     with get_conn(db_path) as conn:
-        existing_cats = conn.execute("SELECT COUNT(*) FROM categories").fetchone()[0]
-        if existing_cats > 0:
-            return
-
-        cat_map: dict[str, int] = {}
-        sub_map: dict[tuple[int, str], int] = {}
-
-        for idx, cat in enumerate(INITIAL_CATEGORIES):
-            cur = conn.execute(
-                "INSERT INTO categories (name, color, monthly_budget, sort_order) VALUES (?, ?, ?, ?)",
-                (cat["name"], cat["color"], cat["monthly_budget"], idx),
-            )
-            cat_id = cur.lastrowid
-            assert cat_id is not None
-            cat_map[cat["name"]] = cat_id
-            for sub_name in cat["subcategories"]:
-                scur = conn.execute(
-                    "INSERT INTO subcategories (category_id, name) VALUES (?, ?)",
-                    (cat_id, sub_name),
-                )
-                assert scur.lastrowid is not None
-                sub_map[(cat_id, sub_name)] = scur.lastrowid
-
-        for pattern, match_type, tx_type, cat_name, sub_name, third_party_name, priority in INITIAL_RULES:
-            cat_id = cat_map.get(cat_name) if cat_name else None
-            sub_id = sub_map.get((cat_id, sub_name)) if (cat_id and sub_name) else None
-            conn.execute(
-                """
-                INSERT INTO rules (pattern, match_type, titular_filter, tx_type, category_id, subcategory_id, third_party_name, priority)
-                VALUES (?, ?, 'all', ?, ?, ?, ?, ?)
-                """,
-                (pattern, match_type, tx_type, cat_id, sub_id, third_party_name, priority),
-            )
+        seed_initial_data_for_conn(CompatConnection(conn, is_postgres=False))
 
 
 def sync_missing_rules(db_path: Path | None = None) -> int:
     """Agrega reglas de INITIAL_RULES que falten en una BD existente sin sobrescribir categorías personalizadas."""
-    with get_conn(db_path) as conn:
+    with get_conn(db_path) as raw_conn:
+        conn = CompatConnection(raw_conn, is_postgres=False)
         cats = {r["name"]: r["id"] for r in conn.execute("SELECT id, name FROM categories").fetchall()}
         if not cats:
             max_order = 0
             for cat in INITIAL_CATEGORIES:
                 max_order += 1
-                cur = conn.execute(
+                cat_id = conn.insert_returning_id(
                     "INSERT INTO categories (name, color, monthly_budget, sort_order) VALUES (?, ?, ?, ?)",
                     (cat["name"], cat["color"], cat["monthly_budget"], max_order),
                 )
-                assert cur.lastrowid is not None
-                cats[cat["name"]] = cur.lastrowid
+                cats[cat["name"]] = cat_id
                 for sname in cat["subcategories"]:
-                    conn.execute("INSERT INTO subcategories (category_id, name) VALUES (?, ?)", (cur.lastrowid, sname))
+                    conn.execute("INSERT INTO subcategories (category_id, name) VALUES (?, ?)", (cat_id, sname))
 
         subs = {
             (r["category_id"], r["name"]): r["id"]

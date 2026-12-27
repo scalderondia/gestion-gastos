@@ -63,7 +63,7 @@ def _has_fixed_psicologo(conn) -> bool:
             """
             SELECT 1 FROM fixed_expenses
             WHERE entry_type = 'expense'
-              AND is_active = 1
+              AND is_active = TRUE
               AND (LOWER(name) LIKE '%psicolog%' OR LOWER(name) LIKE '%psicólog%')
             LIMIT 1
             """
@@ -93,7 +93,7 @@ def _import_third_party_for_month(conn, ym: str) -> dict:
         SELECT description_clean, third_party_name, valor_cuota
         FROM transactions
         WHERE billing_cycle = ? AND tx_type = 'terceros' AND cuotas_pendientes = 0
-          AND COALESCE(exclude_from_summary, 0) = 0 AND valor_cuota > 0
+          AND COALESCE(exclude_from_summary, FALSE) = FALSE AND valor_cuota > 0
         """,
         (ym,),
     ).fetchall()
@@ -136,7 +136,7 @@ def _import_third_party_for_month(conn, ym: str) -> dict:
         """
         SELECT name, amount, active_months
         FROM fixed_expenses
-        WHERE entry_type = 'income' AND is_active = 1 AND amount > 0
+        WHERE entry_type = 'income' AND is_active = TRUE AND amount > 0
         ORDER BY amount DESC, id ASC
         """
     ).fetchall()
@@ -162,7 +162,7 @@ def _import_third_party_for_month(conn, ym: str) -> dict:
             if key in existing_pairs or amt in existing_amounts:
                 continue
         conn.execute(
-            "INSERT INTO pending_items (month, name, amount, direction, is_done, notes) VALUES (?, ?, ?, 'receivable', 0, ?)",
+            "INSERT INTO pending_items (month, name, amount, direction, is_done, notes) VALUES (?, ?, ?, 'receivable', FALSE, ?)",
             (ym, lbl, amt, note),
         )
         existing_names.add(norm)
@@ -233,7 +233,7 @@ def _import_fixed_expenses_for_month(conn, ym: str) -> dict:
         """
         SELECT id, name, amount, is_active, active_months, notes
         FROM fixed_expenses
-        WHERE entry_type = 'expense' AND is_active = 1 AND amount > 0
+        WHERE entry_type = 'expense' AND is_active = TRUE AND amount > 0
         ORDER BY amount DESC, id ASC
         """
     ).fetchall()
@@ -243,7 +243,7 @@ def _import_fixed_expenses_for_month(conn, ym: str) -> dict:
         SELECT description_clean, description_raw, valor_cuota, monto
         FROM transactions
         WHERE billing_cycle = ?
-          AND COALESCE(exclude_from_summary, 0) = 0
+          AND COALESCE(exclude_from_summary, FALSE) = FALSE
           AND tx_type IN ('gasto', 'transferencia')
           AND valor_cuota > 0
         """,
@@ -275,7 +275,7 @@ def _import_fixed_expenses_for_month(conn, ym: str) -> dict:
         note = "Ya pagado en movimientos del mes" if is_paid else "Importado desde gastos fijos"
         conn.execute(
             "INSERT INTO pending_items (month, name, amount, direction, is_done, notes) VALUES (?, ?, ?, 'payable', ?, ?)",
-            (ym, fx["name"].strip(), int(fx["amount"]), 1 if is_paid else 0, note),
+            (ym, fx["name"].strip(), int(fx["amount"]), bool(is_paid), note),
         )
         existing_names.add(norm_name)
         inserted += 1
@@ -304,18 +304,12 @@ def ensure_month_pending_items_seeded(conn, ym: str) -> bool:
         (ym,),
     ).fetchone() is not None
     if has_existing:
-        conn.execute(
-            "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, '1')",
-            (setting_key,),
-        )
+        _upsert_setting(conn, setting_key, "1")
         return False
 
     _import_fixed_expenses_for_month(conn, ym)
     _import_third_party_for_month(conn, ym)
-    conn.execute(
-        "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, '1')",
-        (setting_key,),
-    )
+    _upsert_setting(conn, setting_key, "1")
     return True
 
 
@@ -323,9 +317,10 @@ SUPPORTED_CURRENCIES: tuple[str, ...] = ("CLP", "USD", "EUR", "PEN", "COP", "MXN
 
 
 def _upsert_setting(conn, key: str, value: str) -> None:
+    conflict_cols = conn.upsert_conflict_cols("key") if hasattr(conn, "upsert_conflict_cols") else "key"
     conn.execute(
-        "INSERT INTO app_settings (key, value) VALUES (?, ?) "
-        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        f"INSERT INTO app_settings (key, value) VALUES (?, ?) "
+        f"ON CONFLICT({conflict_cols}) DO UPDATE SET value = excluded.value",
         (key, value),
     )
 
