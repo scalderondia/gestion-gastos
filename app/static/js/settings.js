@@ -238,9 +238,17 @@ export async function handlePdfUpload(file) {
     toast(`Procesando ${file.name}...`);
     const res = await api("/api/uploads/pdf", { method: "POST", body: formData });
     const box = document.getElementById("uploadResultBox");
+    const bankNames = {
+      falabella: "Banco Falabella",
+      banco_chile: "Banco de Chile",
+      santander: "Banco Santander",
+      bci: "Banco BCI",
+    };
+    const bankLabel = bankNames[res.bank_id] || res.bank_id || "";
+    const accountLabel = res.account_type === "debit_checking" ? "Cuenta Corriente / Débito" : "Tarjeta de Crédito";
     box.classList.remove("hidden");
     box.innerHTML = `
-      <strong>¡Carga completada!</strong> (${esc(res.filename)} · ${res.account_type === "debit_checking" ? "Cuenta Corriente (Débito)" : "Tarjeta CMR"} · Ciclo ${fmtMonth(res.billing_cycle)})<br>
+      <strong>¡Carga completada!</strong> (${esc(res.filename)}${bankLabel ? ` · ${esc(bankLabel)}` : ""} · ${accountLabel} · Ciclo ${fmtMonth(res.billing_cycle)})<br>
       Leídos: <strong>${res.total_rows}</strong> ·
       Nuevos agregados: <strong style="color:#047857">+${res.inserted_rows}</strong> ·
       Ya existentes omitidos: <strong>${res.skipped_rows}</strong> ·

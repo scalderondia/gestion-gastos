@@ -127,11 +127,19 @@ class _DummyCSVParser(BaseStatementParser):
         )
 
 
-def test_default_registry_has_falabella_parsers():
+def test_default_registry_has_all_builtin_parsers():
     parsers = default_registry.list_parsers()
-    ids = [p.parser_id for p in parsers]
-    assert "falabella_cmr_credit" in ids
-    assert "falabella_debit_checking" in ids
+    ids = {p.parser_id for p in parsers}
+    assert ids == {
+        "falabella_cmr_credit",
+        "falabella_debit_checking",
+        "banco_chile_credit",
+        "banco_chile_debit",
+        "santander_credit",
+        "santander_debit",
+        "bci_credit",
+        "bci_debit",
+    }
 
     cmr = default_registry.get("falabella_cmr_credit")
     deb = default_registry.get("falabella_debit_checking")

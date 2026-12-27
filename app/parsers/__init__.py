@@ -1,5 +1,13 @@
 from __future__ import annotations
 
+from app.parsers.banco_chile import (
+    BancoChileCreditParser,
+    BancoChileDebitParser,
+    parse_banco_chile_credit_csv,
+    parse_banco_chile_credit_lines,
+    parse_banco_chile_debit_csv,
+    parse_banco_chile_debit_lines,
+)
 from app.parsers.base import (
     AnyParsedStatement,
     BaseStatementParser,
@@ -15,6 +23,14 @@ from app.parsers.base import (
     UnsupportedStatementError,
     extract_pdf_lines,
 )
+from app.parsers.bci import (
+    BCICreditParser,
+    BCIDebitParser,
+    parse_bci_credit_csv,
+    parse_bci_credit_lines,
+    parse_bci_debit_csv,
+    parse_bci_debit_lines,
+)
 from app.parsers.falabella_cmr import FalabellaCMRParser, parse_falabella_lines, parse_falabella_pdf
 from app.parsers.falabella_debit import (
     FalabellaDebitParser,
@@ -22,9 +38,21 @@ from app.parsers.falabella_debit import (
     parse_falabella_debit_pdf,
 )
 from app.parsers.registry import ParserRegistry, create_default_registry, default_registry
+from app.parsers.santander import (
+    SantanderCreditParser,
+    SantanderDebitParser,
+    parse_santander_credit_csv,
+    parse_santander_credit_lines,
+    parse_santander_debit_csv,
+    parse_santander_debit_lines,
+)
 
 __all__ = [
     "AnyParsedStatement",
+    "BCICreditParser",
+    "BCIDebitParser",
+    "BancoChileCreditParser",
+    "BancoChileDebitParser",
     "BaseStatementParser",
     "DebitStatement",
     "DebitTransaction",
@@ -36,14 +64,28 @@ __all__ = [
     "ParserError",
     "ParserRegistry",
     "PasswordProtectedPDFError",
+    "SantanderCreditParser",
+    "SantanderDebitParser",
     "StatementAccountType",
     "StatementContext",
     "UnsupportedStatementError",
     "create_default_registry",
     "default_registry",
     "extract_pdf_lines",
+    "parse_banco_chile_credit_csv",
+    "parse_banco_chile_credit_lines",
+    "parse_banco_chile_debit_csv",
+    "parse_banco_chile_debit_lines",
+    "parse_bci_credit_csv",
+    "parse_bci_credit_lines",
+    "parse_bci_debit_csv",
+    "parse_bci_debit_lines",
     "parse_falabella_debit_lines",
     "parse_falabella_debit_pdf",
     "parse_falabella_lines",
     "parse_falabella_pdf",
+    "parse_santander_credit_csv",
+    "parse_santander_credit_lines",
+    "parse_santander_debit_csv",
+    "parse_santander_debit_lines",
 ]

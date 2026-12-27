@@ -92,9 +92,13 @@ ROUTER_MODULES = [
 PARSER_MODULES = [
     "app.parsers",
     "app.parsers.base",
+    "app.parsers.common",
     "app.parsers.registry",
     "app.parsers.falabella_cmr",
     "app.parsers.falabella_debit",
+    "app.parsers.banco_chile",
+    "app.parsers.santander",
+    "app.parsers.bci",
 ]
 
 

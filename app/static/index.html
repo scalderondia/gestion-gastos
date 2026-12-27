@@ -83,15 +83,15 @@
 
         <div id="dashEmptyState" class="card empty-hero hidden">
           <div class="empty-icon">📄</div>
-          <h2>Sube tu primer PDF de Banco Falabella CMR</h2>
+          <h2>Sube tu primera cartola bancaria (PDF o CSV)</h2>
           <p>
-            Arrastra aquí tu archivo <strong>Detalle de Movimientos Tarjeta CMR</strong>.
-            Tus categorías y diccionario inicial de tu planilla ya están precargados.
+            Arrastra aquí tu cartola de <strong>Banco Falabella</strong>, <strong>Banco de Chile</strong>,
+            <strong>Santander</strong> o <strong>BCI</strong> (Crédito o Débito).
           </p>
           <div class="dropzone" id="dashDropzone">
-            <input type="file" id="dashFileInput" accept=".pdf" hidden />
-            <p class="dropzone-title">Haz clic o arrastra tu PDF aquí</p>
-            <p class="dropzone-sub">Podrás volver a subir PDFs actualizados durante el mes sin duplicar movimientos</p>
+            <input type="file" id="dashFileInput" accept=".pdf,.csv" hidden />
+            <p class="dropzone-title">Haz clic o arrastra tu PDF o CSV aquí</p>
+            <p class="dropzone-sub">Podrás volver a subir cartolas actualizadas durante el mes sin duplicar movimientos</p>
           </div>
         </div>
 
@@ -700,15 +700,14 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h3>Subir PDF de Banco Falabella</h3>
-                <p class="card-sub">Soporta Tarjeta CMR (Crédito) y Cartola Cuenta Corriente (Débito) sin duplicados</p>
+                <h3>Subir Cartola Bancaria (PDF o CSV)</h3>
+                <p class="card-sub">Soporta Falabella, Banco de Chile, Santander y BCI (Crédito y Débito) sin duplicados</p>
               </div>
             </div>
             <div class="dropzone" id="settingsDropzone">
-              <input type="file" id="settingsFileInput" accept=".pdf" hidden />
-              <p class="dropzone-title">Arrastra tu PDF aquí o haz clic para seleccionar</p>
-              <p class="dropzone-sub" id="settingsDropzoneSub">Detección automática: Tarjeta CMR (Crédito) o Cuenta
-                Corriente (Débito)</p>
+              <input type="file" id="settingsFileInput" accept=".pdf,.csv" hidden />
+              <p class="dropzone-title">Arrastra tu PDF o CSV aquí o haz clic para seleccionar</p>
+              <p class="dropzone-sub" id="settingsDropzoneSub">Detección automática de banco y cuenta (Crédito o Débito)</p>
             </div>
             <div class="password-row">
               <select id="uploadCreditCardSelect" class="input" title="Tarjeta de crédito destino para cartolas CMR">

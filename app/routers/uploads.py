@@ -11,7 +11,12 @@ from app.categorizer import match_transaction
 from app.db import backup_database, get_conn
 from app.debit_parser import parse_falabella_debit_pdf
 from app.helpers import _resolve_credit_card_id
-from app.parsers import PasswordProtectedPDFError, UnsupportedStatementError, default_registry
+from app.parsers import (
+    ParserError,
+    PasswordProtectedPDFError,
+    UnsupportedStatementError,
+    default_registry,
+)
 from app.pdf_parser import make_dedup_key, parse_falabella_pdf
 from app.projections import resolve_salary_billing_cycle
 from app.schemas import ReceiptDownloadUrlOut, ReceiptOut, UploadDownloadUrlOut
@@ -100,9 +105,18 @@ def _resolve_pdf_parser(
 ):
     if parser_id:
         try:
-            return default_registry.get(parser_id)
+            default_registry.get(parser_id)
         except KeyError as exc:
             raise HTTPException(status_code=400, detail=f"Parser desconocido: {parser_id}") from exc
+        try:
+            return default_registry.detect(
+                content,
+                filename=filename,
+                password=password,
+                parser_id=parser_id,
+            )
+        except UnsupportedStatementError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     try:
         ctx = default_registry.build_context(content, filename=filename, password=password)
@@ -112,7 +126,7 @@ def _resolve_pdf_parser(
             detail="El PDF está protegido con contraseña. Ingresa tu clave (ej. RUT sin puntos ni guion) e intenta nuevamente.",
         ) from exc
 
-    if ctx.pdf_read_error is None:
+    if ctx.file_format == "csv" or ctx.pdf_read_error is None:
         try:
             return default_registry.detect(
                 content,
@@ -127,9 +141,15 @@ def _resolve_pdf_parser(
                 detail="No se reconoció el formato de la cartola. Verifica que corresponda a un banco y formato soportado.",
             ) from exc
 
-    detected = _detect_pdf_account_type(content, password=password)
-    fallback_id = "falabella_debit_checking" if detected == "debit_checking" else "falabella_cmr_credit"
-    return default_registry.get(fallback_id)
+    if ctx.file_format == "pdf" and bank_id in (None, "falabella"):
+        detected = _detect_pdf_account_type(content, password=password)
+        fallback_id = "falabella_debit_checking" if detected == "debit_checking" else "falabella_cmr_credit"
+        return default_registry.get(fallback_id)
+
+    raise HTTPException(
+        status_code=400,
+        detail="No se pudo leer el archivo PDF. Verifica que no esté dañado.",
+    )
 
 
 def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject | None = None) -> dict:
@@ -390,8 +410,9 @@ async def upload_pdf(
     bank_id: str | None = Form(default=None),
     current_user: AuthUser | None = Depends(require_auth),
 ):
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="El archivo debe ser un PDF (.pdf).")
+    lower_name = (file.filename or "").lower().strip()
+    if not lower_name or not (lower_name.endswith(".pdf") or lower_name.endswith(".csv")):
+        raise HTTPException(status_code=400, detail="El archivo debe ser un PDF (.pdf) o CSV (.csv).")
 
     content = await file.read()
     _validate_pdf_or_raise(content)
@@ -415,6 +436,8 @@ async def upload_pdf(
             status_code=400,
             detail="El PDF está protegido con contraseña. Ingresa tu clave (ej. RUT sin puntos ni guion) e intenta nuevamente.",
         ) from exc
+    except ParserError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         msg = str(exc)
         if "password" in msg.lower() or "encrypted" in msg.lower():
@@ -425,7 +448,7 @@ async def upload_pdf(
         prefix = (
             "No se pudo leer el PDF de débito"
             if parser.account_type == "debit_checking"
-            else "No se pudo leer el PDF"
+            else "No se pudo leer el archivo"
         )
         raise HTTPException(status_code=400, detail=f"{prefix}: {msg}") from exc
 
@@ -458,7 +481,7 @@ async def upload_pdf(
     if not statement.transactions:
         raise HTTPException(
             status_code=422,
-            detail="No se detectaron movimientos en el PDF. Verifica que corresponda a Tarjeta CMR o Cuenta Corriente Banco Falabella.",
+            detail="No se detectaron movimientos en la cartola. Verifica que corresponda a un banco y formato soportado (Falabella, Banco de Chile, Santander o BCI).",
         )
 
     backup_database(reason="pre_upload")
