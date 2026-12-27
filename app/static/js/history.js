@@ -273,7 +273,13 @@ export async function loadMonthClosing(month, kpis, forecast = null) {
   const activeForecast = forecast ?? state.dash.data?.month_forecast ?? null;
   const titleEl = document.getElementById("monthClosingTitle");
   if (titleEl) titleEl.textContent = `Cierre de ${fmtMonth(month)} — Pendientes`;
-  const data = await api(`/api/pending-items?month=${encodeURIComponent(month)}`);
+  let data = await api(`/api/pending-items?month=${encodeURIComponent(month)}`);
+  if (data.needs_seed) {
+    try {
+      await api(`/api/pending-items/seed?month=${encodeURIComponent(month)}`, { method: "POST" });
+      data = await api(`/api/pending-items?month=${encodeURIComponent(month)}`);
+    } catch (_) {}
+  }
   const items = data.items || [];
   const payables = items.filter((i) => i.direction === "payable");
   const receivables = items.filter((i) => i.direction === "receivable");

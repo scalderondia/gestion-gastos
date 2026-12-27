@@ -70,6 +70,7 @@ EXPECTED_ROUTES = {
     (("POST",), "/api/pending-items"),
     (("POST",), "/api/pending-items/import-fixed-expenses"),
     (("POST",), "/api/pending-items/import-third-party"),
+    (("POST",), "/api/pending-items/seed"),
     (("POST",), "/api/privacy/purge"),
     (("POST",), "/api/projections/sync-variable-history"),
     (("POST",), "/api/receipts"),

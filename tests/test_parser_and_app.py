@@ -111,7 +111,7 @@ def test_incremental_upload_dedup_and_projections(client: TestClient):
     assert kpis["titular_spent"] == 93589
 
     # Marcar FALABELLA.COM (de diciembre, la más reciente) como Terceros ("TV Familiar") con regla y verificar proyección separada
-    txs = client.get("/api/transactions?month=2026-12").json()
+    txs = client.get("/api/transactions?month=2026-12").json()["items"]
     fal_tx = next(t for t in txs if "FALABELLA.COM" in t["description_raw"])
     patch_res = client.patch(
         f"/api/transactions/{fal_tx['id']}",
@@ -161,7 +161,7 @@ def test_seeded_categories_rules_and_manual_tx(client: TestClient):
     applied = client.post("/api/rules/apply?only_uncategorized=true").json()
     assert applied["updated"] == 1
 
-    txs = client.get("/api/transactions?month=2026-11").json()
+    txs = client.get("/api/transactions?month=2026-11").json()["items"]
     assert txs[0]["category_name"] == "Alimentación"
     assert txs[0]["subcategory_name"] == "Super"
 
@@ -322,7 +322,7 @@ def test_refunds_and_early_payments_affect_summary_and_credit_used(client: TestC
     assert res.status_code == 200
     assert res.json()["inserted_rows"] == 5
 
-    txs = client.get("/api/transactions?month=2026-10").json()
+    txs = client.get("/api/transactions?month=2026-10").json()["items"]
     dev = next(t for t in txs if "DEVOLUCION" in t["description_raw"])
     early = next(t for t in txs if "PAGO ANTICIPADO" in t["description_raw"])
     reg_pay = next(t for t in txs if "PAGO TARJETA CMR" in t["description_raw"])
@@ -389,7 +389,7 @@ def test_amount_range_rules_split_same_merchant(client: TestClient):
         res = client.post("/api/uploads/pdf", files={"file": ("copec.pdf", b"%PDF-1.4", "application/pdf")})
     assert res.status_code == 200
 
-    txs = {t["valor_cuota"]: t for t in client.get("/api/transactions?month=2026-11").json()}
+    txs = {t["valor_cuota"]: t for t in client.get("/api/transactions?month=2026-11").json()["items"]}
     assert txs[3890]["category_name"] == "Comida rápida"
     assert txs[3890]["subcategory_name"] == "Pronto"
     assert txs[35000]["category_name"] == "Auto"
@@ -669,7 +669,7 @@ def test_cmr_pending_star_to_settled_reconciliation_prevents_duplicates(client: 
     assert r1.json()["inserted_rows"] == 6
 
     # Categorizar manualmente dos compras aún pendientes (*)
-    txs1 = client.get("/api/transactions?month=2026-12").json()
+    txs1 = client.get("/api/transactions?month=2026-12").json()["items"]
     superzoo = next(t for t in txs1 if "SUPERZOO" in t["description_raw"])
     teatro = next(t for t in txs1 if "TEATRO CAUPOLICAN" in t["description_raw"])
     assert client.patch(f"/api/transactions/{superzoo['id']}", json={"category_id": masc_cat["id"]}).status_code == 200
@@ -702,7 +702,7 @@ def test_cmr_pending_star_to_settled_reconciliation_prevents_duplicates(client: 
     assert d2["updated_rows"] == 5
     assert d2["skipped_rows"] == 1
 
-    txs2 = client.get("/api/transactions?month=2026-12").json()
+    txs2 = client.get("/api/transactions?month=2026-12").json()["items"]
     assert len(txs2) == 8
 
     # Verificar que se conservaron categorías manuales y se actualizaron descripciones/fechas
@@ -735,7 +735,7 @@ def test_cmr_pending_star_to_settled_reconciliation_prevents_duplicates(client: 
     assert d3["inserted_rows"] == 0
     assert d3["updated_rows"] == 0
     assert d3["skipped_rows"] == 6
-    assert len(client.get("/api/transactions?month=2026-12").json()) == 8
+    assert len(client.get("/api/transactions?month=2026-12").json()["items"]) == 8
 
 
 def test_import_fixed_expenses_pending_items_marks_already_paid(client: TestClient):
@@ -745,6 +745,9 @@ def test_import_fixed_expenses_pending_items_marks_already_paid(client: TestClie
     # Limpiar pending_items precargados y gastos fijos para prueba controlada
     with get_conn() as conn:
         conn.execute("DELETE FROM pending_items")
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('pending_auto_seeded:2026-12', '1')"
+        )
     for fx in client.get("/api/fixed-expenses").json():
         if fx["entry_type"] == "expense":
             client.delete(f"/api/fixed-expenses/{fx['id']}")
@@ -813,7 +816,7 @@ def test_third_party_summary_and_plan_propagation(client: TestClient):
     with patch("app.routers.uploads.parse_falabella_pdf", return_value=parse_falabella_lines(dec_lines)):
         assert client.post("/api/uploads/pdf", files={"file": ("dic.pdf", b"%PDF-1.4", "application/pdf")}).status_code == 200
 
-    dec_txs = client.get("/api/transactions?month=2026-12").json()
+    dec_txs = client.get("/api/transactions?month=2026-12").json()["items"]
     av_final = next(t for t in dec_txs if t["valor_cuota"] == 29245)
     fal_tx = next(t for t in dec_txs if "FALABELLA" in t["description_clean"])
 
@@ -826,7 +829,7 @@ def test_third_party_summary_and_plan_propagation(client: TestClient):
     assert r_patch1.json()["propagated_count"] == 1
 
     # Verificar que la fila de Nov heredó "Familiar"
-    nov_txs = client.get("/api/transactions?month=2026-11").json()
+    nov_txs = client.get("/api/transactions?month=2026-11").json()["items"]
     av_nov = next(t for t in nov_txs if t["valor_cuota"] == 29240)
     assert av_nov["third_party_name"] == "Familiar"
 
@@ -961,7 +964,10 @@ def test_auto_seed_next_month_pending_items_and_grouping(client: TestClient):
             ],
         )
 
-    # Al cargar Resumen, debe sembrar automáticamente Por Pagar y Por Cobrar de next_ym
+    # Al sembrar explícitamente vía POST /api/pending-items/seed (no en GET), crea Por Pagar y Por Cobrar de next_ym
+    seed_res = client.post("/api/pending-items/seed")
+    assert seed_res.status_code == 200
+    assert next_ym in seed_res.json()["seeded_months"]
     summary = client.get("/api/analytics/summary").json()
     assert next_ym in summary["available_months"]
 
@@ -1053,12 +1059,12 @@ def test_audit_regression_fixes_dedup_networth_filters_and_rules(client: TestCli
 
     # Verificar filtros GET /api/transactions con ahorro_inversion y traspaso_propio (antes daba 422)
     r_sav = client.get("/api/transactions?tx_type=ahorro_inversion")
-    assert r_sav.status_code == 200 and len(r_sav.json()) == 1
+    assert r_sav.status_code == 200 and len(r_sav.json()["items"]) == 1
     r_self = client.get("/api/transactions?tx_type=traspaso_propio")
-    assert r_self.status_code == 200 and len(r_self.json()) == 1
+    assert r_self.status_code == 200 and len(r_self.json()["items"]) == 1
 
     # Verificar PATCH transaction: cambiar solo exclude_from_summary preserva categorized_by='rule'; cambiar a traspaso_propio limpia category_id
-    alim_tx = next(t for t in client.get(f"/api/transactions?month={prev_ym}").json() if t["description_clean"] == "JUMBO")
+    alim_tx = next(t for t in client.get(f"/api/transactions?month={prev_ym}").json()["items"] if t["description_clean"] == "JUMBO")
     p_excl = client.patch(f"/api/transactions/{alim_tx['id']}", json={"exclude_from_summary": True}).json()["transaction"]
     assert p_excl["categorized_by"] == "rule"
     p_self = client.patch(f"/api/transactions/{alim_tx['id']}", json={"tx_type": "traspaso_propio"}).json()["transaction"]
@@ -1105,7 +1111,7 @@ def test_audit_regression_fixes_dedup_networth_filters_and_rules(client: TestCli
         up_res = client.post("/api/uploads/pdf/debit", files={"file": ("deb_trf.pdf", b"%PDF-1.4", "application/pdf")})
     assert up_res.status_code == 200
     assert up_res.json()["uncategorized_new"] == 1
-    trf_rows = [t for t in client.get(f"/api/transactions?month={cur_ym}&account_type=debit_checking").json() if t["dedup_key"] == "deb_unmatched_trf"]
+    trf_rows = [t for t in client.get(f"/api/transactions?month={cur_ym}&account_type=debit_checking").json()["items"] if t["dedup_key"] == "deb_unmatched_trf"]
     assert len(trf_rows) == 1 and trf_rows[0]["categorized_by"] == "uncategorized"
 
     # Verificar que en un mes futuro sin PDF CMR cargado aún, summary expone cuotas CMR proyectadas
@@ -1282,7 +1288,7 @@ def test_cmr_pending_reconciliation_handles_preauth_amount_adjustments(client: T
     assert r1.json()["inserted_rows"] == 4
 
     # Categorizar manualmente el Uber de $16.498 para verificar que se conserva la categoría al actualizar monto
-    txs1 = client.get("/api/transactions?month=2026-12").json()
+    txs1 = client.get("/api/transactions?month=2026-12").json()["items"]
     uber_big = next(t for t in txs1 if t["monto"] == 16498)
     assert client.patch(f"/api/transactions/{uber_big['id']}", json={"category_id": trans_cat["id"]}).status_code == 200
 
@@ -1312,7 +1318,7 @@ def test_cmr_pending_reconciliation_handles_preauth_amount_adjustments(client: T
     assert d2["inserted_rows"] == 2
     assert d2["skipped_rows"] == 0
 
-    txs2 = client.get("/api/transactions?month=2026-12").json()
+    txs2 = client.get("/api/transactions?month=2026-12").json()["items"]
     assert len(txs2) == 6
 
     uber_after = next(t for t in txs2 if t["id"] == uber_big["id"])
@@ -1339,7 +1345,7 @@ def test_cmr_pending_reconciliation_handles_preauth_amount_adjustments(client: T
     assert d3["inserted_rows"] == 0
     assert d3["updated_rows"] == 0
     assert d3["skipped_rows"] == 4
-    assert len(client.get("/api/transactions?month=2026-12").json()) == 6
+    assert len(client.get("/api/transactions?month=2026-12").json()["items"]) == 6
 
 
 def test_budget_inclusion_metadata_and_transactions_scope_filter(client: TestClient):
@@ -1426,13 +1432,13 @@ def test_budget_inclusion_metadata_and_transactions_scope_filter(client: TestCli
     assert sub_by_name["Dentista"]["spent_installments"] == 30000
 
     # Verificar /api/transactions con budget_scope
-    tx_in = client.get(f"/api/transactions?month=2026-12&category_id={salud['id']}&budget_scope=in_budget").json()
+    tx_in = client.get(f"/api/transactions?month=2026-12&category_id={salud['id']}&budget_scope=in_budget").json()["items"]
     assert len(tx_in) == 1
     assert tx_in[0]["description_clean"] == "CRUZ VERDE TEST"
     assert tx_in[0]["in_budget"] is True
     assert tx_in[0]["budget_exclusion_reason"] is None
 
-    tx_out = client.get(f"/api/transactions?month=2026-12&category_id={salud['id']}&budget_scope=out_budget").json()
+    tx_out = client.get(f"/api/transactions?month=2026-12&category_id={salud['id']}&budget_scope=out_budget").json()["items"]
     assert len(tx_out) == 2
     reasons = {t["description_clean"]: t["budget_exclusion_reason"] for t in tx_out}
     assert reasons == {
@@ -1493,7 +1499,7 @@ def test_cmr_disappeared_pending_preauth_is_cleaned_up_on_reupload(client: TestC
     assert d2["skipped_rows"] == 1
     assert d2["deleted_rows"] == 1
 
-    txs = client.get("/api/transactions?month=2026-12").json()
+    txs = client.get("/api/transactions?month=2026-12").json()["items"]
     raw_descs = {t["description_raw"] for t in txs}
     assert "COMPRA DLUberRides*" not in raw_descs
     assert raw_descs == {"COMPRA UNIMARC CENTRO", "COMPRA COPEC VITACURA*", "GASTO MANUAL*"}
@@ -1546,7 +1552,7 @@ def test_debit_upload_normalizes_negative_amount_and_dedups(client, tmp_path):
     d1 = r1.json()
     assert d1["inserted_rows"] == 1
 
-    txs = client.get("/api/transactions?month=2026-12").json()
+    txs = client.get("/api/transactions?month=2026-12").json()["items"]
     assert len(txs) == 1
     assert txs[0]["monto"] == 69109
     assert txs[0]["valor_cuota"] == 69109

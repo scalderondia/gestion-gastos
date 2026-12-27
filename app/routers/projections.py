@@ -84,14 +84,19 @@ def list_pending_items(
     current_ym = _dt.now().strftime("%Y-%m")
     next_ym = add_months(current_ym, 1)
     with runtime_conn(tenant_id) as conn:
-        if ym in (current_ym, next_ym):
-            has_tx = conn.execute("SELECT 1 FROM transactions LIMIT 1").fetchone() is not None
-            if has_tx:
-                ensure_month_pending_items_seeded(conn, ym)
         rows = conn.execute(
             "SELECT * FROM pending_items WHERE month = ? ORDER BY amount DESC, id ASC",
             (ym,),
         ).fetchall()
+        needs_seed = False
+        if ym in (current_ym, next_ym) and not rows:
+            has_tx = conn.execute("SELECT 1 FROM transactions LIMIT 1").fetchone() is not None
+            if has_tx:
+                already_seeded = conn.execute(
+                    "SELECT 1 FROM app_settings WHERE key = ?",
+                    (f"pending_auto_seeded:{ym}",),
+                ).fetchone()
+                needs_seed = already_seeded is None
         carryover_rows = []
         if ym <= current_ym:
             carryover_rows = conn.execute(
@@ -133,11 +138,35 @@ def list_pending_items(
     return {
         "month": ym,
         "items": items,
+        "needs_seed": needs_seed,
         "payable_total": payable_total,
         "receivable_total": receivable_total,
         "carryover_payable_total": carryover_payable_total,
         "carryover_receivable_total": carryover_receivable_total,
     }
+
+
+@router.post("/api/pending-items/seed")
+def seed_pending_items(
+    month: str | None = Query(default=None),
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    """Siembra de forma idempotente los pendientes auto-generados para el mes indicado o [actual, siguiente]."""
+    current_ym = _dt.now().strftime("%Y-%m")
+    next_ym = add_months(current_ym, 1)
+    with runtime_conn(tenant_id) as conn:
+        if month is not None and month.strip():
+            target_months = [month.strip()]
+            seeded_months = [m for m in target_months if ensure_month_pending_items_seeded(conn, m)]
+        else:
+            target_months = [current_ym, next_ym]
+            has_tx = conn.execute("SELECT 1 FROM transactions LIMIT 1").fetchone() is not None
+            seeded_months = (
+                [m for m in target_months if ensure_month_pending_items_seeded(conn, m)]
+                if has_tx
+                else []
+            )
+    return {"seeded_months": seeded_months, "months": target_months}
 
 
 @router.post("/api/pending-items")

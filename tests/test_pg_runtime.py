@@ -196,7 +196,7 @@ def test_pg_multi_tenant_isolation_and_anti_idor(pg_app_client):
     h_b = {"X-CSRF-Token": csrf_b}
 
     assert client.get("/api/credit-cards").json() == []
-    assert client.get("/api/transactions").json() == []
+    assert client.get("/api/transactions").json()["items"] == []
 
     # Anti-IDOR checks
     assert client.patch(f"/api/credit-cards/{card_a_id}", json={"name": "Hacked"}, headers=h_b).status_code == 404

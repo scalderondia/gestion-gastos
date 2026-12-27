@@ -1,17 +1,17 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime as _dt
 import hashlib
 import logging
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 
 from app.auth import AuthUser, require_auth
-from app.categorizer import match_transaction
+from app.categorizer import load_ordered_rules, match_transaction
 from app.db import backup_database
 from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.debit_parser import parse_falabella_debit_pdf
-from app.helpers import _resolve_credit_card_id
+from app.helpers import _resolve_credit_card_id, ensure_month_pending_items_seeded
 from app.parsers import (
     ParserError,
     PasswordProtectedPDFError,
@@ -21,7 +21,7 @@ from app.parsers import (
 from app.pdf_parser import make_dedup_key, parse_falabella_pdf
 from app.pg import is_postgres_enabled
 from app.utils import make_legacy_signed_debit_dedup_key
-from app.projections import resolve_salary_billing_cycle
+from app.projections import add_months, resolve_salary_billing_cycle
 from app.schemas import ReceiptDownloadUrlOut, ReceiptOut, UploadDownloadUrlOut
 from app.storage import (
     StorageError,
@@ -182,6 +182,7 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
 
     inserted_rows = skipped_rows = uncategorized_new = 0
     new_items: list[dict] = []
+    rules = load_ordered_rules(conn)
 
     for tx in statement.transactions:
         norm_monto = abs(int(tx.monto or 0))
@@ -228,7 +229,9 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
             skipped_rows += 1
             continue
 
-        match = match_transaction(conn, tx.description_raw, tx.description_clean, "Titular", norm_monto)
+        match = match_transaction(
+            conn, tx.description_raw, tx.description_clean, "Titular", norm_monto, rules=rules
+        )
         if match.categorized_by != "uncategorized":
             tx_type = match.tx_type
             cat_id = match.category_id
@@ -277,6 +280,10 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
         "UPDATE uploads SET inserted_rows=?, skipped_rows=? WHERE id=?",
         (inserted_rows, skipped_rows, upload_id),
     )
+    if inserted_rows > 0:
+        current_ym = _dt.now().strftime("%Y-%m")
+        ensure_month_pending_items_seeded(conn, current_ym)
+        ensure_month_pending_items_seeded(conn, add_months(current_ym, 1))
 
     return {
         "upload_id": upload_id,
@@ -599,6 +606,7 @@ async def upload_pdf(
             # compras ya registradas con compras nuevas similares en fechas cercanas.
             consumed_db_ids: set[int] = set()
             unmatched_txs = []
+            rules = load_ordered_rules(conn)
 
             for tx in statement.transactions:
                 card_dedup_key = _card_dedup_key(tx)
@@ -685,6 +693,7 @@ async def upload_pdf(
                         incoming_tx.description_clean,
                         incoming_tx.titular_adicional,
                         incoming_tx.valor_cuota,
+                        rules=rules,
                     )
                     conn.execute(
                         """
@@ -970,6 +979,7 @@ async def upload_pdf(
                         tx.description_clean,
                         tx.titular_adicional,
                         tx.valor_cuota,
+                        rules=rules,
                     )
                     tx_type_val = match.tx_type
                     cat_id_val = match.category_id
@@ -1047,6 +1057,10 @@ async def upload_pdf(
                 """,
                 (inserted_rows, updated_rows, skipped_rows, upload_id),
             )
+            if inserted_rows > 0 or updated_rows > 0:
+                current_ym = _dt.now().strftime("%Y-%m")
+                ensure_month_pending_items_seeded(conn, current_ym)
+                ensure_month_pending_items_seeded(conn, add_months(current_ym, 1))
 
     except Exception:
         _cleanup_r2_orphan(stored)
