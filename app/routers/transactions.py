@@ -99,6 +99,7 @@ def list_transactions(
     subcategory_id: str | None = None,
     only_uncategorized: bool = False,
     budget_scope: Literal["all", "in_budget", "out_budget"] = "all",
+    upload_id: int | None = None,
     search: str | None = None,
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -137,6 +138,9 @@ def list_transactions(
             params.append(int(subcategory_id))
     if only_uncategorized:
         clauses.append("t.categorized_by = 'uncategorized'")
+    if upload_id is not None:
+        clauses.append("t.upload_id = ?")
+        params.append(upload_id)
     if search and search.strip():
         q = f"%{search.strip()}%"
         clauses.append(

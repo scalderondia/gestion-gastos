@@ -10,7 +10,7 @@ import { wirePrivacyControls } from "./privacy.js";
 import { loadProjections } from "./projections.js";
 import { loadRules, renderRulesTable, toggleEditRuleFields } from "./rules.js";
 import { loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter } from "./selects.js";
-import { loadSettings, openCreditCardModal, renderCategoriesManager, renderCreditCardsManager, wireDropzone } from "./settings.js";
+import { handleUploadCardReassign, handleUploadDownload, handleUploadRollback, loadSettings, openCreditCardModal, renderCategoriesManager, renderCreditCardsManager, viewUploadTransactions, wireDropzone } from "./settings.js";
 import { PREF_KEYS, historyNav, readPref, resetSessionState, state, writePref } from "./state.js";
 import { loadTransactions, renderTransactionsTable, toggleModalFields } from "./transactions.js";
 import { api, toast } from "./utils.js";
@@ -645,6 +645,21 @@ async function init() {
   document.getElementById("creditCardModal")?.addEventListener("click", (e) => {
     if (e.target.id === "creditCardModal") closeModal("creditCardModal");
   });
+
+  // Upload detail, reassign & rollback modal
+  document.getElementById("closeUploadDetailModal")?.addEventListener("click", () => closeModal("uploadDetailModal"));
+  document.getElementById("cancelUploadDetailModal")?.addEventListener("click", () => closeModal("uploadDetailModal"));
+  document.getElementById("uploadDetailModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "uploadDetailModal") closeModal("uploadDetailModal");
+  });
+  document.getElementById("uploadRollbackConfirmCheck")?.addEventListener("change", (e) => {
+    const btn = document.getElementById("uploadRollbackBtn");
+    if (btn) btn.disabled = !e.target.checked;
+  });
+  document.getElementById("uploadReassignBtn")?.addEventListener("click", handleUploadCardReassign);
+  document.getElementById("uploadRollbackBtn")?.addEventListener("click", handleUploadRollback);
+  document.getElementById("uploadDownloadPdfBtn")?.addEventListener("click", handleUploadDownload);
+  document.getElementById("uploadViewTxBtn")?.addEventListener("click", viewUploadTransactions);
   document.getElementById("ccColorPresets")?.querySelectorAll(".cc-color-swatch").forEach((btn) => {
     btn.addEventListener("click", () => {
       const colorInp = document.getElementById("ccColor");

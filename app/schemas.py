@@ -344,3 +344,73 @@ class OnboardingCompleteRequest(BaseModel):
                 raise ValueError("El nombre del espacio no puede estar vacío.")
             return stripped
         return v
+
+
+class UploadCardReassignRequest(BaseModel):
+    credit_card_id: int
+
+
+class UploadTransactionItemOut(BaseModel):
+    id: int
+    purchase_date: str
+    billing_cycle: str
+    description_clean: str
+    monto: int
+    valor_cuota: int
+    cuotas_pendientes: int = 0
+    tx_type: str
+    category_name: str | None = None
+    subcategory_name: str | None = None
+    categorized_by: str
+    exclude_from_summary: int = 0
+    credit_card_id: int | None = None
+    is_manual_edited: bool = False
+
+
+class UploadDetailOut(BaseModel):
+    id: int
+    filename: str
+    account_type: str
+    statement_date: str | None = None
+    next_billing_date: str | None = None
+    billing_cycle: str | None = None
+    card_last4: str | None = None
+    account_number: str | None = None
+    saldo_disponible: int | None = None
+    credit_card_id: int | None = None
+    credit_card_name: str | None = None
+    credit_card_color: str | None = None
+    credit_card_last4: str | None = None
+    total_rows: int = 0
+    inserted_rows: int = 0
+    updated_rows: int = 0
+    skipped_rows: int = 0
+    uploaded_at: str
+    stored_in_r2: bool = False
+    linked_transactions_count: int = 0
+    manual_edited_count: int = 0
+    uncategorized_count: int = 0
+    receipts_count: int = 0
+    total_monto: int = 0
+    total_valor_cuota: int = 0
+    min_date: str | None = None
+    max_date: str | None = None
+    can_reassign_card: bool = False
+    transactions: list[UploadTransactionItemOut] = Field(default_factory=list)
+
+
+class UploadCardReassignOut(BaseModel):
+    upload_id: int
+    previous_credit_card_id: int | None = None
+    credit_card_id: int
+    credit_card_name: str
+    updated_transactions: int
+
+
+class UploadRollbackOut(BaseModel):
+    deleted: bool = True
+    upload_id: int
+    filename: str
+    deleted_transactions: int
+    detached_receipts: int
+    r2_deleted: bool = False

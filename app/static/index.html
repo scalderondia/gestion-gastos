@@ -725,11 +725,12 @@
                 <thead>
                   <tr>
                     <th>Archivo</th>
-                    <th>Cuenta</th>
+                    <th>Cuenta / Tarjeta</th>
                     <th>Ciclo</th>
                     <th class="num">Leídos</th>
                     <th class="num">Nuevos</th>
                     <th class="num">Omitidos</th>
+                    <th class="col-actions" style="text-align:right">Acciones</th>
                   </tr>
                 </thead>
                 <tbody id="uploadsHistoryBody"></tbody>
@@ -1400,6 +1401,56 @@
           <button type="submit" id="confirmPurgeBtn" class="btn btn-danger" disabled>Eliminar permanentemente</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <div id="uploadDetailModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <div>
+          <h3 id="uploadDetailTitle">Detalle de cartola</h3>
+          <p id="uploadDetailSub" class="card-sub" style="margin:2px 0 0;"></p>
+        </div>
+        <button type="button" class="icon-btn" id="closeUploadDetailModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="uploadDetailId" />
+        <div id="uploadDetailMeta" class="upload-detail-meta"></div>
+        <div id="uploadDetailKpis" class="upload-detail-kpis"></div>
+
+        <div id="uploadReassignBox" class="upload-detail-section hidden">
+          <label for="uploadReassignCardSelect">Reasignar tarjeta de crédito</label>
+          <div class="upload-reassign-row">
+            <select id="uploadReassignCardSelect" class="input"></select>
+            <button type="button" id="uploadReassignBtn" class="btn btn-secondary">Reasignar tarjeta</button>
+          </div>
+          <p class="card-sub" style="margin:4px 0 0;">Actualiza la tarjeta asociada y recalcula la deduplicación de sus movimientos.</p>
+        </div>
+
+        <div class="upload-detail-section">
+          <div class="upload-section-head">
+            <strong>Movimientos vinculados</strong>
+            <div class="upload-section-actions">
+              <button type="button" id="uploadDownloadPdfBtn" class="btn btn-secondary btn-sm hidden">Descargar PDF</button>
+              <button type="button" id="uploadViewTxBtn" class="btn btn-secondary btn-sm">Ver en Movimientos</button>
+            </div>
+          </div>
+          <div id="uploadDetailTxList" class="upload-detail-tx-list"></div>
+        </div>
+
+        <div class="danger-zone upload-danger-box">
+          <h4>Revertir carga (Rollback)</h4>
+          <p id="uploadRollbackImpact" class="upload-rollback-impact"></p>
+          <label class="upload-confirm-label">
+            <input type="checkbox" id="uploadRollbackConfirmCheck" />
+            <span>Entiendo que se eliminarán los movimientos asociados a esta cartola.</span>
+          </label>
+          <div class="modal-footer" style="margin-top:8px;">
+            <button type="button" class="btn btn-secondary" id="cancelUploadDetailModal">Cerrar</button>
+            <button type="button" class="btn btn-danger" id="uploadRollbackBtn" disabled>Revertir carga</button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
