@@ -159,6 +159,12 @@ async function init() {
   // Transactions filters
   document.getElementById("txMonthSelect").addEventListener("change", (e) => {
     state.txFilters.month = e.target.value;
+    state.txFilters.months = null;
+    replaceHistoryState();
+    loadTransactions();
+  });
+  document.getElementById("txMonthsScopeClearBtn")?.addEventListener("click", () => {
+    state.txFilters.months = null;
     replaceHistoryState();
     loadTransactions();
   });

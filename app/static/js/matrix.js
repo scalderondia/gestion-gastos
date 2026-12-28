@@ -443,9 +443,14 @@ export function renderCategoryAverages(matrix) {
   const closedMonths = matrix?.closed_months || matrix?.months || [];
   const allRows = matrix?.rows || [];
   if (closedMonths.length === 0 || allRows.length === 0) {
+    if (subEl && closedMonths.length === 0) {
+      subEl.textContent = "Selecciona al menos un mes arriba para calcular el promedio.";
+    }
     if (filterBarEl) filterBarEl.innerHTML = "";
     if (summaryEl) summaryEl.innerHTML = "";
-    container.innerHTML = `<p class="card-sub">No hay meses cerrados suficientes para calcular promedios.</p>`;
+    container.innerHTML = closedMonths.length === 0
+      ? `<p class="card-sub">Selecciona al menos un mes elegible arriba para calcular promedios.</p>`
+      : `<p class="card-sub">No hay gastos registrados en los meses seleccionados.</p>`;
     return;
   }
 
@@ -606,7 +611,8 @@ export function renderCategoryAverages(matrix) {
               })
               .join("")}</div>`
           : `<p class="card-sub" style="margin:0;">Sin desglose de subcategorías.</p>`;
-        subsHtml = `<div class="subcat-breakdown">${chipsHtml}</div>`;
+        const actionHtml = `<div class="budget-row-actions"><button type="button" class="btn btn-secondary btn-sm avg-cat-drill-btn" data-cat-key="${catKey}">Ver todos los movimientos →</button></div>`;
+        subsHtml = `<div class="subcat-breakdown">${chipsHtml}${actionHtml}</div>`;
       }
 
       return `
@@ -639,6 +645,8 @@ export function renderCategoryAverages(matrix) {
     });
   });
 
+  const drillMonths = closedMonths.length > 0 ? [...closedMonths] : null;
+
   container.querySelectorAll(".avg-subcat-chip").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -646,9 +654,25 @@ export function renderCategoryAverages(matrix) {
       const subKey = btn.dataset.subKey;
       drillDownToTransactions({
         month: "all",
+        months: drillMonths,
         txType: "gasto",
         categoryId: catKey,
         subcategoryId: catKey === "none" ? "" : subKey,
+        onlyUncat: catKey === "none",
+      });
+    });
+  });
+
+  container.querySelectorAll(".avg-cat-drill-btn").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const catKey = btn.dataset.catKey;
+      drillDownToTransactions({
+        month: "all",
+        months: drillMonths,
+        txType: "gasto",
+        categoryId: catKey,
+        subcategoryId: "",
         onlyUncat: catKey === "none",
       });
     });

@@ -446,7 +446,7 @@ export function switchTab(tabName, opts = {}) {
   });
 
   if (tabName === "transactions") {
-    if (!opts.fromHistory && state.txFilters.month === "all" && state.dash.month && state.dash.month !== "latest") {
+    if (!opts.fromHistory && !opts.fromDash && state.txFilters.month === "all" && state.dash.month && state.dash.month !== "latest") {
       state.txFilters.month = state.dash.month;
       const txMonthSel = document.getElementById("txMonthSelect");
       if (txMonthSel) txMonthSel.value = state.dash.month;
@@ -468,9 +468,10 @@ export function switchTab(tabName, opts = {}) {
   if (tabName === "settings") loadSettings();
 }
 
-export function drillDownToTransactions({ month = null, txType = "gasto", categoryId = "", subcategoryId = "", budgetScope = "all", onlyUncat = false, uploadId = null } = {}) {
+export function drillDownToTransactions({ month = null, months = null, txType = "gasto", categoryId = "", subcategoryId = "", budgetScope = "all", onlyUncat = false, uploadId = null } = {}) {
   state.returnTab = state.tab === "history" ? "history" : "dashboard";
-  state.txFilters.month = uploadId ? "all" : (month || state.dash.month || "all");
+  state.txFilters.months = !uploadId && Array.isArray(months) && months.length > 0 ? [...months] : null;
+  state.txFilters.month = uploadId ? "all" : (state.txFilters.months ? "all" : (month || state.dash.month || "all"));
   state.txFilters.accountType = uploadId ? "all" : (state.dash.accountType || "all");
   state.txFilters.creditCardId = uploadId ? "all" : (state.dash.creditCardId || "all");
   state.txFilters.titular = uploadId ? "all" : (state.dash.titular || "all");

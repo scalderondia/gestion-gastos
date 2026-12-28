@@ -2,7 +2,7 @@ import { loadDashboard, updateUncategorizedBadge } from "./dashboard.js";
 import { closeModal, openModal } from "./navigation.js";
 import { getSubcategories, syncSubcategorySelect } from "./selects.js";
 import { state } from "./state.js";
-import { api, beginRequest, esc, fmtCLP, isAbortError, suggestPattern, toast } from "./utils.js";
+import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, suggestPattern, toast } from "./utils.js";
 
 export function distributeEqualSplit(totalAmount, count) {
   const total = Math.abs(Math.round(Number(totalAmount) || 0));
@@ -57,6 +57,7 @@ export async function loadTransactions({ append = false } = {}) {
   const limit = pag.limit || 100;
   const offset = append ? pag.offset : 0;
   const f = state.txFilters;
+  updateTxMonthsScopeBadge();
   const qs = new URLSearchParams({
     month: f.month || "all",
     month_mode: state.dash.monthMode,
@@ -68,6 +69,7 @@ export async function loadTransactions({ append = false } = {}) {
     limit: String(limit),
     offset: String(offset),
   });
+  if (Array.isArray(f.months) && f.months.length > 0) qs.set("months", f.months.join(","));
   if (f.categoryId) qs.set("category_id", f.categoryId);
   if (f.subcategoryId) qs.set("subcategory_id", f.subcategoryId);
   if (f.creditCardId && f.creditCardId !== "all") qs.set("credit_card_id", f.creditCardId);
@@ -119,6 +121,24 @@ export async function loadTransactions({ append = false } = {}) {
   } else {
     renderTransactionsTable(state.transactions);
     if (scrollBox) scrollBox.scrollTop = prevScrollTop;
+  }
+}
+
+export function updateTxMonthsScopeBadge() {
+  const badge = document.getElementById("txMonthsScopeBadge");
+  const textEl = document.getElementById("txMonthsScopeText");
+  if (!badge) return;
+  const months = state.txFilters?.months;
+  if (Array.isArray(months) && months.length > 0) {
+    badge.classList.remove("hidden");
+    if (textEl) {
+      textEl.textContent = months.length <= 4
+        ? `Meses: ${months.map(fmtMonth).join(", ")}`
+        : `Meses elegidos: ${months.length}`;
+    }
+  } else {
+    badge.classList.add("hidden");
+    if (textEl) textEl.textContent = "";
   }
 }
 
