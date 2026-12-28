@@ -1,18 +1,28 @@
 import { loadBillingSection } from "./billing.js";
 import { loadDashboard } from "./dashboard.js";
-import { openModal } from "./navigation.js";
+import { closeModal, drillDownToTransactions, openModal } from "./navigation.js";
 import { loadWorkspace } from "./onboarding.js";
 import { loadCategories, loadCreditCards } from "./selects.js";
 import { state } from "./state.js";
-import { api, esc, fmtCLP, fmtMonth, safeColor, toast } from "./utils.js";
+import { loadTransactions } from "./transactions.js";
+import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, safeColor, toast } from "./utils.js";
 
 export async function loadSettings() {
+  const { signal, isCurrent, release } = beginRequest("settings");
   let uploads, settings;
   try {
-    [uploads, settings] = await Promise.all([api("/api/uploads"), api("/api/settings"), loadWorkspace()]);
+    [uploads, settings] = await Promise.all([
+      api("/api/uploads", { signal }),
+      api("/api/settings", { signal }),
+      loadWorkspace({ signal }),
+    ]);
+    if (!isCurrent()) return;
   } catch (err) {
+    if (isAbortError(err)) return;
     toast(err.message || "Error al cargar configuración", true);
     return;
+  } finally {
+    release();
   }
   const limitInp = document.getElementById("cmrLimitInput");
   if (limitInp) limitInp.value = settings.cmr_credit_limit || "";
@@ -24,23 +34,39 @@ export async function loadSettings() {
   if (finInp) finInp.value = settings.investment_balance_fintual ?? 0;
   const tbody = document.getElementById("uploadsHistoryBody");
   tbody.innerHTML = uploads.length === 0
-    ? `<tr><td colspan="6" style="text-align:center;color:#64748b">Aún no subes archivos.</td></tr>`
+    ? `<tr><td colspan="7" style="text-align:center;color:#64748b">Aún no subes archivos.</td></tr>`
     : uploads
-        .map(
-          (u) => `
-        <tr>
+        .map((u) => {
+          const isDebit = u.account_type === "debit_checking";
+          const acctBadge = isDebit
+            ? `<span class="pill pill-ok">Débito</span>`
+            : u.credit_card_name
+              ? `<span class="card-badge" style="--card-color:${esc(safeColor(u.credit_card_color, "#ef4444"))}"><span class="card-badge-dot"></span>${esc(u.credit_card_name)}</span>`
+              : `<span class="pill pill-info">CMR</span>`;
+          return `
+        <tr data-upload-id="${u.id}">
           <td data-label="Archivo"><strong>${esc(u.filename)}</strong></td>
-          <td data-label="Cuenta"><span class="pill ${u.account_type === "debit_checking" ? "pill-ok" : "pill-info"}">${u.account_type === "debit_checking" ? "Débito" : "CMR"}</span></td>
+          <td data-label="Cuenta / Tarjeta">${acctBadge}</td>
           <td data-label="Ciclo">${fmtMonth(u.billing_cycle)}</td>
-          <td class="num" data-label="Leídos">${u.total_rows}</td>
+          <td class="num" data-label="Leídos">${u.total_rows} <span style="color:#64748b;font-size:11px;">(${u.current_tx_count ?? u.inserted_rows} act.)</span></td>
           <td class="num" data-label="Nuevos" style="color:#047857;font-weight:700">+${u.inserted_rows}</td>
           <td class="num" data-label="Omitidos" style="color:#64748b">${u.skipped_rows}</td>
+          <td class="col-actions" style="text-align:right;white-space:nowrap;">
+            <button type="button" class="btn btn-secondary btn-sm btn-manage-upload" data-upload-id="${u.id}">Gestionar</button>
+          </td>
         </tr>
-      `
-        )
+      `;
+        })
         .join("");
 
+  if (signal.aborted) return;
+  tbody.querySelectorAll(".btn-manage-upload").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openUploadDetailModal(Number(btn.dataset.uploadId));
+    });
+  });
   await loadCreditCards();
+  if (signal.aborted) return;
   renderCreditCardsManager();
   renderCategoriesManager();
   await loadBillingSection();
@@ -288,6 +314,172 @@ export function wireDropzone(zoneId, inputId) {
     zone.classList.remove("dragover");
     if (e.dataTransfer.files[0]) handlePdfUpload(e.dataTransfer.files[0]);
   });
+}
+
+/* ---------------- Upload Detail, Reassign & Rollback ---------------- */
+
+let activeUploadDetail = null;
+
+export async function openUploadDetailModal(uploadId) {
+  try {
+    const detail = await api(`/api/uploads/${uploadId}`);
+    activeUploadDetail = detail;
+    renderUploadDetailModal(detail);
+    openModal("uploadDetailModal");
+  } catch (err) {
+    toast(err.message || "Error al cargar detalle de la cartola", true);
+  }
+}
+
+export function renderUploadDetailModal(detail) {
+  document.getElementById("uploadDetailId").value = String(detail.id);
+  document.getElementById("uploadDetailTitle").textContent = detail.filename;
+  const subParts = [
+    detail.account_type === "debit_checking" ? "Cuenta Corriente / Débito" : "Tarjeta de Crédito",
+    detail.billing_cycle ? `Ciclo ${fmtMonth(detail.billing_cycle)}` : null,
+    detail.uploaded_at ? `Subido ${detail.uploaded_at.slice(0, 10)}` : null,
+  ].filter(Boolean);
+  document.getElementById("uploadDetailSub").textContent = subParts.join(" · ");
+
+  const cardBadge = detail.credit_card_name
+    ? `<span class="card-badge" style="--card-color:${esc(safeColor(detail.credit_card_color, "#ef4444"))}"><span class="card-badge-dot"></span>${esc(detail.credit_card_name)}</span>`
+    : detail.account_type === "debit_checking"
+      ? `<span class="pill pill-ok">Débito</span>`
+      : `<span class="pill pill-info">CMR (sin tarjeta)</span>`;
+
+  document.getElementById("uploadDetailMeta").innerHTML = `
+    ${cardBadge}
+    ${detail.min_date && detail.max_date ? `<span class="pill">Rango: ${esc(detail.min_date)} → ${esc(detail.max_date)}</span>` : ""}
+    ${detail.stored_in_r2 ? `<span class="pill pill-ok">Respaldo PDF en R2</span>` : ""}
+  `;
+
+  document.getElementById("uploadDetailKpis").innerHTML = `
+    <div class="upload-kpi-box"><span>Leídos PDF</span><strong>${detail.total_rows}</strong></div>
+    <div class="upload-kpi-box"><span>Nuevos</span><strong style="color:#047857">+${detail.inserted_rows}</strong></div>
+    <div class="upload-kpi-box"><span>Omitidos</span><strong>${detail.skipped_rows}</strong></div>
+    <div class="upload-kpi-box"><span>Activos en BD</span><strong>${detail.linked_transactions_count}</strong></div>
+    <div class="upload-kpi-box"><span>Total cuota</span><strong>${fmtCLP(detail.total_valor_cuota)}</strong></div>
+  `;
+
+  const reassignBox = document.getElementById("uploadReassignBox");
+  const cardSel = document.getElementById("uploadReassignCardSelect");
+  if (detail.can_reassign_card && (state.creditCards || []).length > 0) {
+    reassignBox.classList.remove("hidden");
+    cardSel.innerHTML = (state.creditCards || [])
+      .map(
+        (c) =>
+          `<option value="${c.id}" ${c.id === detail.credit_card_id ? "selected" : ""}>${esc(c.name)}${c.last4 ? ` (•••• ${esc(c.last4)})` : ""}</option>`
+      )
+      .join("");
+  } else {
+    reassignBox.classList.add("hidden");
+  }
+
+  const dlBtn = document.getElementById("uploadDownloadPdfBtn");
+  dlBtn.classList.toggle("hidden", !detail.stored_in_r2);
+
+  const txListEl = document.getElementById("uploadDetailTxList");
+  if (!detail.transactions || detail.transactions.length === 0) {
+    txListEl.innerHTML = `<p style="color:#64748b;font-size:13px;margin:8px 0;">No hay movimientos vinculados actualmente a esta cartola.</p>`;
+  } else {
+    txListEl.innerHTML = detail.transactions
+      .map(
+        (tx) => `
+        <div class="upload-tx-row">
+          <div class="upload-tx-main">
+            <span class="upload-tx-date">${esc(tx.purchase_date)}</span>
+            <strong class="upload-tx-desc">${esc(tx.description_clean)}</strong>
+            ${tx.is_manual_edited ? `<span class="pill pill-warn" title="Editado manualmente">Editado</span>` : ""}
+          </div>
+          <div class="upload-tx-right">
+            <span class="upload-tx-cat">${esc(tx.category_name || "Sin categoría")}</span>
+            <strong class="num">${fmtCLP(tx.valor_cuota)}</strong>
+          </div>
+        </div>
+      `
+      )
+      .join("");
+  }
+
+  const impactParts = [
+    `Se eliminarán <strong>${detail.linked_transactions_count}</strong> movimiento(s) vinculado(s).`,
+  ];
+  if (detail.manual_edited_count > 0) {
+    impactParts.push(
+      `<span class="danger-warning-text">Atención: ${detail.manual_edited_count} movimiento(s) tienen ediciones manuales que se perderán.</span>`
+    );
+  }
+  if (detail.receipts_count > 0) {
+    impactParts.push(
+      `${detail.receipts_count} comprobante(s) adjunto(s) se conservarán desvinculados.`
+    );
+  }
+  document.getElementById("uploadRollbackImpact").innerHTML = impactParts.join(" ");
+
+  const confirmChk = document.getElementById("uploadRollbackConfirmCheck");
+  const rollbackBtn = document.getElementById("uploadRollbackBtn");
+  confirmChk.checked = false;
+  rollbackBtn.disabled = true;
+}
+
+export async function handleUploadCardReassign() {
+  const uploadId = Number(document.getElementById("uploadDetailId").value);
+  const targetCardId = Number(document.getElementById("uploadReassignCardSelect").value);
+  if (!uploadId || !targetCardId) return;
+  try {
+    const res = await api(`/api/uploads/${uploadId}/credit-card`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credit_card_id: targetCardId }),
+    });
+    toast(
+      res.updated_transactions > 0
+        ? `Tarjeta reasignada a ${res.credit_card_name} (${res.updated_transactions} mov.)`
+        : "La cartola ya estaba asociada a esa tarjeta"
+    );
+    await openUploadDetailModal(uploadId);
+    await loadSettings();
+    await loadDashboard();
+    if (state.tab === "transactions") await loadTransactions();
+  } catch (err) {
+    toast(err.message || "Error al reasignar tarjeta", true);
+  }
+}
+
+export async function handleUploadRollback() {
+  const uploadId = Number(document.getElementById("uploadDetailId").value);
+  if (!uploadId) return;
+  const needsForce = Boolean(activeUploadDetail && activeUploadDetail.manual_edited_count > 0);
+  try {
+    const res = await api(`/api/uploads/${uploadId}?force=${needsForce ? "true" : "false"}`, {
+      method: "DELETE",
+    });
+    toast(`Cartola revertida (${res.deleted_transactions} movimientos eliminados)`);
+    closeModal("uploadDetailModal");
+    await loadSettings();
+    await loadDashboard();
+    if (state.tab === "transactions") await loadTransactions();
+  } catch (err) {
+    toast(err.message || "Error al revertir cartola", true);
+  }
+}
+
+export async function handleUploadDownload() {
+  const uploadId = Number(document.getElementById("uploadDetailId").value);
+  if (!uploadId) return;
+  try {
+    const res = await api(`/api/uploads/${uploadId}/download-url`);
+    if (res.url) window.open(res.url, "_blank", "noopener");
+  } catch (err) {
+    toast(err.message || "No se pudo obtener enlace de descarga", true);
+  }
+}
+
+export function viewUploadTransactions() {
+  const uploadId = Number(document.getElementById("uploadDetailId").value);
+  if (!uploadId) return;
+  closeModal("uploadDetailModal");
+  drillDownToTransactions({ txType: "all", uploadId });
 }
 
 /* ---------------- Init & Event Wiring ---------------- */

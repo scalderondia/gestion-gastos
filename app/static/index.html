@@ -5,7 +5,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Gestión Gastos — Finanzas Personales</title>
-  <link rel="stylesheet" href="/static/styles.css?v=27" />
+  <link rel="stylesheet" href="/static/styles.css?v=28" />
+  <!-- IMPORTMAP -->
 </head>
 
 <body>
@@ -376,6 +377,7 @@
             </label>
           </div>
           <div class="filter-group tx-toolbar-actions">
+            <button class="btn btn-secondary" id="openReconcileBtn">⇄ Conciliar <span id="reconcilePendingBadge" class="badge hidden">0</span></button>
             <button class="btn btn-secondary" id="openManualTxBtn">+ Gasto manual</button>
             <button class="btn btn-secondary" id="exportCsvBtn" title="Descargar movimientos filtrados en CSV compatible con Excel">Exportar CSV</button>
           </div>
@@ -389,10 +391,45 @@
             </div>
             <button type="button" class="btn btn-secondary btn-sm hidden" id="backToDashBtn">← Volver a Resumen</button>
           </div>
+          <div id="txBulkBar" class="tx-bulk-bar hidden">
+            <div class="tx-bulk-info">
+              <strong id="txBulkCount">0 seleccionados</strong>
+              <button type="button" class="btn btn-ghost btn-sm" id="txBulkClearBtn">Limpiar</button>
+            </div>
+            <div class="tx-bulk-controls">
+              <select id="bulkTxType" class="input input-sm" title="Cambiar tipo">
+                <option value="">Tipo (sin cambio)</option>
+                <option value="gasto">Gasto</option>
+                <option value="terceros">Terceros</option>
+                <option value="ingreso">Ingreso</option>
+                <option value="ahorro_inversion">Ahorro/Inv.</option>
+                <option value="traspaso_propio">Traspaso</option>
+                <option value="transferencia">Transf.</option>
+                <option value="pago_tarjeta">Pago</option>
+                <option value="pago_anticipado">Pago antic.</option>
+              </select>
+              <select id="bulkCategory" class="input input-sm" title="Cambiar categoría">
+                <option value="">-- Sin cambiar --</option>
+              </select>
+              <select id="bulkSubcategory" class="input input-sm" title="Cambiar subcategoría" disabled>
+                <option value="">Subcat. (sin cambio)</option>
+              </select>
+              <input type="text" id="bulkThirdParty" class="input input-sm hidden" placeholder="Nombre tercero" />
+              <input type="month" id="bulkBillingCycle" class="input input-sm" title="Cambiar mes contable" />
+              <select id="bulkExclude" class="input input-sm" title="Ignorar en resumen">
+                <option value="">Resumen (sin cambio)</option>
+                <option value="true">Ignorar</option>
+                <option value="false">Incluir</option>
+              </select>
+              <button type="button" class="btn btn-primary btn-sm" id="txBulkApplyBtn">Aplicar</button>
+              <button type="button" class="btn btn-danger btn-sm" id="txBulkDeleteBtn">Eliminar</button>
+            </div>
+          </div>
           <div class="table-scroll">
             <table class="data-table">
               <thead>
                 <tr>
+                  <th class="col-select"><input type="checkbox" id="txSelectAll" aria-label="Seleccionar todos" /></th>
                   <th>Fecha</th>
                   <th>Cuenta</th>
                   <th>Descripción</th>
@@ -724,11 +761,12 @@
                 <thead>
                   <tr>
                     <th>Archivo</th>
-                    <th>Cuenta</th>
+                    <th>Cuenta / Tarjeta</th>
                     <th>Ciclo</th>
                     <th class="num">Leídos</th>
                     <th class="num">Nuevos</th>
                     <th class="num">Omitidos</th>
+                    <th class="col-actions" style="text-align:right">Acciones</th>
                   </tr>
                 </thead>
                 <tbody id="uploadsHistoryBody"></tbody>
@@ -1373,6 +1411,39 @@
     </div>
   </div>
 
+  <div id="splitTxModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h3>Dividir movimiento</h3>
+        <button type="button" class="icon-btn" id="closeSplitTxModal">✕</button>
+      </div>
+      <form id="splitTxForm" class="modal-body">
+        <input type="hidden" id="splitTxId" />
+        <div class="split-tx-summary">
+          <div>
+            <strong id="splitTxDesc"></strong>
+            <div class="card-sub" id="splitTxMeta"></div>
+          </div>
+          <div class="split-tx-total">
+            <span>Total a repartir:</span>
+            <strong id="splitTxTotalLabel">$0</strong>
+          </div>
+        </div>
+        <div class="split-toolbar">
+          <button type="button" class="btn btn-secondary btn-sm" id="splitEqualBtn">Dividir en partes iguales</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="splitAddPartBtn">+ Agregar parte</button>
+          <span id="splitRemainingBadge" class="split-remaining-badge">Restante: $0</span>
+        </div>
+        <div id="splitPartsList" class="split-parts-list"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-danger btn-sm hidden" id="splitUnsplitBtn" style="margin-right:auto;">Deshacer división</button>
+          <button type="button" class="btn btn-secondary" id="cancelSplitTxModal">Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="splitSaveBtn">Guardar división</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div id="purgeAccountModal" class="modal-backdrop hidden">
     <div class="modal-card">
       <div class="modal-header">
@@ -1402,8 +1473,78 @@
     </div>
   </div>
 
+  <div id="uploadDetailModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <div>
+          <h3 id="uploadDetailTitle">Detalle de cartola</h3>
+          <p id="uploadDetailSub" class="card-sub" style="margin:2px 0 0;"></p>
+        </div>
+        <button type="button" class="icon-btn" id="closeUploadDetailModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="uploadDetailId" />
+        <div id="uploadDetailMeta" class="upload-detail-meta"></div>
+        <div id="uploadDetailKpis" class="upload-detail-kpis"></div>
+
+        <div id="uploadReassignBox" class="upload-detail-section hidden">
+          <label for="uploadReassignCardSelect">Reasignar tarjeta de crédito</label>
+          <div class="upload-reassign-row">
+            <select id="uploadReassignCardSelect" class="input"></select>
+            <button type="button" id="uploadReassignBtn" class="btn btn-secondary">Reasignar tarjeta</button>
+          </div>
+          <p class="card-sub" style="margin:4px 0 0;">Actualiza la tarjeta asociada y recalcula la deduplicación de sus movimientos.</p>
+        </div>
+
+        <div class="upload-detail-section">
+          <div class="upload-section-head">
+            <strong>Movimientos vinculados</strong>
+            <div class="upload-section-actions">
+              <button type="button" id="uploadDownloadPdfBtn" class="btn btn-secondary btn-sm hidden">Descargar PDF</button>
+              <button type="button" id="uploadViewTxBtn" class="btn btn-secondary btn-sm">Ver en Movimientos</button>
+            </div>
+          </div>
+          <div id="uploadDetailTxList" class="upload-detail-tx-list"></div>
+        </div>
+
+        <div class="danger-zone upload-danger-box">
+          <h4>Revertir carga (Rollback)</h4>
+          <p id="uploadRollbackImpact" class="upload-rollback-impact"></p>
+          <label class="upload-confirm-label">
+            <input type="checkbox" id="uploadRollbackConfirmCheck" />
+            <span>Entiendo que se eliminarán los movimientos asociados a esta cartola.</span>
+          </label>
+          <div class="modal-footer" style="margin-top:8px;">
+            <button type="button" class="btn btn-secondary" id="cancelUploadDetailModal">Cerrar</button>
+            <button type="button" class="btn btn-danger" id="uploadRollbackBtn" disabled>Revertir carga</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="chartTooltip" class="chart-tooltip hidden"></div>
-  <script type="module" src="/static/js/main.js?v=69"></script>
+  <div id="reconcileModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3>⇄ Conciliación de Traspasos y Pagos</h3>
+        <button type="button" class="icon-btn" id="closeReconcileModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="rec-toolbar">
+          <div class="rec-filter-tabs">
+            <button type="button" class="btn btn-secondary btn-sm rec-filter-btn active" data-rec-status="suggested">Sugerencias</button>
+            <button type="button" class="btn btn-secondary btn-sm rec-filter-btn" data-rec-status="confirmed">Confirmados</button>
+            <button type="button" class="btn btn-secondary btn-sm rec-filter-btn" data-rec-status="all">Todos</button>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="runReconcileScanBtn">Buscar coincidencias</button>
+        </div>
+        <div id="reconcileList" class="rec-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/js/main.js?v=70"></script>
 </body>
 
 </html>

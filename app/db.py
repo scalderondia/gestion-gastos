@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     rule_id INTEGER REFERENCES rules(id) ON DELETE SET NULL,
     upload_id INTEGER REFERENCES uploads(id) ON DELETE SET NULL,
     credit_card_id INTEGER REFERENCES credit_cards(id) ON DELETE SET NULL,
+    parent_tx_id INTEGER REFERENCES transactions(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -239,6 +240,27 @@ CREATE INDEX IF NOT EXISTS idx_tx_purchase_month ON transactions(purchase_month)
 CREATE INDEX IF NOT EXISTS idx_tx_billing_cycle ON transactions(billing_cycle);
 CREATE INDEX IF NOT EXISTS idx_tx_type ON transactions(tx_type);
 CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
+
+CREATE TABLE IF NOT EXISTS transaction_reconciliations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_tx_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    target_tx_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,                  -- 'card_payment' | 'internal_transfer'
+    status TEXT NOT NULL DEFAULT 'confirmed', -- 'suggested' | 'confirmed' | 'rejected'
+    confidence INTEGER NOT NULL DEFAULT 100,
+    match_reason TEXT,
+    prev_source_tx_type TEXT,
+    prev_target_tx_type TEXT,
+    created_by TEXT NOT NULL DEFAULT 'auto', -- 'auto' | 'manual'
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(source_tx_id, target_tx_id),
+    CHECK(source_tx_id != target_tx_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tr_rec_status ON transaction_reconciliations(status);
+CREATE INDEX IF NOT EXISTS idx_tr_rec_source ON transaction_reconciliations(source_tx_id);
+CREATE INDEX IF NOT EXISTS idx_tr_rec_target ON transaction_reconciliations(target_tx_id);
 """
 
 
@@ -248,6 +270,8 @@ def init_db(db_path: Path | None = None) -> None:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(transactions)").fetchall()}
         if "credit_card_id" in cols:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_credit_card ON transactions(credit_card_id)")
+        if "parent_tx_id" in cols:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_parent ON transactions(parent_tx_id)")
 
 
 def backup_database(db_path: Path | None = None, reason: str = "auto", keep: int = 10) -> Path | None:

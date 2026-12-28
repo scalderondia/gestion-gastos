@@ -13,7 +13,6 @@ from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.helpers import (
     _has_fixed_psicologo,
     _read_settings,
-    ensure_month_pending_items_seeded,
 )
 from app.projections import (
     _applies_to_month,
@@ -117,8 +116,6 @@ def analytics_summary(
 
         if db_months:
             available_months = sorted(set(db_months) | {current_ym, next_ym}, reverse=True)
-            ensure_month_pending_items_seeded(conn, current_ym)
-            ensure_month_pending_items_seeded(conn, next_ym)
         else:
             available_months = []
 
@@ -160,6 +157,11 @@ def analytics_summary(
                     "titular_spent": 0,
                     "adicional_spent": 0,
                     "tx_count": 0,
+                    "pending_reconciliations_count": int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM transaction_reconciliations WHERE status = 'suggested'"
+                        ).fetchone()[0]
+                    ),
                 },
                 "by_category": [],
                 "income_by_category": [],
@@ -240,6 +242,26 @@ def analytics_summary(
 
         has_fixed_psicologo = _has_fixed_psicologo(conn)
 
+        row_ids_in_scope = {int(r["id"]) for r in tx_rows}
+        confirmed_rec_rows = conn.execute(
+            """
+            SELECT source_tx_id, target_tx_id, kind
+            FROM transaction_reconciliations
+            WHERE status = 'confirmed'
+            """
+        ).fetchall()
+        dedup_payment_target_ids: set[int] = set()
+        dedup_transfer_target_ids: set[int] = set()
+        if account_type == "all":
+            for rr in confirmed_rec_rows:
+                s_id = int(rr["source_tx_id"])
+                t_id = int(rr["target_tx_id"])
+                if s_id in row_ids_in_scope and t_id in row_ids_in_scope:
+                    if rr["kind"] == "card_payment":
+                        dedup_payment_target_ids.add(t_id)
+                    elif rr["kind"] == "internal_transfer":
+                        dedup_transfer_target_ids.add(t_id)
+
         for r in tx_rows:
             if r["exclude_from_summary"]:
                 if r["tx_type"] in ("gasto", "terceros"):
@@ -250,11 +272,13 @@ def analytics_summary(
                     early_payments_total += abs(int(r["valor_cuota"]))
                 continue
             if r["tx_type"] == "pago_tarjeta":
-                payments_total += abs(int(r["valor_cuota"]))
+                if int(r["id"]) not in dedup_payment_target_ids:
+                    payments_total += abs(int(r["valor_cuota"]))
                 continue
             if r["tx_type"] == "pago_anticipado":
                 amt_ep = abs(int(r["valor_cuota"]))
-                payments_total += amt_ep
+                if int(r["id"]) not in dedup_payment_target_ids:
+                    payments_total += amt_ep
                 if r["account_type"] == "credit_cmr":
                     early_payments_total += amt_ep
                 continue
@@ -262,7 +286,8 @@ def analytics_summary(
                 third_party_total += int(r["effective_amount"])
                 continue
             if r["tx_type"] == "traspaso_propio":
-                self_transfers_total += abs(int(r["effective_amount"]))
+                if int(r["id"]) not in dedup_transfer_target_ids:
+                    self_transfers_total += abs(int(r["effective_amount"]))
                 continue
             if r["tx_type"] == "ahorro_inversion":
                 amt_sav = abs(int(r["effective_amount"]))
@@ -834,6 +859,9 @@ def analytics_summary(
                 "titular_spent": titular_spent,
                 "adicional_spent": adicional_spent,
                 "tx_count": own_count,
+                "pending_reconciliations_count": int(
+                    conn.execute("SELECT COUNT(*) FROM transaction_reconciliations WHERE status = 'suggested'").fetchone()[0]
+                ),
             },
             "by_category": by_category,
             "month_forecast": month_forecast,

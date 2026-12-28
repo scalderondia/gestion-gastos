@@ -24,6 +24,7 @@ EXPORT_TABLES: tuple[tuple[str, str], ...] = (
     ("credit_cards", "id ASC"),
     ("uploads", "id ASC"),
     ("transactions", "purchase_date DESC, id DESC"),
+    ("transaction_reconciliations", "id ASC"),
     ("rules", "priority DESC, id ASC"),
     ("app_settings", "key ASC"),
     ("fixed_expenses", "id ASC"),
@@ -62,7 +63,7 @@ _TABLE_SELECTS: dict[str, tuple[list[str], str]] = {
             "valor_cuota", "tx_type", "category_id", "category_name", "subcategory_id",
             "subcategory_name", "third_party_name", "notes", "exclude_from_summary",
             "categorized_by", "rule_id", "upload_id", "credit_card_id", "credit_card_name",
-            "created_at", "updated_at",
+            "parent_tx_id", "created_at", "updated_at",
         ],
         """
         SELECT
@@ -72,7 +73,8 @@ _TABLE_SELECTS: dict[str, tuple[list[str], str]] = {
             t.valor_cuota, t.tx_type, t.category_id, c.name AS category_name,
             t.subcategory_id, s.name AS subcategory_name, t.third_party_name, t.notes,
             t.exclude_from_summary, t.categorized_by, t.rule_id, t.upload_id,
-            t.credit_card_id, cc.name AS credit_card_name, t.created_at, t.updated_at
+            t.credit_card_id, cc.name AS credit_card_name, t.parent_tx_id,
+            t.created_at, t.updated_at
         FROM transactions t
         LEFT JOIN categories c ON c.id = t.category_id
         LEFT JOIN subcategories s ON s.id = t.subcategory_id
@@ -108,6 +110,14 @@ _TABLE_SELECTS: dict[str, tuple[list[str], str]] = {
         ["month", "category_id", "budget", "updated_at"],
         "SELECT month, category_id, budget, updated_at FROM monthly_category_budgets ORDER BY month DESC, category_id ASC",
     ),
+    "transaction_reconciliations": (
+        [
+            "id", "source_tx_id", "target_tx_id", "kind", "status", "confidence",
+            "match_reason", "prev_source_tx_type", "prev_target_tx_type",
+            "created_by", "created_at", "updated_at",
+        ],
+        "SELECT id, source_tx_id, target_tx_id, kind, status, confidence, match_reason, prev_source_tx_type, prev_target_tx_type, created_by, created_at, updated_at FROM transaction_reconciliations ORDER BY id ASC",
+    ),
 }
 
 PURGE_TABLE_ORDER: tuple[str, ...] = (
@@ -116,6 +126,7 @@ PURGE_TABLE_ORDER: tuple[str, ...] = (
     "pending_items",
     "fixed_expenses",
     "app_settings",
+    "transaction_reconciliations",
     "transactions",
     "uploads",
     "credit_cards",

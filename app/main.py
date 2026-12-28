@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.auth import validate_auth_config
@@ -14,8 +14,9 @@ from app.db import init_db
 from app.db_runtime import validate_runtime_config
 from app.migrations import migrate
 from app.pg import check_pg_health, dispose_engine, is_postgres_enabled
-from app.routers import analytics, auth, billing, categories, privacy, projections, settings, transactions, uploads
+from app.routers import analytics, auth, billing, categories, privacy, projections, reconciliations, settings, transactions, uploads
 from app.seed_data import seed_initial_data, sync_missing_rules
+from app.static_assets import render_index_html
 from app.storage import check_r2_health, is_r2_enabled, reset_storage_client, validate_storage_config
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -69,13 +70,10 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 def get_version() -> dict[str, str]:
     """Return the active application version."""
     return {"version": APP_VERSION}
-
 @app.get("/")
 def serve_index():
-    return FileResponse(
-        STATIC_DIR / "index.html",
-        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
-    )
+    headers = {"Cache-Control": "no-store, no-cache, must-revalidate"}
+    return HTMLResponse(render_index_html(STATIC_DIR), headers=headers)
 
 
 @app.get("/api/health")
@@ -97,3 +95,4 @@ app.include_router(categories.router)
 app.include_router(analytics.router)
 app.include_router(projections.router)
 app.include_router(privacy.router)
+app.include_router(reconciliations.router)

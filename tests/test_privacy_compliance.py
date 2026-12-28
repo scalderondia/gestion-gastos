@@ -24,6 +24,7 @@ ALL_DOMAIN_TABLES = (
     "credit_cards",
     "uploads",
     "transactions",
+    "transaction_reconciliations",
     "rules",
     "app_settings",
     "fixed_expenses",

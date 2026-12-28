@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import functools
 import re
@@ -99,17 +100,9 @@ EARLY_PAYMENT_KEYWORDS = (
 )
 
 
-def match_transaction(
-    conn: sqlite3.Connection,
-    description_raw: str,
-    description_clean: str,
-    titular_adicional: str,
-    valor_cuota: int,
-) -> MatchResult:
-    desc_raw_up = " ".join(description_raw.upper().split())
-    desc_clean_up = " ".join(description_clean.upper().split())
-
-    rules = conn.execute(
+def load_ordered_rules(conn: sqlite3.Connection) -> list[dict]:
+    """Carga y pre-normaliza las reglas ordenadas por prioridad para evitar N+1 queries."""
+    rows = conn.execute(
         """
         SELECT id, pattern, match_type, titular_filter, tx_type, category_id, subcategory_id,
                third_party_name, min_amount, max_amount, priority,
@@ -121,11 +114,44 @@ def match_transaction(
                  id ASC
         """
     ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "pattern": r["pattern"],
+            "match_type": r["match_type"],
+            "titular_filter": (r["titular_filter"] or "all").lower(),
+            "tx_type": r["tx_type"],
+            "category_id": r["category_id"],
+            "subcategory_id": r["subcategory_id"],
+            "third_party_name": r["third_party_name"],
+            "min_amount": int(r["min_amount"]) if r["min_amount"] is not None else None,
+            "max_amount": int(r["max_amount"]) if r["max_amount"] is not None else None,
+            "priority": r["priority"],
+            "exclude_from_summary": int(r["exclude_from_summary"] or 0),
+        }
+        for r in rows
+    ]
+
+
+def match_transaction(
+    conn: sqlite3.Connection,
+    description_raw: str,
+    description_clean: str,
+    titular_adicional: str,
+    valor_cuota: int,
+    *,
+    rules: Sequence[dict] | None = None,
+) -> MatchResult:
+    desc_raw_up = " ".join(description_raw.upper().split())
+    desc_clean_up = " ".join(description_clean.upper().split())
+
+    active_rules = rules if rules is not None else load_ordered_rules(conn)
 
     abs_amt = abs(int(valor_cuota or 0))
-    for r in rules:
+    titular_low = titular_adicional.lower()
+    for r in active_rules:
         tf = (r["titular_filter"] or "all").lower()
-        if tf != "all" and tf != titular_adicional.lower():
+        if tf != "all" and tf != titular_low:
             continue
         if r["min_amount"] is not None and abs_amt < int(r["min_amount"]):
             continue
@@ -188,10 +214,15 @@ def match_transaction(
 
 
 def apply_rules_to_existing(conn: sqlite3.Connection, only_uncategorized: bool = True) -> int:
-    where = "WHERE categorized_by = 'uncategorized'" if only_uncategorized else "WHERE categorized_by != 'manual'"
+    where = (
+        "WHERE categorized_by = 'uncategorized'"
+        if only_uncategorized
+        else "WHERE categorized_by NOT IN ('manual', 'split_parent')"
+    )
     rows = conn.execute(
         f"SELECT id, description_raw, description_clean, titular_adicional, valor_cuota FROM transactions {where}"
     ).fetchall()
+    rules = load_ordered_rules(conn)
 
     updated = 0
     for row in rows:
@@ -201,6 +232,7 @@ def apply_rules_to_existing(conn: sqlite3.Connection, only_uncategorized: bool =
             row["description_clean"],
             row["titular_adicional"],
             row["valor_cuota"],
+            rules=rules,
         )
         if res.categorized_by != "uncategorized":
             conn.execute(

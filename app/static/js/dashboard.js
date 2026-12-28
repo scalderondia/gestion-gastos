@@ -2,11 +2,13 @@ import { loadMonthClosing } from "./history.js";
 import { drillDownToTransactions, replaceHistoryState, switchTab } from "./navigation.js";
 import { MONTH_SHORT } from "./state.js";
 import { loadCreditCards, syncMonthSelects, syncSharedFilterButtons } from "./selects.js";
+import { updatePendingReconciliationsBadge } from "./reconciliations.js";
 import { state } from "./state.js";
-import { api, esc, fmtCLP, fmtMonth, safeColor, toast } from "./utils.js";
+import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, safeColor, toast } from "./utils.js";
 
 export async function loadDashboard() {
   syncSharedFilterButtons();
+  const { signal, isCurrent, release } = beginRequest("dashboard");
   const { month, monthMode, titular, accountType, creditCardId } = state.dash;
   const qs = new URLSearchParams({
     month: month || "latest",
@@ -22,12 +24,19 @@ export async function loadDashboard() {
   let data, nw;
   try {
     [data, nw] = await Promise.all([
-      api(`/api/analytics/summary?${qs}`),
-      api(nwUrl).catch(() => null),
+      api(`/api/analytics/summary?${qs}`, { signal }),
+      api(nwUrl, { signal }).catch((err) => {
+        if (isAbortError(err)) throw err;
+        return null;
+      }),
     ]);
+    if (!isCurrent()) return;
   } catch (err) {
+    if (isAbortError(err)) return;
     toast(err.message || "Error al cargar resumen", true);
     return;
+  } finally {
+    release();
   }
   state.dash.data = data;
   if (nw) state.netWorth = nw;
@@ -50,6 +59,7 @@ export async function loadDashboard() {
   }
 
   updateUncategorizedBadge(data.kpis.total_uncategorized_count ?? data.kpis.uncategorized_count);
+  updatePendingReconciliationsBadge(data.kpis.pending_reconciliations_count || 0);
   loadMonthClosing(data.selected_month, data.kpis, data.month_forecast);
   renderKPIs(data.kpis);
   renderCreditCardsBreakdown(data.credit_cards_breakdown || [], creditCardId, accountType);

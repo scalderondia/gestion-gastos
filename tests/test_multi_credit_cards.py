@@ -318,8 +318,8 @@ def test_pdf_upload_explicit_and_auto_matched_credit_card_linkage(client: TestCl
     assert up_b["credit_card_id"] == card_b["id"]
 
     # Verify transactions filtering by credit_card_id
-    txs_a = client.get(f"/api/transactions?month=2026-11&credit_card_id={card_a['id']}").json()
-    txs_b = client.get(f"/api/transactions?month=2026-11&credit_card_id={card_b['id']}").json()
+    txs_a = client.get(f"/api/transactions?month=2026-11&credit_card_id={card_a['id']}").json()["items"]
+    txs_b = client.get(f"/api/transactions?month=2026-11&credit_card_id={card_b['id']}").json()["items"]
     assert len(txs_a) == 2
     assert all(t["credit_card_id"] == card_a["id"] for t in txs_a)
     assert len(txs_b) == 1
@@ -353,7 +353,7 @@ def test_manual_transaction_links_to_credit_card(client: TestClient):
     tx = res.json()
     assert tx["credit_card_id"] == card["id"]
 
-    filtered = client.get(f"/api/transactions?month=2026-11&credit_card_id={card['id']}").json()
+    filtered = client.get(f"/api/transactions?month=2026-11&credit_card_id={card['id']}").json()["items"]
     assert len(filtered) == 1
     assert filtered[0]["id"] == tx["id"]
 
@@ -402,8 +402,8 @@ def test_identical_statements_for_different_cards_do_not_collide(client: TestCli
     assert r_a_dup.json()["inserted_rows"] == 0
     assert r_a_dup.json()["skipped_rows"] == 2
 
-    txs_a = client.get(f"/api/transactions?month=2026-11&credit_card_id={card_a['id']}").json()
-    txs_b = client.get(f"/api/transactions?month=2026-11&credit_card_id={card_b['id']}").json()
+    txs_a = client.get(f"/api/transactions?month=2026-11&credit_card_id={card_a['id']}").json()["items"]
+    txs_b = client.get(f"/api/transactions?month=2026-11&credit_card_id={card_b['id']}").json()["items"]
     assert len(txs_a) == 2
     assert len(txs_b) == 2
     assert {t["dedup_key"] for t in txs_a}.isdisjoint({t["dedup_key"] for t in txs_b})

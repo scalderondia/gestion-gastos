@@ -1,5 +1,5 @@
 import { state } from "./state.js";
-import { api, fmtCurrency, toast } from "./utils.js";
+import { api, fmtCurrency, isAbortError, toast } from "./utils.js";
 
 export const SUPPORTED_CURRENCIES = [
   { code: "CLP", name: "Peso Chileno", symbol: "$", example: "$125.000" },
@@ -154,13 +154,14 @@ export function syncWorkspaceBranding() {
   if (wsCurrSel) wsCurrSel.value = state.workspace?.default_currency || "CLP";
 }
 
-export async function loadWorkspace() {
+export async function loadWorkspace({ signal } = {}) {
   try {
-    const ws = await api("/api/workspace");
+    const ws = await api("/api/workspace", signal ? { signal } : {});
     state.workspace = ws;
     syncWorkspaceBranding();
     return ws;
   } catch (err) {
+    if (isAbortError(err)) throw err;
     return state.workspace;
   }
 }

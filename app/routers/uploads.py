@@ -1,17 +1,17 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime as _dt
 import hashlib
 import logging
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 
 from app.auth import AuthUser, require_auth
-from app.categorizer import match_transaction
+from app.categorizer import load_ordered_rules, match_transaction
 from app.db import backup_database
 from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.debit_parser import parse_falabella_debit_pdf
-from app.helpers import _resolve_credit_card_id
+from app.helpers import _resolve_credit_card_id, ensure_month_pending_items_seeded
 from app.parsers import (
     ParserError,
     PasswordProtectedPDFError,
@@ -21,8 +21,18 @@ from app.parsers import (
 from app.pdf_parser import make_dedup_key, parse_falabella_pdf
 from app.pg import is_postgres_enabled
 from app.utils import make_legacy_signed_debit_dedup_key
-from app.projections import resolve_salary_billing_cycle
-from app.schemas import ReceiptDownloadUrlOut, ReceiptOut, UploadDownloadUrlOut
+from app.projections import add_months, resolve_salary_billing_cycle
+from app.schemas import (
+    ReceiptDownloadUrlOut,
+    ReceiptOut,
+    UploadCardReassignOut,
+    UploadCardReassignRequest,
+    UploadDetailOut,
+    UploadDownloadUrlOut,
+    UploadRollbackOut,
+    UploadTransactionItemOut,
+)
+from app.reconciliation import reconcile_transactions
 from app.storage import (
     StorageError,
     StorageValidationError,
@@ -182,6 +192,7 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
 
     inserted_rows = skipped_rows = uncategorized_new = 0
     new_items: list[dict] = []
+    rules = load_ordered_rules(conn)
 
     for tx in statement.transactions:
         norm_monto = abs(int(tx.monto or 0))
@@ -228,7 +239,9 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
             skipped_rows += 1
             continue
 
-        match = match_transaction(conn, tx.description_raw, tx.description_clean, "Titular", norm_monto)
+        match = match_transaction(
+            conn, tx.description_raw, tx.description_clean, "Titular", norm_monto, rules=rules
+        )
         if match.categorized_by != "uncategorized":
             tx_type = match.tx_type
             cat_id = match.category_id
@@ -277,6 +290,16 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
         "UPDATE uploads SET inserted_rows=?, skipped_rows=? WHERE id=?",
         (inserted_rows, skipped_rows, upload_id),
     )
+    if inserted_rows > 0:
+        current_ym = _dt.now().strftime("%Y-%m")
+        ensure_month_pending_items_seeded(conn, current_ym)
+        ensure_month_pending_items_seeded(conn, add_months(current_ym, 1))
+
+    candidate_ids = [int(item["id"]) for item in new_items if item.get("id") is not None]
+    rec_summary = reconcile_transactions(conn, candidate_tx_ids=candidate_ids) if candidate_ids else {
+        "auto_confirmed": 0,
+        "suggested": 0,
+    }
 
     return {
         "upload_id": upload_id,
@@ -291,6 +314,7 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
         "skipped_rows": skipped_rows,
         "uncategorized_new": uncategorized_new,
         "new_items": new_items,
+        "reconciliation": rec_summary,
     }
 
 
@@ -599,6 +623,7 @@ async def upload_pdf(
             # compras ya registradas con compras nuevas similares en fechas cercanas.
             consumed_db_ids: set[int] = set()
             unmatched_txs = []
+            rules = load_ordered_rules(conn)
 
             for tx in statement.transactions:
                 card_dedup_key = _card_dedup_key(tx)
@@ -685,6 +710,7 @@ async def upload_pdf(
                         incoming_tx.description_clean,
                         incoming_tx.titular_adicional,
                         incoming_tx.valor_cuota,
+                        rules=rules,
                     )
                     conn.execute(
                         """
@@ -970,6 +996,7 @@ async def upload_pdf(
                         tx.description_clean,
                         tx.titular_adicional,
                         tx.valor_cuota,
+                        rules=rules,
                     )
                     tx_type_val = match.tx_type
                     cat_id_val = match.category_id
@@ -1047,6 +1074,16 @@ async def upload_pdf(
                 """,
                 (inserted_rows, updated_rows, skipped_rows, upload_id),
             )
+            if inserted_rows > 0 or updated_rows > 0:
+                current_ym = _dt.now().strftime("%Y-%m")
+                ensure_month_pending_items_seeded(conn, current_ym)
+                ensure_month_pending_items_seeded(conn, add_months(current_ym, 1))
+
+            candidate_ids = [int(item["id"]) for item in new_items if item.get("id") is not None]
+            rec_summary = reconcile_transactions(conn, candidate_tx_ids=candidate_ids) if candidate_ids else {
+                "auto_confirmed": 0,
+                "suggested": 0,
+            }
 
     except Exception:
         _cleanup_r2_orphan(stored)
@@ -1069,6 +1106,7 @@ async def upload_pdf(
         "deleted_rows": deleted_rows,
         "uncategorized_new": uncategorized_new,
         "new_items": new_items,
+        "reconciliation": rec_summary,
         "storage_key": stored.key if stored else None,
         "stored_in_r2": bool(stored),
     }
@@ -1080,12 +1118,378 @@ def list_parsers():
 
 
 @router.get("/api/uploads")
-def list_uploads(tenant_id: str | None = Depends(get_tenant_user_id)):
+def list_uploads(
+    limit: int = Query(default=30, ge=1, le=100),
+    account_type: str | None = None,
+    credit_card_id: int | None = None,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    clauses = ["1=1"]
+    params: list = []
+    if account_type:
+        clauses.append("u.account_type = ?")
+        params.append(account_type)
+    if credit_card_id is not None:
+        clauses.append("u.credit_card_id = ?")
+        params.append(credit_card_id)
+    params.append(limit)
+    where_sql = " AND ".join(clauses)
+
     with runtime_conn(tenant_id) as conn:
         rows = conn.execute(
-            "SELECT * FROM uploads ORDER BY id DESC LIMIT 30"
+            f"""
+            SELECT
+                u.*,
+                cc.name AS credit_card_name,
+                cc.color AS credit_card_color,
+                cc.last4 AS credit_card_last4,
+                COALESCE(tx_agg.current_tx_count, 0) AS current_tx_count,
+                COALESCE(tx_agg.manual_edited_count, 0) AS manual_edited_count
+            FROM uploads u
+            LEFT JOIN credit_cards cc ON cc.id = u.credit_card_id
+            LEFT JOIN (
+                SELECT
+                    upload_id,
+                    COUNT(*) AS current_tx_count,
+                    SUM(CASE WHEN categorized_by = 'manual' OR notes IS NOT NULL THEN 1 ELSE 0 END) AS manual_edited_count
+                FROM transactions
+                WHERE upload_id IS NOT NULL
+                GROUP BY upload_id
+            ) tx_agg ON tx_agg.upload_id = u.id
+            WHERE {where_sql}
+            ORDER BY u.id DESC
+            LIMIT ?
+            """,
+            params,
         ).fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        item = dict(r)
+        item["stored_in_r2"] = bool(item.get("storage_key"))
+        out.append(item)
+    return out
+
+
+@router.get("/api/uploads/{upload_id}", response_model=UploadDetailOut)
+def get_upload_detail(
+    upload_id: int,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
+        up_row = conn.execute(
+            """
+            SELECT
+                u.*,
+                cc.name AS credit_card_name,
+                cc.color AS credit_card_color,
+                cc.last4 AS credit_card_last4
+            FROM uploads u
+            LEFT JOIN credit_cards cc ON cc.id = u.credit_card_id
+            WHERE u.id = ?
+            """,
+            (upload_id,),
+        ).fetchone()
+        if not up_row:
+            raise HTTPException(status_code=404, detail="Cartola no encontrada.")
+
+        tx_rows = conn.execute(
+            """
+            SELECT
+                t.id, t.purchase_date, t.billing_cycle, t.description_clean,
+                t.monto, t.valor_cuota, t.cuotas_pendientes, t.tx_type,
+                c.name AS category_name, s.name AS subcategory_name,
+                t.categorized_by, t.exclude_from_summary, t.credit_card_id, t.notes
+            FROM transactions t
+            LEFT JOIN categories c ON c.id = t.category_id
+            LEFT JOIN subcategories s ON s.id = t.subcategory_id
+            WHERE t.upload_id = ?
+            ORDER BY t.purchase_date DESC, t.id DESC
+            """,
+            (upload_id,),
+        ).fetchall()
+
+        rec_row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM receipts
+            WHERE transaction_id IN (
+                SELECT id FROM transactions WHERE upload_id = ?
+            )
+            """,
+            (upload_id,),
+        ).fetchone()
+
+    tx_items = []
+    manual_edited_count = 0
+    uncategorized_count = 0
+    total_monto = 0
+    total_valor_cuota = 0
+    dates: list[str] = []
+
+    for r in tx_rows:
+        is_manual = r["categorized_by"] == "manual" or r["notes"] is not None
+        if is_manual:
+            manual_edited_count += 1
+        if r["categorized_by"] == "uncategorized":
+            uncategorized_count += 1
+        total_monto += int(r["monto"] or 0)
+        total_valor_cuota += int(r["valor_cuota"] or 0)
+        if r["purchase_date"]:
+            dates.append(r["purchase_date"])
+        tx_items.append(
+            UploadTransactionItemOut(
+                id=r["id"],
+                purchase_date=r["purchase_date"],
+                billing_cycle=r["billing_cycle"],
+                description_clean=r["description_clean"],
+                monto=int(r["monto"] or 0),
+                valor_cuota=int(r["valor_cuota"] or 0),
+                cuotas_pendientes=int(r["cuotas_pendientes"] or 0),
+                tx_type=r["tx_type"],
+                category_name=r["category_name"],
+                subcategory_name=r["subcategory_name"],
+                categorized_by=r["categorized_by"],
+                exclude_from_summary=int(r["exclude_from_summary"] or 0),
+                credit_card_id=r["credit_card_id"],
+                is_manual_edited=is_manual,
+            )
+        )
+
+    up = dict(up_row)
+    return UploadDetailOut(
+        id=up["id"],
+        filename=up["filename"],
+        account_type=up["account_type"],
+        statement_date=up.get("statement_date"),
+        next_billing_date=up.get("next_billing_date"),
+        billing_cycle=up.get("billing_cycle"),
+        card_last4=up.get("card_last4"),
+        account_number=up.get("account_number"),
+        saldo_disponible=up.get("saldo_disponible"),
+        credit_card_id=up.get("credit_card_id"),
+        credit_card_name=up.get("credit_card_name"),
+        credit_card_color=up.get("credit_card_color"),
+        credit_card_last4=up.get("credit_card_last4"),
+        total_rows=int(up.get("total_rows") or 0),
+        inserted_rows=int(up.get("inserted_rows") or 0),
+        updated_rows=int(up.get("updated_rows") or 0),
+        skipped_rows=int(up.get("skipped_rows") or 0),
+        uploaded_at=up["uploaded_at"],
+        stored_in_r2=bool(up.get("storage_key")),
+        linked_transactions_count=len(tx_items),
+        manual_edited_count=manual_edited_count,
+        uncategorized_count=uncategorized_count,
+        receipts_count=int(rec_row["cnt"]) if rec_row else 0,
+        total_monto=total_monto,
+        total_valor_cuota=total_valor_cuota,
+        min_date=min(dates) if dates else None,
+        max_date=max(dates) if dates else None,
+        can_reassign_card=(up["account_type"] == "credit_cmr"),
+        transactions=tx_items,
+    )
+
+
+@router.patch("/api/uploads/{upload_id}/credit-card", response_model=UploadCardReassignOut)
+def reassign_upload_credit_card(
+    upload_id: int,
+    payload: UploadCardReassignRequest,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
+        up_row = conn.execute(
+            "SELECT id, account_type, credit_card_id FROM uploads WHERE id = ?",
+            (upload_id,),
+        ).fetchone()
+        if not up_row:
+            raise HTTPException(status_code=404, detail="Cartola no encontrada.")
+        if up_row["account_type"] != "credit_cmr":
+            raise HTTPException(
+                status_code=400,
+                detail="Solo se puede reasignar la tarjeta en cartolas de crédito.",
+            )
+        target_card = conn.execute(
+            "SELECT id, name FROM credit_cards WHERE id = ?",
+            (payload.credit_card_id,),
+        ).fetchone()
+        if not target_card:
+            raise HTTPException(status_code=404, detail="Tarjeta de crédito destino no encontrada.")
+
+        prev_card_id = up_row["credit_card_id"]
+        if prev_card_id == payload.credit_card_id:
+            return UploadCardReassignOut(
+                upload_id=upload_id,
+                previous_credit_card_id=prev_card_id,
+                credit_card_id=target_card["id"],
+                credit_card_name=target_card["name"],
+                updated_transactions=0,
+            )
+
+    if not is_postgres_enabled():
+        backup_database(reason="pre_reassign_upload")
+
+    with runtime_conn(tenant_id) as conn:
+        tx_rows = conn.execute(
+            """
+            SELECT id, purchase_date, billing_cycle, description_raw, titular_adicional,
+                   monto, valor_cuota, cuotas_pendientes, occurrence_index
+            FROM transactions
+            WHERE upload_id = ? AND account_type = 'credit_cmr'
+            ORDER BY id ASC
+            """,
+            (upload_id,),
+        ).fetchall()
+
+        moving_ids = {int(r["id"]) for r in tx_rows}
+        updates: list[tuple[int, str]] = []
+        seen_new_keys: set[str] = set()
+        conflicts = 0
+
+        for r in tx_rows:
+            new_key = make_dedup_key(
+                r["purchase_date"],
+                r["description_raw"],
+                r["titular_adicional"],
+                int(r["monto"] or 0),
+                int(r["valor_cuota"] or 0),
+                int(r["occurrence_index"] or 0),
+                credit_card_id=payload.credit_card_id,
+            )
+            dup = conn.execute(
+                "SELECT id, billing_cycle FROM transactions WHERE dedup_key = ?",
+                (new_key,),
+            ).fetchone()
+            collides = (dup is not None and int(dup["id"]) not in moving_ids) or (new_key in seen_new_keys)
+            if collides:
+                if int(r["cuotas_pendientes"] or 0) >= 1 and (
+                    dup is None or dup["billing_cycle"] != r["billing_cycle"]
+                ):
+                    new_key = hashlib.sha256(
+                        f"{r['billing_cycle']}|{new_key}".encode("utf-8")
+                    ).hexdigest()[:32]
+                    dup2 = conn.execute(
+                        "SELECT id FROM transactions WHERE dedup_key = ?",
+                        (new_key,),
+                    ).fetchone()
+                    if (dup2 is not None and int(dup2["id"]) not in moving_ids) or (new_key in seen_new_keys):
+                        conflicts += 1
+                else:
+                    conflicts += 1
+            seen_new_keys.add(new_key)
+            updates.append((int(r["id"]), new_key))
+
+        if conflicts > 0:
+            raise HTTPException(
+                status_code=409,
+                detail=f"No se puede reasignar: {conflicts} movimiento(s) ya existen en la tarjeta destino.",
+            )
+
+        for tx_id, new_key in updates:
+            conn.execute(
+                """
+                UPDATE transactions
+                SET credit_card_id = ?, dedup_key = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (payload.credit_card_id, new_key, tx_id),
+            )
+        conn.execute(
+            "UPDATE uploads SET credit_card_id = ? WHERE id = ?",
+            (payload.credit_card_id, upload_id),
+        )
+
+    return UploadCardReassignOut(
+        upload_id=upload_id,
+        previous_credit_card_id=prev_card_id,
+        credit_card_id=target_card["id"],
+        credit_card_name=target_card["name"],
+        updated_transactions=len(updates),
+    )
+
+
+@router.delete("/api/uploads/{upload_id}", response_model=UploadRollbackOut)
+def rollback_upload(
+    upload_id: int,
+    force: bool = False,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
+        up_row = conn.execute(
+            "SELECT id, filename, storage_key FROM uploads WHERE id = ?",
+            (upload_id,),
+        ).fetchone()
+        if not up_row:
+            raise HTTPException(status_code=404, detail="Cartola no encontrada.")
+
+        counts_row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_tx,
+                SUM(CASE WHEN categorized_by = 'manual' OR notes IS NOT NULL THEN 1 ELSE 0 END) AS manual_cnt
+            FROM transactions
+            WHERE upload_id = ?
+            """,
+            (upload_id,),
+        ).fetchone()
+        total_tx = int(counts_row["total_tx"] or 0) if counts_row else 0
+        manual_cnt = int(counts_row["manual_cnt"] or 0) if counts_row else 0
+
+        if manual_cnt > 0 and not force:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Esta cartola tiene {manual_cnt} movimiento(s) editado(s) manualmente. "
+                    "Confirma explícitamente (force=true) para revertirla."
+                ),
+            )
+
+        rec_row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM receipts
+            WHERE transaction_id IN (SELECT id FROM transactions WHERE upload_id = ?)
+            """,
+            (upload_id,),
+        ).fetchone()
+        detached_receipts = int(rec_row["cnt"] or 0) if rec_row else 0
+
+    if not is_postgres_enabled():
+        backup_database(reason="pre_rollback_upload")
+
+    storage_key = up_row["storage_key"]
+    filename = up_row["filename"]
+    still_referenced = False
+
+    with runtime_conn(tenant_id) as conn:
+        conn.execute("DELETE FROM transactions WHERE upload_id = ?", (upload_id,))
+        conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
+        if storage_key:
+            ref_row = conn.execute(
+                "SELECT 1 FROM uploads WHERE storage_key = ? LIMIT 1",
+                (storage_key,),
+            ).fetchone()
+            still_referenced = ref_row is not None
+
+    r2_deleted = False
+    if storage_key and not still_referenced and is_r2_enabled():
+        try:
+            get_storage_client().delete_object(storage_key)
+            r2_deleted = True
+        except Exception as exc:
+            logger.warning(
+                "No se pudo eliminar %s en R2 tras rollback de upload %s: %s",
+                storage_key,
+                upload_id,
+                exc,
+            )
+
+    return UploadRollbackOut(
+        deleted=True,
+        upload_id=upload_id,
+        filename=filename,
+        deleted_transactions=total_tx,
+        detached_receipts=detached_receipts,
+        r2_deleted=r2_deleted,
+    )
 
 
 @router.post("/api/uploads/pdf/debit")

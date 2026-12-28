@@ -4,7 +4,7 @@ from pathlib import Path
 from app.db import get_conn
 
 
-CURRENT_SCHEMA_VERSION = 10
+CURRENT_SCHEMA_VERSION = 11
 
 
 def migrate(db_path: Path | None = None) -> None:
@@ -437,6 +437,42 @@ def migrate(db_path: Path | None = None) -> None:
                         """,
                         (norm_monto, norm_vc, row["id"])
                     )
+
+        # Migración v10 -> v11: Índice en transactions(upload_id) para detalle y rollback
+        tx_cols = {r[1] for r in conn.execute("PRAGMA table_info(transactions)").fetchall()}
+        if "upload_id" in tx_cols:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_upload_id ON transactions(upload_id)")
+
+        # v12: Soporte de división de movimientos (split transactions) via parent_tx_id
+        if "parent_tx_id" not in tx_cols:
+            conn.execute(
+                "ALTER TABLE transactions ADD COLUMN parent_tx_id INTEGER REFERENCES transactions(id) ON DELETE CASCADE"
+            )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_parent ON transactions(parent_tx_id)")
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS transaction_reconciliations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_tx_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+                target_tx_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'confirmed',
+                confidence INTEGER NOT NULL DEFAULT 100,
+                match_reason TEXT,
+                prev_source_tx_type TEXT,
+                prev_target_tx_type TEXT,
+                created_by TEXT NOT NULL DEFAULT 'auto',
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE(source_tx_id, target_tx_id),
+                CHECK(source_tx_id != target_tx_id)
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tr_rec_status ON transaction_reconciliations(status)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tr_rec_source ON transaction_reconciliations(source_tx_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tr_rec_target ON transaction_reconciliations(target_tx_id)")
 
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 

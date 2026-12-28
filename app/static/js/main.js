@@ -10,9 +10,23 @@ import { wirePrivacyControls } from "./privacy.js";
 import { loadProjections } from "./projections.js";
 import { loadRules, renderRulesTable, toggleEditRuleFields } from "./rules.js";
 import { loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter } from "./selects.js";
-import { loadSettings, openCreditCardModal, renderCategoriesManager, renderCreditCardsManager, wireDropzone } from "./settings.js";
+import { handleUploadCardReassign, handleUploadDownload, handleUploadRollback, loadSettings, openCreditCardModal, renderCategoriesManager, renderCreditCardsManager, viewUploadTransactions, wireDropzone } from "./settings.js";
 import { PREF_KEYS, historyNav, readPref, resetSessionState, state, writePref } from "./state.js";
-import { loadTransactions, renderTransactionsTable, toggleModalFields } from "./transactions.js";
+import {
+  addSplitPartRow,
+  applyBulkDelete,
+  applyBulkEdit,
+  applyEqualSplit,
+  clearTxSelection,
+  loadTransactions,
+  renderTransactionsTable,
+  submitSplitForm,
+  syncBulkControls,
+  toggleModalFields,
+  toggleSelectAllTx,
+  unsplitCurrentTx,
+} from "./transactions.js";
+import { initReconciliationPanel } from "./reconciliations.js";
 import { api, toast } from "./utils.js";
 
 async function init() {
@@ -345,6 +359,28 @@ async function init() {
 
   // Rule modal
   document.getElementById("modalTxType").addEventListener("change", toggleModalFields);
+
+  // Bulk selection & actions
+  document.getElementById("txSelectAll")?.addEventListener("change", (e) => toggleSelectAllTx(e.target.checked));
+  document.getElementById("txBulkClearBtn")?.addEventListener("click", clearTxSelection);
+  document.getElementById("bulkTxType")?.addEventListener("change", syncBulkControls);
+  document.getElementById("bulkCategory")?.addEventListener("change", syncBulkControls);
+  document.getElementById("txBulkApplyBtn")?.addEventListener("click", applyBulkEdit);
+  document.getElementById("txBulkDeleteBtn")?.addEventListener("click", applyBulkDelete);
+
+  // Split transaction modal
+  document.getElementById("closeSplitTxModal")?.addEventListener("click", () => closeModal("splitTxModal"));
+  document.getElementById("cancelSplitTxModal")?.addEventListener("click", () => closeModal("splitTxModal"));
+  document.getElementById("splitTxModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "splitTxModal") closeModal("splitTxModal");
+  });
+  document.getElementById("splitEqualBtn")?.addEventListener("click", applyEqualSplit);
+  document.getElementById("splitAddPartBtn")?.addEventListener("click", addSplitPartRow);
+  document.getElementById("splitUnsplitBtn")?.addEventListener("click", unsplitCurrentTx);
+  document.getElementById("splitTxForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitSplitForm();
+  });
   document.getElementById("modalCategory").addEventListener("change", () => syncSubcategorySelect("modalCategory", "modalSubcategory"));
   document.getElementById("closeRuleModal").addEventListener("click", () => closeModal("ruleModal"));
   document.getElementById("cancelRuleModal").addEventListener("click", () => closeModal("ruleModal"));
@@ -645,6 +681,21 @@ async function init() {
   document.getElementById("creditCardModal")?.addEventListener("click", (e) => {
     if (e.target.id === "creditCardModal") closeModal("creditCardModal");
   });
+
+  // Upload detail, reassign & rollback modal
+  document.getElementById("closeUploadDetailModal")?.addEventListener("click", () => closeModal("uploadDetailModal"));
+  document.getElementById("cancelUploadDetailModal")?.addEventListener("click", () => closeModal("uploadDetailModal"));
+  document.getElementById("uploadDetailModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "uploadDetailModal") closeModal("uploadDetailModal");
+  });
+  document.getElementById("uploadRollbackConfirmCheck")?.addEventListener("change", (e) => {
+    const btn = document.getElementById("uploadRollbackBtn");
+    if (btn) btn.disabled = !e.target.checked;
+  });
+  document.getElementById("uploadReassignBtn")?.addEventListener("click", handleUploadCardReassign);
+  document.getElementById("uploadRollbackBtn")?.addEventListener("click", handleUploadRollback);
+  document.getElementById("uploadDownloadPdfBtn")?.addEventListener("click", handleUploadDownload);
+  document.getElementById("uploadViewTxBtn")?.addEventListener("click", viewUploadTransactions);
   document.getElementById("ccColorPresets")?.querySelectorAll(".cc-color-swatch").forEach((btn) => {
     btn.addEventListener("click", () => {
       const colorInp = document.getElementById("ccColor");
@@ -707,6 +758,7 @@ async function init() {
     }
   });
 
+  initReconciliationPanel();
   initOnboarding({
     onCompleted: async () => {
       await loadCreditCards();

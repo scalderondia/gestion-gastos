@@ -44,26 +44,35 @@ const { pathToFileURL } = require("url");
 const jsDir = path.join(__dirname, "../../app/static/js");
 const load = (name) => import(pathToFileURL(path.join(jsDir, name)).href);
 
-let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders, buildHistorySnapshot, buildHashFromSnapshot,
+let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders,
+  isAbortError, beginRequest, abortRequest, abortAllRequests, api, registerAuthHandlers,
+  buildHistorySnapshot, buildHashFromSnapshot,
   parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS,
-  state, VALID_TABS, historyNav, renderKPIs, PREF_KEYS, getScopedPrefKey, readPref, writePref,
+  state, VALID_TABS, historyNav, renderKPIs, loadDashboard, loadTransactions, loadProjections,
+  PREF_KEYS, getScopedPrefKey, readPref, writePref,
   clearUserPrefs, resetSessionState, renderBillingCard, handleBillingReturnQueryParams,
   isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle,
-  renderNetWorth, renderMonthHealthCard;
+  renderNetWorth, renderMonthHealthCard, validateSplitParts, distributeEqualSplit,
+  renderTxReconciliationBadgeHtml, renderReconciliationCardHtml, formatAccountLabel;
 
 test.before(async () => {
-  ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders } = await load("utils.js"));
+  ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders,
+     isAbortError, beginRequest, abortRequest, abortAllRequests, api, registerAuthHandlers } = await load("utils.js"));
   ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS } =
     await load("navigation.js"));
   ({ state, VALID_TABS, historyNav, PREF_KEYS, getScopedPrefKey, readPref, writePref, clearUserPrefs, resetSessionState } =
     await load("state.js"));
-  ({ renderKPIs } = await load("dashboard.js"));
+  ({ renderKPIs, loadDashboard } = await load("dashboard.js"));
+  ({ loadTransactions } = await load("transactions.js"));
   ({ renderBillingCard, handleBillingReturnQueryParams } = await load("billing.js"));
   ({ isPurgeConfirmationValid } = await load("privacy.js"));
   ({ shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle } =
     await load("onboarding.js"));
-  ({ renderNetWorth } = await load("projections.js"));
+  ({ renderNetWorth, loadProjections } = await load("projections.js"));
   ({ renderMonthHealthCard } = await load("history.js"));
+  ({ validateSplitParts, distributeEqualSplit } = await load("transactions.js"));
+  ({ renderTxReconciliationBadgeHtml } = await load("transactions.js"));
+  ({ renderReconciliationCardHtml, formatAccountLabel } = await load("reconciliations.js"));
 });
 
 test.describe("Frontend Unit Tests - Formatting & Escaping", () => {
@@ -693,5 +702,287 @@ test.describe("Frontend Unit Tests - Session & Storage Isolation", () => {
     assert.strictEqual(state.billing.status, null);
     assert.strictEqual(state.openModal, null);
     assert.strictEqual(state.cameFromDash, false);
+  });
+});
+
+test.describe("Frontend Unit Tests - AbortController & Concurrent Fetch Cancellation (Issue #53)", () => {
+  test("isAbortError identifies DOMException and Error with name AbortError", () => {
+    assert.strictEqual(isAbortError(new DOMException("Aborted", "AbortError")), true);
+    const err = new Error("Aborted");
+    err.name = "AbortError";
+    assert.strictEqual(isAbortError(err), true);
+    assert.strictEqual(isAbortError(new Error("Network error")), false);
+    assert.strictEqual(isAbortError(null), false);
+    assert.strictEqual(isAbortError(undefined), false);
+  });
+
+  test("beginRequest aborts previous controller for same key without affecting other keys", () => {
+    abortAllRequests();
+    const req1 = beginRequest("transactions");
+    const reqDash = beginRequest("dashboard");
+    assert.strictEqual(req1.signal.aborted, false);
+    assert.strictEqual(reqDash.signal.aborted, false);
+
+    const req2 = beginRequest("transactions");
+    assert.strictEqual(req1.signal.aborted, true);
+    assert.strictEqual(req2.signal.aborted, false);
+    assert.strictEqual(reqDash.signal.aborted, false);
+
+    abortRequest("dashboard");
+    assert.strictEqual(reqDash.signal.aborted, true);
+    assert.strictEqual(req2.signal.aborted, false);
+
+    abortAllRequests();
+    assert.strictEqual(req2.signal.aborted, true);
+  });
+
+  test("resetSessionState aborts all in-flight requests", () => {
+    abortAllRequests();
+    const req = beginRequest("history");
+    assert.strictEqual(req.signal.aborted, false);
+    resetSessionState();
+    assert.strictEqual(req.signal.aborted, true);
+  });
+
+  test("api() aborts without retry when signal is aborted during 401 refresh", async () => {
+    const prevFetch = global.fetch;
+    let fetchCount = 0;
+    const controller = new AbortController();
+    registerAuthHandlers({
+      onRefresh: async () => {
+        controller.abort();
+        return true;
+      },
+    });
+    global.fetch = async () => {
+      fetchCount += 1;
+      return { status: 401, ok: false, json: async () => ({}) };
+    };
+    try {
+      await assert.rejects(
+        () => api("/api/transactions", { signal: controller.signal }),
+        (err) => isAbortError(err)
+      );
+      assert.strictEqual(fetchCount, 1);
+    } finally {
+      registerAuthHandlers({});
+      global.fetch = prevFetch;
+    }
+  });
+
+  test("concurrent loadTransactions calls abort previous request, avoid error toast, and keep latest state", async () => {
+    const prevFetch = global.fetch;
+    const prevGetEl = global.document.getElementById;
+    const prevQuerySel = global.document.querySelector;
+    const prevCreateEl = global.document.createElement;
+    const toasts = [];
+    global.document.querySelector = () => null;
+    global.document.createElement = (tag) => {
+      if (tag === "template") {
+        return { innerHTML: "", content: { querySelectorAll: () => [] } };
+      }
+      return prevCreateEl(tag);
+    };
+    global.document.getElementById = (id) => {
+      if (id === "toastContainer") {
+        return { appendChild(el) { toasts.push(el); } };
+      }
+      return { ...prevGetEl(id), appendChild() {}, querySelector: () => null };
+    };
+
+    const resolvers = [];
+    global.fetch = (url, opts = {}) => {
+      return new Promise((resolve, reject) => {
+        const idx = resolvers.length;
+        resolvers.push({ resolve, reject, url, signal: opts.signal });
+        if (opts.signal) {
+          opts.signal.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }
+      });
+    };
+
+    try {
+      state.transactions = [];
+      const p1 = loadTransactions();
+      const p2 = loadTransactions();
+
+      assert.strictEqual(resolvers.length, 2);
+      assert.strictEqual(resolvers[0].signal.aborted, true);
+      assert.strictEqual(resolvers[1].signal.aborted, false);
+
+      resolvers[1].resolve({
+        ok: true,
+        status: 200,
+        json: async () => [{ id: 999, description_clean: "Latest" }],
+      });
+
+      await Promise.all([p1, p2]);
+      assert.strictEqual(state.transactions.length, 1);
+      assert.strictEqual(state.transactions[0].id, 999);
+      assert.strictEqual(toasts.length, 0);
+    } finally {
+      abortAllRequests();
+      global.fetch = prevFetch;
+      global.document.getElementById = prevGetEl;
+      global.document.querySelector = prevQuerySel;
+      global.document.createElement = prevCreateEl;
+    }
+  });
+
+  test("concurrent loadDashboard and loadProjections abort previous requests without error toast", async () => {
+    const prevFetch = global.fetch;
+    const prevGetEl = global.document.getElementById;
+    const toasts = [];
+    global.document.getElementById = (id) => {
+      if (id === "toastContainer") {
+        return { appendChild(el) { toasts.push(el); } };
+      }
+      return prevGetEl(id);
+    };
+
+    const calls = [];
+    global.fetch = (url, opts = {}) => {
+      return new Promise((resolve, reject) => {
+        calls.push({ url, signal: opts.signal, resolve, reject });
+        if (opts.signal) {
+          opts.signal.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }
+      });
+    };
+
+    try {
+      const d1 = loadDashboard();
+      const d2 = loadDashboard();
+      assert.strictEqual(calls[0].signal.aborted, true);
+      assert.strictEqual(calls[1].signal.aborted, true);
+      // Resolve d2 calls with minimal valid payloads or let them fail? Wait:
+      // resolve d2 with minimal payloads so d2 completes cleanly without error toast
+      calls[2].resolve({ ok: true, status: 200, json: async () => ({ months: [], active_month: "2026-11", kpis: {}, by_category: [] }) });
+      calls[3].resolve({ ok: true, status: 200, json: async () => ({ assets: {}, liabilities: {} }) });
+      await Promise.all([d1, d2]);
+
+      const projCallsStart = calls.length;
+      const pr1 = loadProjections();
+      const pr2 = loadProjections();
+      assert.strictEqual(calls[projCallsStart].signal.aborted, true);
+      assert.strictEqual(calls[projCallsStart + 1].signal.aborted, true);
+      calls[projCallsStart + 2].resolve({ ok: true, status: 200, json: async () => ({ months: [] }) });
+      calls[projCallsStart + 3].resolve({ ok: true, status: 200, json: async () => ({ assets: {}, liabilities: {} }) });
+      await Promise.all([pr1, pr2]);
+
+      assert.strictEqual(toasts.length, 0);
+    } finally {
+      abortAllRequests();
+      global.fetch = prevFetch;
+      global.document.getElementById = prevGetEl;
+    }
+  });
+});
+
+test.describe("Frontend Unit Tests - Bulk Edit & Split Transactions (Issue #56)", () => {
+  test("MODAL_IDS includes splitTxModal and resetSessionState clears selectedTxIds", () => {
+    assert.ok(MODAL_IDS.includes("splitTxModal"));
+    state.selectedTxIds.add(10);
+    state.selectedTxIds.add(20);
+    state.lastSelectedTxId = 20;
+    resetSessionState();
+    assert.strictEqual(state.selectedTxIds.size, 0);
+    assert.strictEqual(state.lastSelectedTxId, null);
+  });
+
+  test("distributeEqualSplit splits integer amounts with exact sum", () => {
+    const p2 = distributeEqualSplit(10000, 2);
+    assert.deepStrictEqual(p2, [5000, 5000]);
+
+    const p3 = distributeEqualSplit(10000, 3);
+    assert.strictEqual(p3.length, 3);
+    assert.strictEqual(p3.reduce((a, b) => a + b, 0), 10000);
+    assert.ok(p3.every((v) => Number.isInteger(v) && v > 0));
+  });
+
+  test("validateSplitParts enforces >=2 parts, positive amounts, and exact sum", () => {
+    assert.strictEqual(validateSplitParts(10000, [{ amount: 6000 }, { amount: 4000 }]).valid, true);
+
+    const missing = validateSplitParts(10000, [{ amount: 6000 }, { amount: 3000 }]);
+    assert.strictEqual(missing.valid, false);
+    assert.strictEqual(missing.remaining, 1000);
+
+    const over = validateSplitParts(10000, [{ amount: 6000 }, { amount: 5000 }]);
+    assert.strictEqual(over.valid, false);
+    assert.strictEqual(over.remaining, -1000);
+
+    const nonPos = validateSplitParts(10000, [{ amount: 10000 }, { amount: 0 }]);
+    assert.strictEqual(nonPos.valid, false);
+
+    const tooFew = validateSplitParts(10000, [{ amount: 10000 }]);
+    assert.strictEqual(tooFew.valid, false);
+  });
+});
+
+test.describe("Frontend Unit Tests - Reconciliation UI Helpers", () => {
+  test("renderTxReconciliationBadgeHtml renders confirmed and suggested badges safely", () => {
+    assert.strictEqual(renderTxReconciliationBadgeHtml({}), "");
+    const conf = renderTxReconciliationBadgeHtml({
+      reconciliation_status: "confirmed",
+      reconciliation_kind: "card_payment",
+      reconciliation_counterpart_account: "credit_cmr",
+      reconciliation_counterpart_description: "PAGO CMR <script>",
+    });
+    assert.ok(conf.includes("tx-rec-badge is-confirmed"));
+    assert.ok(conf.includes("⇄ Conciliado"));
+    assert.ok(!conf.includes("<script>"));
+
+    const sugg = renderTxReconciliationBadgeHtml({
+      reconciliation_status: "suggested",
+      reconciliation_kind: "internal_transfer",
+    });
+    assert.ok(sugg.includes("tx-rec-badge is-suggested"));
+    assert.ok(sugg.includes("⇄ Sugerido"));
+  });
+
+  test("renderReconciliationCardHtml renders pair legs and actions by status", () => {
+    assert.strictEqual(formatAccountLabel("mercado_pago"), "Mercado Pago");
+    const cardSugg = renderReconciliationCardHtml({
+      id: 42,
+      kind: "internal_transfer",
+      status: "suggested",
+      confidence: 80,
+      source_account: "debit_checking",
+      source_date: "2026-11-05",
+      source_description: "TRASPASO MP",
+      source_monto: 50000,
+      target_account: "mercado_pago",
+      target_date: "2026-11-05",
+      target_description: "ABONO MP",
+      target_monto: 50000,
+    });
+    assert.ok(cardSugg.includes("Sugerido"));
+    assert.ok(cardSugg.includes("Traspaso propio · 80%"));
+    assert.ok(cardSugg.includes("rec-confirm-btn"));
+    assert.ok(cardSugg.includes("rec-reject-btn"));
+    assert.ok(cardSugg.includes("-$50.000"));
+    assert.ok(cardSugg.includes("+$50.000"));
+
+    const cardConf = renderReconciliationCardHtml({
+      id: 43,
+      kind: "card_payment",
+      status: "confirmed",
+      confidence: 98,
+      source_account: "debit_checking",
+      source_date: "2026-11-10",
+      source_description: "PAGO CMR",
+      source_monto: 120000,
+      target_account: "credit_cmr",
+      target_date: "2026-11-10",
+      target_description: "PAGO EN LINEA",
+      target_valor_cuota: -120000,
+    });
+    assert.ok(cardConf.includes("Confirmado"));
+    assert.ok(cardConf.includes("rec-unlink-btn"));
+    assert.ok(!cardConf.includes("rec-confirm-btn"));
   });
 });

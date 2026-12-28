@@ -1,18 +1,23 @@
 import { openModal } from "./navigation.js";
 import { syncSubcategorySelect } from "./selects.js";
 import { state } from "./state.js";
-import { api, esc, fmtCLP, safeColor, toast } from "./utils.js";
+import { api, beginRequest, esc, fmtCLP, isAbortError, safeColor, toast } from "./utils.js";
 
 export async function loadRules() {
+  const { signal, isCurrent, release } = beginRequest("rules");
   let rules, suggRes;
   try {
     [rules, suggRes] = await Promise.all([
-      api("/api/rules"),
-      api("/api/rules/suggestions"),
+      api("/api/rules", { signal }),
+      api("/api/rules/suggestions", { signal }),
     ]);
+    if (!isCurrent()) return;
   } catch (err) {
+    if (isAbortError(err)) return;
     toast(err.message || "Error al cargar diccionario", true);
     return;
+  } finally {
+    release();
   }
   state.rules = rules;
   renderRuleSuggestions(suggRes?.suggestions || []);

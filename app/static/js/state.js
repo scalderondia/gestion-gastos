@@ -92,11 +92,24 @@ function createInitialTxFilters() {
     subcategoryId: "",
     budgetScope: "all",
     onlyUncat: false,
+    uploadId: null,
     search: "",
   };
 }
 
+function createInitialTxPagination() {
+  return {
+    limit: 100,
+    offset: 0,
+    total: 0,
+    hasMore: false,
+    loading: false,
+    summary: null,
+  };
+}
+
 export function resetSessionState() {
+  abortAllRequests();
   state.tab = "dashboard";
   state.billing.status = null;
   state.workspace = createInitialWorkspace();
@@ -104,6 +117,7 @@ export function resetSessionState() {
   state.creditCards = [];
   state.dash = createInitialDash();
   state.txFilters = createInitialTxFilters();
+  state.txPagination = createInitialTxPagination();
   state.cameFromDash = false;
   state.returnTab = "dashboard";
   state.transactions = [];
@@ -116,6 +130,8 @@ export function resetSessionState() {
   state.activePlansFilter = "all";
   state.activePlansPerson = null;
   state.rules = [];
+  state.selectedTxIds = new Set();
+  state.lastSelectedTxId = null;
   state.openModal = null;
 }
 
@@ -177,11 +193,13 @@ export const state = {
     subcategoryId: "",
     budgetScope: "all",
     onlyUncat: false,
+    uploadId: null,
     search: "",
   },
   cameFromDash: false,
   returnTab: "dashboard",
   transactions: [],
+  txPagination: createInitialTxPagination(),
   projections: null,
   projScenario: "plan",
   projCreditCardId: "all",
@@ -191,6 +209,8 @@ export const state = {
   activePlansFilter: "all",
   activePlansPerson: null,
   rules: [],
+  selectedTxIds: new Set(),
+  lastSelectedTxId: null,
   openModal: null,
 };
 
@@ -200,6 +220,8 @@ export const historyNav = {
   index: 0,
   suppressPopstate: 0,
 };
+
+import { abortAllRequests } from "./utils.js";
 
 export const MONTH_NAMES = [
   "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",

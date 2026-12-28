@@ -4,7 +4,7 @@ Guía rápida del repositorio para agentes y subagentes. Léela primero antes de
 
 ## Stack y Mapa de Archivos
 - **Backend (FastAPI + SQLite):**
-  - `app/main.py`: entrypoint FastAPI, lifespan startup (`init_db()` + `migrate()`), montaje de `/static` y registro de routers.
+  - `app/main.py`: entrypoint FastAPI, lifespan startup (`init_db()` + `migrate()`), montaje de `/static` y registro de routers; `app/static_assets.py`: hashing SHA-256 e `<script type="importmap">` automático para `index.html`.
   - `app/schemas.py`: modelos Pydantic de request y alias `Literal` compartidos.
   - `app/helpers.py`: helpers compartidos entre routers (`_read_settings`, `_resolve_credit_card_id`, `_has_fixed_psicologo`, `ensure_month_pending_items_seeded`).
   - `app/routers/`: routers FastAPI (`settings.py`, `uploads.py`, `transactions.py`, `categories.py`, `analytics.py`, `projections.py`).
@@ -21,7 +21,7 @@ Guía rápida del repositorio para agentes y subagentes. Léela primero antes de
   - `app/parsers/`: arquitectura extensible multi-banco (`base.py`, `common.py`, `registry.py`, `falabella_cmr.py`, `falabella_debit.py`, `banco_chile.py`, `santander.py`, `bci.py`).
   - `app/pdf_parser.py` y `app/debit_parser.py`: shims de compatibilidad hacia `app/parsers/`.
 - **Frontend (Vanilla HTML/CSS/JS, sin build step):**
-  - `app/static/index.html`, `app/static/styles.css` y ES Modules nativos en `app/static/js/` (entrada `main.js`; `state.js`, `utils.js`, `navigation.js`, `selects.js`, `dashboard.js`, `history.js`, `matrix.js`, `transactions.js`, `projections.js`, `plans.js`, `rules.js`, `settings.js`). Al cambiar JS, subir `?v=` del `<script type="module">` en `index.html`.
+  - `app/static/index.html`, `app/static/styles.css` y ES Modules nativos en `app/static/js/` (entrada `main.js`; `state.js`, `utils.js`, `navigation.js`, `selects.js`, `dashboard.js`, `history.js`, `matrix.js`, `transactions.js`, `projections.js`, `plans.js`, `rules.js`, `settings.js`). Cache-busting automático vía `importmap` y hash por contenido en `GET /` (sin bump manual de `?v=`).
 - **Tests:**
   - `tests/test_parser_and_app.py`: suite principal y pruebas de migración/lifespan.
   - `tests/test_multi_credit_cards.py`: soporte multi-tarjeta, filtros y compatibilidad histórica.
