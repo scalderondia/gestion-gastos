@@ -90,15 +90,15 @@ export function renderNetWorth(nw) {
   }
 
   wrap.innerHTML = `
-    <div class="closing-box" style="background:#f0fdf4;border:1px solid #bbf7d0;">
-      <div class="closing-box-label" style="color:#166534;">Activos Líquidos</div>
-      <div class="closing-box-val" style="color:#059669;">${fmtCLP(a.liquid_cash || 0)}</div>
-      <div class="closing-box-sub" style="color:#15803d;">Débito ${fmtCLP(a.debit_balance)} · MP ${fmtCLP(a.mercado_pago_balance)} · Fintual ${fmtCLP(a.fintual_balance)}${(a.cash_balance || 0) !== 0 ? ` · Efec. ${fmtCLP(a.cash_balance)}` : ""}</div>
+    <div class="closing-box closing-box--ok">
+      <div class="closing-box-label">Activos Líquidos</div>
+      <div class="closing-box-val">${fmtCLP(a.liquid_cash || 0)}</div>
+      <div class="closing-box-sub">Débito ${fmtCLP(a.debit_balance)} · MP ${fmtCLP(a.mercado_pago_balance)} · Fintual ${fmtCLP(a.fintual_balance)}${(a.cash_balance || 0) !== 0 ? ` · Efec. ${fmtCLP(a.cash_balance)}` : ""}</div>
     </div>
-    <div class="closing-box" style="background:#fff1f2;border:1px solid #fecdd3;">
-      <div class="closing-box-label" style="color:#9f1239;">Pasivos Tarjetas</div>
-      <div class="closing-box-val" style="color:#be123c;">−${fmtCLP(l.total_liabilities || 0)}</div>
-      <div class="closing-box-sub" style="color:#be123c;">Propias ${fmtCLP(l.own_installments_debt)}${(l.third_party_installments_debt || 0) > 0 ? ` · Terceros ${fmtCLP(l.third_party_installments_debt)}` : ""} · Ciclo 1c ${fmtCLP(l.cmr_current_1c)}</div>
+    <div class="closing-box closing-box--danger">
+      <div class="closing-box-label">Pasivos Tarjetas</div>
+      <div class="closing-box-val">−${fmtCLP(l.total_liabilities || 0)}</div>
+      <div class="closing-box-sub">Propias ${fmtCLP(l.own_installments_debt)}${(l.third_party_installments_debt || 0) > 0 ? ` · Terceros ${fmtCLP(l.third_party_installments_debt)}` : ""} · Ciclo 1c ${fmtCLP(l.cmr_current_1c)}</div>
       ${(l.by_card || []).length > 1
         ? `<div class="nw-card-breakdown">${l.by_card.map((c) => `
             <div class="nw-card-row">
@@ -107,18 +107,18 @@ export function renderNetWorth(nw) {
             </div>`).join("")}</div>`
         : ""}
     </div>
-    <div class="closing-box" style="background:#eff6ff;border:1px solid #bfdbfe;">
-      <div class="closing-box-label" style="color:#1e40af;">Patrimonio Neto</div>
-      <div class="closing-box-val" style="color:${nw.net_worth >= 0 ? "#0284c7" : "#be123c"};">${nw.net_worth >= 0 ? "" : "−"}${fmtCLP(Math.abs(nw.net_worth))}</div>
-      <div class="closing-box-sub" style="color:#1d4ed8;">Líquido − deuda propia CMR (terceros ${fmtCLP(a.third_party_receivable || 0)} se compensa)</div>
+    <div class="closing-box closing-box--info">
+      <div class="closing-box-label">Patrimonio Neto</div>
+      <div class="closing-box-val" style="${nw.net_worth < 0 ? "color:var(--danger-val);" : ""}">${nw.net_worth >= 0 ? "" : "−"}${fmtCLP(Math.abs(nw.net_worth))}</div>
+      <div class="closing-box-sub">Líquido − deuda propia CMR (terceros ${fmtCLP(a.third_party_receivable || 0)} se compensa)</div>
     </div>
-    <div class="closing-box closing-box-net" style="background:#f8fafc;border:1px solid #e2e8f0;">
-      <div class="closing-box-label" style="color:#334155;">Fondo de Emergencia</div>
-      <div class="closing-box-val" style="color:${efColor};">${efMonths.toFixed(1)} <span style="font-size:13px;font-weight:600;color:#64748b;">/ ${efTarget} meses</span></div>
+    <div class="closing-box closing-box-net closing-box--neutral">
+      <div class="closing-box-label">Fondo de Emergencia</div>
+      <div class="closing-box-val" style="color:${efColor};">${efMonths.toFixed(1)} <span style="font-size:13px;font-weight:600;color:var(--muted);">/ ${efTarget} meses</span></div>
       <div class="progress-track" style="margin-top:6px;">
         <div class="progress-fill" style="width:${efPct}%;background:${efColor}"></div>
       </div>
-      <div class="closing-box-sub" style="color:#64748b;">${efSub}</div>
+      <div class="closing-box-sub">${efSub}</div>
     </div>
   `;
 }
@@ -533,19 +533,19 @@ export function renderProjectionChart(months) {
         <!-- Label above bar -->
         <text x="${cx}" y="${Math.max(padT + 12, barY - 5)}" text-anchor="middle" font-size="10" fill="${isPos ? "#047857" : "#be123c"}" font-weight="600">${valLabel}</text>
         <!-- X-axis Month Label -->
-        <text x="${cx}" y="${h - 14}" text-anchor="middle" font-size="11" fill="#475569" font-weight="${state.selectedProjMonth === m.month ? "700" : "500"}">${fmtMonth(m.month).slice(0, 3)}</text>
-        <text x="${cx}" y="${h - 2}" text-anchor="middle" font-size="9" fill="#94a3b8">${m.month.slice(2, 4)}</text>
+        <text x="${cx}" y="${h - 14}" text-anchor="middle" font-size="11" fill="var(--chart-label-strong)" font-weight="${state.selectedProjMonth === m.month ? "700" : "500"}">${fmtMonth(m.month).slice(0, 3)}</text>
+        <text x="${cx}" y="${h - 2}" text-anchor="middle" font-size="9" fill="var(--muted)">${m.month.slice(2, 4)}</text>
       </g>
     `;
   }).join("");
 
   // Build SVG polyline/path for Cuotas CMR
   const cmrPathD = cmrPoints.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
-  const cmrDots = cmrPoints.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="#8b5cf6" stroke="#ffffff" stroke-width="1.5" />`).join("");
+  const cmrDots = cmrPoints.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="#8b5cf6" stroke="var(--chart-stroke-contrast)" stroke-width="1.5" />`).join("");
 
   // Build SVG polyline/path for Ahorro Acumulado
   const cumPathD = cumPoints.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
-  const cumDots = cumPoints.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="#0284c7" stroke="#ffffff" stroke-width="1.5" />`).join("");
+  const cumDots = cumPoints.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="#0284c7" stroke="var(--chart-stroke-contrast)" stroke-width="1.5" />`).join("");
 
   const linesSvg = `
     <!-- Line: Cuotas CMR -->
@@ -754,10 +754,10 @@ export function selectProjMonth(ym) {
         <div style="font-size:16px;font-weight:700;color:#4f46e5;">${fmtCLP(bucket.cmr_total ?? 0)}</div>
         <div style="font-size:11px;color:#64748b;">Propio ${fmtCLP(bucket.own_total ?? 0)} · Terc. ${fmtCLP(bucket.third_party_total ?? 0)}</div>
       </div>
-      <div style="background:#f0fdfa;border:1px solid #99f6e4;border-radius:8px;padding:10px;">
-        <div style="font-size:11.5px;color:#115e59;">Saldo sin variables</div>
-        <div style="font-size:16px;font-weight:700;color:#0f766e;">${fmtCLP(bucket.projected_balance_no_vars ?? 0)}</div>
-        <div style="font-size:11px;color:#0284c7;font-weight:600;">Por día (${bucket.days_in_month || 30}d): ${fmtCLP(bucket.daily_balance_no_vars ?? 0)}</div>
+      <div class="surface-box--accent">
+        <div style="font-size:11.5px;color:var(--primary);">Saldo sin variables</div>
+        <div style="font-size:16px;font-weight:700;color:var(--primary);">${fmtCLP(bucket.projected_balance_no_vars ?? 0)}</div>
+        <div style="font-size:11px;color:var(--info-val);font-weight:600;">Por día (${bucket.days_in_month || 30}d): ${fmtCLP(bucket.daily_balance_no_vars ?? 0)}</div>
       </div>
     </div>
 
