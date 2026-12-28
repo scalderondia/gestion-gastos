@@ -2,7 +2,7 @@ import { loadDashboard, updateUncategorizedBadge } from "./dashboard.js";
 import { openModal } from "./navigation.js";
 import { getSubcategories, syncSubcategorySelect } from "./selects.js";
 import { state } from "./state.js";
-import { api, esc, fmtCLP, suggestPattern, toast } from "./utils.js";
+import { api, beginRequest, esc, fmtCLP, isAbortError, suggestPattern, toast } from "./utils.js";
 
 export async function loadTransactions({ append = false } = {}) {
   const pag = state.txPagination;
@@ -13,9 +13,9 @@ export async function loadTransactions({ append = false } = {}) {
     pag.hasMore = false;
   }
 
+  const { signal, isCurrent, release } = beginRequest("transactions");
   const limit = pag.limit || 100;
   const offset = append ? pag.offset : 0;
-
   const f = state.txFilters;
   const qs = new URLSearchParams({
     month: f.month || "all",
@@ -41,12 +41,16 @@ export async function loadTransactions({ append = false } = {}) {
 
   let res;
   try {
-    res = await api(`/api/transactions?${qs}`);
+    res = await api(`/api/transactions?${qs}`, { signal });
+    if (!isCurrent()) return;
   } catch (err) {
     pag.loading = false;
     if (append) updateTxSentinel();
+    if (isAbortError(err)) return;
     toast(err.message || "Error al cargar movimientos", true);
     return;
+  } finally {
+    release();
   }
 
   const items = Array.isArray(res) ? res : (res.items || []);

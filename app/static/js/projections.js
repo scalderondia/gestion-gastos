@@ -1,9 +1,10 @@
 import { populateThirdPartySuggestions, renderActivePlans, renderThirdPartySummary } from "./plans.js";
 import { loadCategories, loadCreditCards } from "./selects.js";
 import { state } from "./state.js";
-import { api, appliesToMonth, esc, fmtCLP, fmtMonth, formatActiveMonths, hideTooltip, safeColor, showTooltip, toast } from "./utils.js";
+import { api, appliesToMonth, beginRequest, esc, fmtCLP, fmtMonth, formatActiveMonths, hideTooltip, isAbortError, safeColor, showTooltip, toast } from "./utils.js";
 
 export async function loadProjections() {
+  const { signal, isCurrent, release } = beginRequest("projections");
   const monthsAhead = document.getElementById("projHorizonSelect").value;
   const titular = document.getElementById("projTitularSelect").value;
   const scenario = state.projScenario || "plan";
@@ -22,12 +23,16 @@ export async function loadProjections() {
   let data, nw;
   try {
     [data, nw] = await Promise.all([
-      api(`/api/projections?${projQs}`),
-      api(nwUrl),
+      api(`/api/projections?${projQs}`, { signal }),
+      api(nwUrl, { signal }),
     ]);
+    if (!isCurrent()) return;
   } catch (err) {
+    if (isAbortError(err)) return;
     toast(err.message || "Error al cargar proyecciones", true);
     return;
+  } finally {
+    release();
   }
   state.projections = data;
   state.netWorth = nw;

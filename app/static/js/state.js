@@ -108,6 +108,7 @@ function createInitialTxPagination() {
 }
 
 export function resetSessionState() {
+  abortAllRequests();
   state.tab = "dashboard";
   state.billing.status = null;
   state.workspace = createInitialWorkspace();
@@ -213,6 +214,8 @@ export const historyNav = {
   index: 0,
   suppressPopstate: 0,
 };
+
+import { abortAllRequests } from "./utils.js";
 
 export const MONTH_NAMES = [
   "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",

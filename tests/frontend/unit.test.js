@@ -44,25 +44,30 @@ const { pathToFileURL } = require("url");
 const jsDir = path.join(__dirname, "../../app/static/js");
 const load = (name) => import(pathToFileURL(path.join(jsDir, name)).href);
 
-let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders, buildHistorySnapshot, buildHashFromSnapshot,
+let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders,
+  isAbortError, beginRequest, abortRequest, abortAllRequests, api, registerAuthHandlers,
+  buildHistorySnapshot, buildHashFromSnapshot,
   parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS,
-  state, VALID_TABS, historyNav, renderKPIs, PREF_KEYS, getScopedPrefKey, readPref, writePref,
+  state, VALID_TABS, historyNav, renderKPIs, loadDashboard, loadTransactions, loadProjections,
+  PREF_KEYS, getScopedPrefKey, readPref, writePref,
   clearUserPrefs, resetSessionState, renderBillingCard, handleBillingReturnQueryParams,
   isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle,
   renderNetWorth, renderMonthHealthCard;
 
 test.before(async () => {
-  ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders } = await load("utils.js"));
+  ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders,
+     isAbortError, beginRequest, abortRequest, abortAllRequests, api, registerAuthHandlers } = await load("utils.js"));
   ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS } =
     await load("navigation.js"));
   ({ state, VALID_TABS, historyNav, PREF_KEYS, getScopedPrefKey, readPref, writePref, clearUserPrefs, resetSessionState } =
     await load("state.js"));
-  ({ renderKPIs } = await load("dashboard.js"));
+  ({ renderKPIs, loadDashboard } = await load("dashboard.js"));
+  ({ loadTransactions } = await load("transactions.js"));
   ({ renderBillingCard, handleBillingReturnQueryParams } = await load("billing.js"));
   ({ isPurgeConfirmationValid } = await load("privacy.js"));
   ({ shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle } =
     await load("onboarding.js"));
-  ({ renderNetWorth } = await load("projections.js"));
+  ({ renderNetWorth, loadProjections } = await load("projections.js"));
   ({ renderMonthHealthCard } = await load("history.js"));
 });
 
@@ -693,5 +698,183 @@ test.describe("Frontend Unit Tests - Session & Storage Isolation", () => {
     assert.strictEqual(state.billing.status, null);
     assert.strictEqual(state.openModal, null);
     assert.strictEqual(state.cameFromDash, false);
+  });
+});
+
+test.describe("Frontend Unit Tests - AbortController & Concurrent Fetch Cancellation (Issue #53)", () => {
+  test("isAbortError identifies DOMException and Error with name AbortError", () => {
+    assert.strictEqual(isAbortError(new DOMException("Aborted", "AbortError")), true);
+    const err = new Error("Aborted");
+    err.name = "AbortError";
+    assert.strictEqual(isAbortError(err), true);
+    assert.strictEqual(isAbortError(new Error("Network error")), false);
+    assert.strictEqual(isAbortError(null), false);
+    assert.strictEqual(isAbortError(undefined), false);
+  });
+
+  test("beginRequest aborts previous controller for same key without affecting other keys", () => {
+    abortAllRequests();
+    const req1 = beginRequest("transactions");
+    const reqDash = beginRequest("dashboard");
+    assert.strictEqual(req1.signal.aborted, false);
+    assert.strictEqual(reqDash.signal.aborted, false);
+
+    const req2 = beginRequest("transactions");
+    assert.strictEqual(req1.signal.aborted, true);
+    assert.strictEqual(req2.signal.aborted, false);
+    assert.strictEqual(reqDash.signal.aborted, false);
+
+    abortRequest("dashboard");
+    assert.strictEqual(reqDash.signal.aborted, true);
+    assert.strictEqual(req2.signal.aborted, false);
+
+    abortAllRequests();
+    assert.strictEqual(req2.signal.aborted, true);
+  });
+
+  test("resetSessionState aborts all in-flight requests", () => {
+    abortAllRequests();
+    const req = beginRequest("history");
+    assert.strictEqual(req.signal.aborted, false);
+    resetSessionState();
+    assert.strictEqual(req.signal.aborted, true);
+  });
+
+  test("api() aborts without retry when signal is aborted during 401 refresh", async () => {
+    const prevFetch = global.fetch;
+    let fetchCount = 0;
+    const controller = new AbortController();
+    registerAuthHandlers({
+      onRefresh: async () => {
+        controller.abort();
+        return true;
+      },
+    });
+    global.fetch = async () => {
+      fetchCount += 1;
+      return { status: 401, ok: false, json: async () => ({}) };
+    };
+    try {
+      await assert.rejects(
+        () => api("/api/transactions", { signal: controller.signal }),
+        (err) => isAbortError(err)
+      );
+      assert.strictEqual(fetchCount, 1);
+    } finally {
+      registerAuthHandlers({});
+      global.fetch = prevFetch;
+    }
+  });
+
+  test("concurrent loadTransactions calls abort previous request, avoid error toast, and keep latest state", async () => {
+    const prevFetch = global.fetch;
+    const prevGetEl = global.document.getElementById;
+    const prevQuerySel = global.document.querySelector;
+    const prevCreateEl = global.document.createElement;
+    const toasts = [];
+    global.document.querySelector = () => null;
+    global.document.createElement = (tag) => {
+      if (tag === "template") {
+        return { innerHTML: "", content: { querySelectorAll: () => [] } };
+      }
+      return prevCreateEl(tag);
+    };
+    global.document.getElementById = (id) => {
+      if (id === "toastContainer") {
+        return { appendChild(el) { toasts.push(el); } };
+      }
+      return { ...prevGetEl(id), appendChild() {}, querySelector: () => null };
+    };
+
+    const resolvers = [];
+    global.fetch = (url, opts = {}) => {
+      return new Promise((resolve, reject) => {
+        const idx = resolvers.length;
+        resolvers.push({ resolve, reject, url, signal: opts.signal });
+        if (opts.signal) {
+          opts.signal.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }
+      });
+    };
+
+    try {
+      state.transactions = [];
+      const p1 = loadTransactions();
+      const p2 = loadTransactions();
+
+      assert.strictEqual(resolvers.length, 2);
+      assert.strictEqual(resolvers[0].signal.aborted, true);
+      assert.strictEqual(resolvers[1].signal.aborted, false);
+
+      resolvers[1].resolve({
+        ok: true,
+        status: 200,
+        json: async () => [{ id: 999, description_clean: "Latest" }],
+      });
+
+      await Promise.all([p1, p2]);
+      assert.strictEqual(state.transactions.length, 1);
+      assert.strictEqual(state.transactions[0].id, 999);
+      assert.strictEqual(toasts.length, 0);
+    } finally {
+      abortAllRequests();
+      global.fetch = prevFetch;
+      global.document.getElementById = prevGetEl;
+      global.document.querySelector = prevQuerySel;
+      global.document.createElement = prevCreateEl;
+    }
+  });
+
+  test("concurrent loadDashboard and loadProjections abort previous requests without error toast", async () => {
+    const prevFetch = global.fetch;
+    const prevGetEl = global.document.getElementById;
+    const toasts = [];
+    global.document.getElementById = (id) => {
+      if (id === "toastContainer") {
+        return { appendChild(el) { toasts.push(el); } };
+      }
+      return prevGetEl(id);
+    };
+
+    const calls = [];
+    global.fetch = (url, opts = {}) => {
+      return new Promise((resolve, reject) => {
+        calls.push({ url, signal: opts.signal, resolve, reject });
+        if (opts.signal) {
+          opts.signal.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }
+      });
+    };
+
+    try {
+      const d1 = loadDashboard();
+      const d2 = loadDashboard();
+      assert.strictEqual(calls[0].signal.aborted, true);
+      assert.strictEqual(calls[1].signal.aborted, true);
+      // Resolve d2 calls with minimal valid payloads or let them fail? Wait:
+      // resolve d2 with minimal payloads so d2 completes cleanly without error toast
+      calls[2].resolve({ ok: true, status: 200, json: async () => ({ months: [], active_month: "2026-11", kpis: {}, by_category: [] }) });
+      calls[3].resolve({ ok: true, status: 200, json: async () => ({ assets: {}, liabilities: {} }) });
+      await Promise.all([d1, d2]);
+
+      const projCallsStart = calls.length;
+      const pr1 = loadProjections();
+      const pr2 = loadProjections();
+      assert.strictEqual(calls[projCallsStart].signal.aborted, true);
+      assert.strictEqual(calls[projCallsStart + 1].signal.aborted, true);
+      calls[projCallsStart + 2].resolve({ ok: true, status: 200, json: async () => ({ months: [] }) });
+      calls[projCallsStart + 3].resolve({ ok: true, status: 200, json: async () => ({ assets: {}, liabilities: {} }) });
+      await Promise.all([pr1, pr2]);
+
+      assert.strictEqual(toasts.length, 0);
+    } finally {
+      abortAllRequests();
+      global.fetch = prevFetch;
+      global.document.getElementById = prevGetEl;
+    }
   });
 });

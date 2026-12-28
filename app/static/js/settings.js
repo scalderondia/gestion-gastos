@@ -4,15 +4,24 @@ import { openModal } from "./navigation.js";
 import { loadWorkspace } from "./onboarding.js";
 import { loadCategories, loadCreditCards } from "./selects.js";
 import { state } from "./state.js";
-import { api, esc, fmtCLP, fmtMonth, safeColor, toast } from "./utils.js";
+import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, safeColor, toast } from "./utils.js";
 
 export async function loadSettings() {
+  const { signal, isCurrent, release } = beginRequest("settings");
   let uploads, settings;
   try {
-    [uploads, settings] = await Promise.all([api("/api/uploads"), api("/api/settings"), loadWorkspace()]);
+    [uploads, settings] = await Promise.all([
+      api("/api/uploads", { signal }),
+      api("/api/settings", { signal }),
+      loadWorkspace({ signal }),
+    ]);
+    if (!isCurrent()) return;
   } catch (err) {
+    if (isAbortError(err)) return;
     toast(err.message || "Error al cargar configuración", true);
     return;
+  } finally {
+    release();
   }
   const limitInp = document.getElementById("cmrLimitInput");
   if (limitInp) limitInp.value = settings.cmr_credit_limit || "";
@@ -40,7 +49,9 @@ export async function loadSettings() {
         )
         .join("");
 
+  if (signal.aborted) return;
   await loadCreditCards();
+  if (signal.aborted) return;
   renderCreditCardsManager();
   renderCategoriesManager();
   await loadBillingSection();

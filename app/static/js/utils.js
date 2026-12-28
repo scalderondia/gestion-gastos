@@ -71,6 +71,51 @@ export function toast(msg, isError = false) {
 
 let _refreshHandler = null;
 let _unauthorizedHandler = null;
+const _activeRequests = new Map();
+
+export function isAbortError(err) {
+  return Boolean(err && err.name === "AbortError");
+}
+
+function createAbortError() {
+  if (typeof DOMException !== "undefined") {
+    return new DOMException("The operation was aborted.", "AbortError");
+  }
+  const err = new Error("The operation was aborted.");
+  err.name = "AbortError";
+  return err;
+}
+
+export function beginRequest(key) {
+  abortRequest(key);
+  const controller = new AbortController();
+  _activeRequests.set(key, controller);
+  const release = () => {
+    if (_activeRequests.get(key) === controller) {
+      _activeRequests.delete(key);
+    }
+  };
+  return {
+    signal: controller.signal,
+    isCurrent: () => _activeRequests.get(key) === controller && !controller.signal.aborted,
+    release,
+  };
+}
+
+export function abortRequest(key) {
+  const prev = _activeRequests.get(key);
+  if (prev) {
+    _activeRequests.delete(key);
+    prev.abort();
+  }
+}
+
+export function abortAllRequests() {
+  for (const controller of _activeRequests.values()) {
+    controller.abort();
+  }
+  _activeRequests.clear();
+}
 
 export function registerAuthHandlers({ onRefresh, onUnauthorized } = {}) {
   _refreshHandler = onRefresh || null;
@@ -112,6 +157,9 @@ export async function api(url, options = {}) {
   const res = await fetch(url, fetchOpts);
   if (res.status === 401 && !url.startsWith("/api/auth/") && !options._retried && _refreshHandler) {
     const refreshed = await _refreshHandler();
+    if (options.signal?.aborted) {
+      throw createAbortError();
+    }
     if (refreshed) {
       return api(url, { ...options, _retried: true });
     }
