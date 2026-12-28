@@ -4,10 +4,11 @@ import { drillDownToTransactions, switchTab } from "./navigation.js";
 import { MONTH_SHORT } from "./state.js";
 import { syncMonthSelects, syncSharedFilterButtons } from "./selects.js";
 import { state } from "./state.js";
-import { api, esc, fmtCLP, fmtMonth, fmtShortCLP, hideTooltip, safeColor, showTooltip, toast } from "./utils.js";
+import { api, beginRequest, esc, fmtCLP, fmtMonth, fmtShortCLP, hideTooltip, isAbortError, safeColor, showTooltip, toast } from "./utils.js";
 
 export async function loadHistory() {
   syncSharedFilterButtons();
+  const { signal, isCurrent, release } = beginRequest("history");
   const { month, monthMode, amountMode, titular, accountType, creditCardId } = state.dash;
   const qs = new URLSearchParams({
     month: month || "latest",
@@ -29,12 +30,16 @@ export async function loadHistory() {
   let data, matrix;
   try {
     [data, matrix] = await Promise.all([
-      api(`/api/analytics/summary?${qs}`),
-      api(`/api/analytics/category-matrix?${mqs}`),
+      api(`/api/analytics/summary?${qs}`, { signal }),
+      api(`/api/analytics/category-matrix?${mqs}`, { signal }),
     ]);
+    if (!isCurrent()) return;
   } catch (err) {
+    if (isAbortError(err)) return;
     toast(err.message || "Error al cargar histórico", true);
     return;
+  } finally {
+    release();
   }
   state.dash.data = data;
   state.dash.matrix = matrix;
@@ -270,15 +275,29 @@ export function renderMonthHealthCard(month, kpis, forecast) {
 }
 
 export async function loadMonthClosing(month, kpis, forecast = null) {
+  const { signal, isCurrent, release } = beginRequest("monthClosing");
   const activeForecast = forecast ?? state.dash.data?.month_forecast ?? null;
   const titleEl = document.getElementById("monthClosingTitle");
   if (titleEl) titleEl.textContent = `Cierre de ${fmtMonth(month)} — Pendientes`;
-  let data = await api(`/api/pending-items?month=${encodeURIComponent(month)}`);
-  if (data.needs_seed) {
-    try {
-      await api(`/api/pending-items/seed?month=${encodeURIComponent(month)}`, { method: "POST" });
-      data = await api(`/api/pending-items?month=${encodeURIComponent(month)}`);
-    } catch (_) {}
+  let data;
+  try {
+    data = await api(`/api/pending-items?month=${encodeURIComponent(month)}`, { signal });
+    if (!isCurrent()) return;
+    if (data.needs_seed) {
+      try {
+        await api(`/api/pending-items/seed?month=${encodeURIComponent(month)}`, { method: "POST", signal });
+        if (!isCurrent()) return;
+        data = await api(`/api/pending-items?month=${encodeURIComponent(month)}`, { signal });
+        if (!isCurrent()) return;
+      } catch (seedErr) {
+        if (isAbortError(seedErr)) return;
+      }
+    }
+  } catch (err) {
+    if (isAbortError(err)) return;
+    throw err;
+  } finally {
+    release();
   }
   const items = data.items || [];
   const payables = items.filter((i) => i.direction === "payable");

@@ -6,6 +6,16 @@ import { syncSharedFilterButtons, syncTxSubcategoryFilter } from "./selects.js";
 import { loadSettings } from "./settings.js";
 import { PREF_KEYS, VALID_TABS, historyNav, readPref, state, writePref } from "./state.js";
 import { loadTransactions } from "./transactions.js";
+import { abortRequest } from "./utils.js";
+
+const TAB_REQUEST_KEYS = {
+  dashboard: ["dashboard", "monthClosing"],
+  history: ["history"],
+  transactions: ["transactions"],
+  projections: ["projections"],
+  rules: ["rules"],
+  settings: ["settings"],
+};
 
 export function buildHistorySnapshot(modal = null) {
   return {
@@ -325,6 +335,11 @@ export function handlePopState(event) {
 
 export function switchTab(tabName, opts = {}) {
   const prevTab = state.tab;
+  if (prevTab && prevTab !== tabName) {
+    for (const key of TAB_REQUEST_KEYS[prevTab] || []) {
+      abortRequest(key);
+    }
+  }
   if (!opts.fromHistory && state.openModal) {
     closeAllModals({ fromHistory: true });
   }
