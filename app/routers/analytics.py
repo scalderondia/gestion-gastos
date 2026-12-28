@@ -3,11 +3,19 @@ from __future__ import annotations
 import calendar as _cal
 from collections import defaultdict
 from datetime import date as _date, datetime as _dt
+import re as _re
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query
 
-from app.analytics import compute_month_pacing, compute_net_worth
+from app.analytics import (
+    compute_month_pacing,
+    compute_net_worth,
+    delete_net_worth_snapshot,
+    ensure_current_month_net_worth_snapshot,
+    list_net_worth_snapshots,
+    upsert_net_worth_snapshot,
+)
 from app.auth import require_auth
 from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.helpers import (
@@ -21,7 +29,7 @@ from app.projections import (
     compute_credit_cards_usage,
     get_plan_variable_expenses,
 )
-from app.schemas import AccountFilter
+from app.schemas import AccountFilter, NetWorthSnapshotCreate
 
 router = APIRouter(tags=["analytics"], dependencies=[Depends(require_auth)])
 
@@ -1149,3 +1157,43 @@ def get_net_worth(
 ):
     with runtime_conn(tenant_id) as conn:
         return compute_net_worth(conn, credit_card_id=credit_card_id)
+
+
+@router.get("/api/analytics/net-worth/history")
+def get_net_worth_history(
+    limit: int = Query(default=24, ge=1, le=120),
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
+        ensure_current_month_net_worth_snapshot(conn)
+        return list_net_worth_snapshots(conn, limit=limit)
+
+
+@router.post("/api/analytics/net-worth/snapshots")
+def create_net_worth_snapshot(
+    payload: NetWorthSnapshotCreate,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
+        return upsert_net_worth_snapshot(
+            conn,
+            month=payload.month,
+            notes=payload.notes,
+            source="manual",
+        )
+
+
+@router.delete("/api/analytics/net-worth/snapshots/{month}")
+def remove_net_worth_snapshot(
+    month: str,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    ym = month.strip()
+    if not _re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", ym):
+        raise HTTPException(status_code=400, detail="Formato de mes inválido (use YYYY-MM)")
+    with runtime_conn(tenant_id) as conn:
+        deleted = delete_net_worth_snapshot(conn, ym)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Snapshot no encontrado para ese mes")
+        return {"deleted": True, "month": ym}
+

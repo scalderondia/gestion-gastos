@@ -31,6 +31,7 @@ ALL_DOMAIN_TABLES = (
     "pending_items",
     "projection_partner_incomes",
     "monthly_category_budgets",
+    "net_worth_snapshots",
 )
 
 
@@ -124,6 +125,9 @@ def _seed_all_domain_tables() -> None:
         conn.execute(
             "INSERT OR REPLACE INTO monthly_category_budgets (month, category_id, budget) VALUES ('2026-11', ?, 180000)",
             (cat_id,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO net_worth_snapshots (month, total_assets, total_liabilities, net_worth, source) VALUES ('2026-11', 500000, 100000, 400000, 'manual')"
         )
 
 

@@ -24,6 +24,7 @@ from sqlalchemy import (
     Column,
     Date,
     DateTime,
+    Float,
     Integer,
     MetaData,
     Table,
@@ -61,6 +62,7 @@ TABLES: tuple[str, ...] = (
     "pending_items",
     "projection_partner_incomes",
     "monthly_category_budgets",
+    "net_worth_snapshots",
 )
 
 ID_TABLES: tuple[str, ...] = (
@@ -73,6 +75,7 @@ ID_TABLES: tuple[str, ...] = (
     "transaction_reconciliations",
     "fixed_expenses",
     "pending_items",
+    "net_worth_snapshots",
 )
 
 _CANONICAL_ORDER_BY: dict[str, str] = {
@@ -88,6 +91,7 @@ _CANONICAL_ORDER_BY: dict[str, str] = {
     "pending_items": "id ASC",
     "projection_partner_incomes": "month ASC",
     "monthly_category_budgets": "month ASC, category_id ASC",
+    "net_worth_snapshots": "id ASC",
 }
 
 
@@ -310,6 +314,32 @@ transaction_reconciliations_tbl = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
+net_worth_snapshots_tbl = Table(
+    "net_worth_snapshots",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("user_id", Uuid(as_uuid=True), nullable=False),
+    Column("month", Text, nullable=False),
+    Column("debit_balance", BigInteger, nullable=False),
+    Column("mercado_pago_balance", BigInteger, nullable=False),
+    Column("cash_balance", BigInteger, nullable=False),
+    Column("fintual_balance", BigInteger, nullable=False),
+    Column("liquid_cash", BigInteger, nullable=False),
+    Column("third_party_receivable", BigInteger, nullable=False),
+    Column("total_assets", BigInteger, nullable=False),
+    Column("own_installments_debt", BigInteger, nullable=False),
+    Column("third_party_installments_debt", BigInteger, nullable=False),
+    Column("cmr_current_1c", BigInteger, nullable=False),
+    Column("total_liabilities", BigInteger, nullable=False),
+    Column("net_worth", BigInteger, nullable=False),
+    Column("monthly_base_burn", BigInteger, nullable=False),
+    Column("emergency_months", Float, nullable=False),
+    Column("source", Text, nullable=False),
+    Column("notes", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
 TABLE_MAP: dict[str, Table] = {
     "categories": categories_tbl,
     "subcategories": subcategories_tbl,
@@ -323,6 +353,7 @@ TABLE_MAP: dict[str, Table] = {
     "pending_items": pending_items_tbl,
     "projection_partner_incomes": projection_partner_incomes_tbl,
     "monthly_category_budgets": monthly_category_budgets_tbl,
+    "net_worth_snapshots": net_worth_snapshots_tbl,
 }
 
 # Expected source SQLite columns (without user_id).
@@ -686,6 +717,29 @@ def _convert_row(table: str, row: dict[str, Any]) -> dict[str, Any]:
             "prev_source_tx_type": txt("prev_source_tx_type", nullable=True),
             "prev_target_tx_type": txt("prev_target_tx_type", nullable=True),
             "created_by": txt("created_by"),
+            "created_at": dt_ts("created_at"),
+            "updated_at": dt_ts("updated_at"),
+        }
+    if table == "net_worth_snapshots":
+        return {
+            "id": i64("id"),
+            "month": txt("month"),
+            "debit_balance": i64("debit_balance"),
+            "mercado_pago_balance": i64("mercado_pago_balance"),
+            "cash_balance": i64("cash_balance"),
+            "fintual_balance": i64("fintual_balance"),
+            "liquid_cash": i64("liquid_cash"),
+            "third_party_receivable": i64("third_party_receivable"),
+            "total_assets": i64("total_assets"),
+            "own_installments_debt": i64("own_installments_debt"),
+            "third_party_installments_debt": i64("third_party_installments_debt"),
+            "cmr_current_1c": i64("cmr_current_1c"),
+            "total_liabilities": i64("total_liabilities"),
+            "net_worth": i64("net_worth"),
+            "monthly_base_burn": i64("monthly_base_burn"),
+            "emergency_months": float(row["emergency_months"] or 0.0),
+            "source": txt("source"),
+            "notes": txt("notes", nullable=True),
             "created_at": dt_ts("created_at"),
             "updated_at": dt_ts("updated_at"),
         }
@@ -1059,6 +1113,30 @@ def _compute_summary_from_tables(tables: dict[str, list[dict[str, Any]]]) -> Mig
             }
             for r in tables["transaction_reconciliations"]
         ],
+        "net_worth_snapshots": [
+            {
+                "month": r["month"],
+                "debit_balance": r["debit_balance"],
+                "mercado_pago_balance": r["mercado_pago_balance"],
+                "cash_balance": r["cash_balance"],
+                "fintual_balance": r["fintual_balance"],
+                "liquid_cash": r["liquid_cash"],
+                "third_party_receivable": r["third_party_receivable"],
+                "total_assets": r["total_assets"],
+                "own_installments_debt": r["own_installments_debt"],
+                "third_party_installments_debt": r["third_party_installments_debt"],
+                "cmr_current_1c": r["cmr_current_1c"],
+                "total_liabilities": r["total_liabilities"],
+                "net_worth": r["net_worth"],
+                "monthly_base_burn": r["monthly_base_burn"],
+                "emergency_months": round(float(r["emergency_months"] or 0.0), 4),
+                "source": r["source"],
+                "notes": r["notes"],
+                "created_at": _fmt_ts(r["created_at"]),
+                "updated_at": _fmt_ts(r["updated_at"]),
+            }
+            for r in tables["net_worth_snapshots"]
+        ],
     }
 
     counts = {t: len(tables[t]) for t in TABLES}
@@ -1127,7 +1205,7 @@ def compute_pg_summary(conn: Any, user_id: uuid.UUID) -> MigrationSummary:
     tables: dict[str, list[dict[str, Any]]] = {}
     has_parent_tx_id = _pg_column_exists(conn, "transactions", "parent_tx_id")
     for table in TABLES:
-        if table == "transaction_reconciliations" and not _pg_table_exists(conn, table):
+        if table in ("transaction_reconciliations", "net_worth_snapshots") and not _pg_table_exists(conn, table):
             tables[table] = []
             continue
         tbl = TABLE_MAP[table]
@@ -1248,7 +1326,7 @@ def _resolve_or_provision_user(
 def _check_existing_tenant_rows(conn: Any, user_id: uuid.UUID) -> dict[str, int]:
     existing: dict[str, int] = {}
     for table in TABLES:
-        if table == "transaction_reconciliations" and not _pg_table_exists(conn, table):
+        if table in ("transaction_reconciliations", "net_worth_snapshots") and not _pg_table_exists(conn, table):
             continue
         tbl = TABLE_MAP[table]
         cnt = conn.execute(
@@ -1324,7 +1402,7 @@ def _remap_row(
 
 def _sync_sequences(conn: Any) -> None:
     for table in ID_TABLES:
-        if table == "transaction_reconciliations" and not _pg_table_exists(conn, table):
+        if table in ("transaction_reconciliations", "net_worth_snapshots") and not _pg_table_exists(conn, table):
             continue
         seq_name = conn.execute(
             text("SELECT pg_get_serial_sequence(:t, 'id')"), {"t": table}
@@ -1470,7 +1548,7 @@ def migrate_sqlite_to_pg(config: MigrationConfig) -> MigrationReport:
                 replaced = False
                 if existing and config.replace:
                     for table in reversed(TABLES):
-                        if table == "transaction_reconciliations" and not _pg_table_exists(conn, table):
+                        if table in ("transaction_reconciliations", "net_worth_snapshots") and not _pg_table_exists(conn, table):
                             continue
                         tbl = TABLE_MAP[table]
                         conn.execute(delete(tbl).where(tbl.c.user_id == target_user_id))
@@ -1481,10 +1559,10 @@ def migrate_sqlite_to_pg(config: MigrationConfig) -> MigrationReport:
                 for table in TABLES:
                     tbl = TABLE_MAP[table]
                     src_rows = snapshot.tables[table]
-                    if table == "transaction_reconciliations" and not _pg_table_exists(conn, table):
+                    if table in ("transaction_reconciliations", "net_worth_snapshots") and not _pg_table_exists(conn, table):
                         if src_rows:
                             raise SchemaValidationError(
-                                "PostgreSQL schema missing table 'transaction_reconciliations'; run 'alembic upgrade head'."
+                                f"PostgreSQL schema missing table '{table}'; run 'alembic upgrade head'."
                             )
                         continue
                     payloads = [

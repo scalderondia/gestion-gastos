@@ -54,7 +54,8 @@ let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeader
   isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle,
   renderNetWorth, renderMonthHealthCard, validateSplitParts, distributeEqualSplit,
   renderTxReconciliationBadgeHtml, renderReconciliationCardHtml, formatAccountLabel,
-  drillDownToTransactions, switchTab;
+  drillDownToTransactions, switchTab,
+  formatWhatIfDelta, buildWhatIfSimulationPayload, summarizeNetWorthHistoryDelta;
 
 test.before(async () => {
   ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders,
@@ -75,6 +76,7 @@ test.before(async () => {
   ({ validateSplitParts, distributeEqualSplit } = await load("transactions.js"));
   ({ renderTxReconciliationBadgeHtml } = await load("transactions.js"));
   ({ renderReconciliationCardHtml, formatAccountLabel } = await load("reconciliations.js"));
+  ({ formatWhatIfDelta, buildWhatIfSimulationPayload, summarizeNetWorthHistoryDelta } = await load("whatif.js"));
 });
 
 test.describe("Frontend Unit Tests - Formatting & Escaping", () => {
@@ -872,8 +874,10 @@ test.describe("Frontend Unit Tests - AbortController & Concurrent Fetch Cancella
       const pr2 = loadProjections();
       assert.strictEqual(calls[projCallsStart].signal.aborted, true);
       assert.strictEqual(calls[projCallsStart + 1].signal.aborted, true);
-      calls[projCallsStart + 2].resolve({ ok: true, status: 200, json: async () => ({ months: [] }) });
-      calls[projCallsStart + 3].resolve({ ok: true, status: 200, json: async () => ({ assets: {}, liabilities: {} }) });
+      assert.strictEqual(calls[projCallsStart + 2].signal.aborted, true);
+      calls[projCallsStart + 3].resolve({ ok: true, status: 200, json: async () => ({ months: [] }) });
+      calls[projCallsStart + 4].resolve({ ok: true, status: 200, json: async () => ({ assets: {}, liabilities: {} }) });
+      calls[projCallsStart + 5].resolve({ ok: true, status: 200, json: async () => ({ items: [], count: 0 }) });
       await Promise.all([pr1, pr2]);
 
       assert.strictEqual(toasts.length, 0);
@@ -986,6 +990,55 @@ test.describe("Frontend Unit Tests - Reconciliation UI Helpers", () => {
     assert.ok(cardConf.includes("Confirmado"));
     assert.ok(cardConf.includes("rec-unlink-btn"));
     assert.ok(!cardConf.includes("rec-confirm-btn"));
+  });
+
+  test("resetSessionState clears netWorthHistory and whatIf state", () => {
+    state.netWorthHistory = { count: 2, items: [] };
+    state.whatIf = {
+      active: true,
+      newPurchases: [{ label: "Test", total_amount: 100000, installments: 3 }],
+      prepayments: [],
+      result: { delta: { total_savings: -100000 } },
+    };
+    resetSessionState();
+    assert.strictEqual(state.netWorthHistory, null);
+    assert.strictEqual(state.whatIf.active, false);
+    assert.deepStrictEqual(state.whatIf.newPurchases, []);
+    assert.deepStrictEqual(state.whatIf.prepayments, []);
+    assert.strictEqual(state.whatIf.result, null);
+  });
+
+  test("whatif pure helpers format deltas, build payload, and summarize net worth history", () => {
+    assert.strictEqual(formatWhatIfDelta(150000), "+$150.000");
+    assert.strictEqual(formatWhatIfDelta(-50000), "−$50.000");
+    assert.strictEqual(formatWhatIfDelta(0), "$0");
+
+    const payload = buildWhatIfSimulationPayload(
+      {
+        newPurchases: [{ label: "Bike", total_amount: "300000", installments: "6", monthly_interest_rate_pct: "1.5", credit_card_id: "2" }],
+        prepayments: [{ transaction_id: "10", prepay_month: "2026-07", mode: "full" }],
+      },
+      { monthsAhead: 12, titular: "Titular", scenario: "plan", creditCardId: "2" }
+    );
+    assert.strictEqual(payload.months_ahead, 12);
+    assert.strictEqual(payload.credit_card_id, 2);
+    assert.strictEqual(payload.new_purchases[0].total_amount, 300000);
+    assert.strictEqual(payload.new_purchases[0].monthly_interest_rate_pct, 1.5);
+    assert.strictEqual(payload.prepayments[0].extra_amount, null);
+
+    const emptyHist = summarizeNetWorthHistoryDelta(null);
+    assert.strictEqual(emptyHist.hasHistory, false);
+
+    const twoHist = summarizeNetWorthHistoryDelta({
+      items: [{ month: "2026-05", net_worth: 100000 }, { month: "2026-06", net_worth: 250000 }],
+      mom_delta: 150000,
+      mom_pct: 150.0,
+      period_delta: 150000,
+    });
+    assert.strictEqual(twoHist.hasHistory, true);
+    assert.ok(twoHist.momLabel.includes("+$150.000"));
+    assert.ok(twoHist.momLabel.includes("+150%"));
+    assert.ok(twoHist.periodLabel.includes("+$150.000"));
   });
 });
 

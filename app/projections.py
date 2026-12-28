@@ -976,3 +976,353 @@ def compute_credit_cards_usage(
             result.append(unassigned)
 
     return result
+
+
+def _summarize_projection_months(months: list[dict]) -> dict:
+    if not months:
+        return {
+            "total_savings": 0,
+            "avg_balance": 0,
+            "min_balance": 0,
+            "min_balance_month": None,
+            "deficit_months": 0,
+        }
+    balances = [int(m["projected_balance"]) for m in months]
+    total_savings = sum(balances)
+    avg_balance = round(total_savings / len(months))
+    min_idx = min(range(len(months)), key=lambda i: balances[i])
+    deficit_months = sum(1 for b in balances if b < 0)
+    return {
+        "total_savings": total_savings,
+        "avg_balance": avg_balance,
+        "min_balance": balances[min_idx],
+        "min_balance_month": months[min_idx]["month"],
+        "deficit_months": deficit_months,
+    }
+
+
+def _recompute_card_usage_metrics(card: dict) -> None:
+    limit = int(card.get("credit_limit") or 0)
+    used = max(0, int(card.get("used_limit") or 0))
+    card["used_limit"] = used
+    if limit > 0:
+        card["available_limit"] = limit - used
+        card["utilization_pct"] = round((used / limit) * 100, 1)
+        card["over_limit"] = used > limit
+    else:
+        card["available_limit"] = None
+        card["utilization_pct"] = 0.0
+        card["over_limit"] = False
+
+
+def simulate_what_if_projections(
+    baseline: dict,
+    new_purchases: list[dict] | None = None,
+    prepayments: list[dict] | None = None,
+) -> dict:
+    """
+    Simulador stateless y no destructivo ('What-If') sobre el resultado de
+    build_installment_projections(). Soporta compras nuevas en cuotas (con o sin
+    interés francés) y prepagos totales o parciales de planes activos.
+    """
+    import copy
+
+    new_purchases = new_purchases or []
+    prepayments = prepayments or []
+
+    base_months = baseline.get("months") or []
+    sim_months = copy.deepcopy(base_months)
+    sim_by_card = copy.deepcopy(baseline.get("by_card") or [])
+    for c in sim_by_card:
+        c["over_limit"] = bool(int(c.get("credit_limit") or 0) > 0 and int(c.get("used_limit") or 0) > int(c.get("credit_limit") or 0))
+
+    month_map = {m["month"]: m for m in sim_months}
+    for m in sim_months:
+        m["prepayment_outflow"] = 0
+        m["baseline_projected_balance"] = int(m["projected_balance"])
+
+    card_map = {c.get("credit_card_id"): c for c in sim_by_card}
+    plans_by_id = {int(p["id"]): p for p in (baseline.get("active_plans") or []) if p.get("id") is not None}
+
+    default_start = sim_months[0]["month"] if sim_months else add_months(baseline.get("reference_cycle") or "2026-01", 1)
+
+    total_new_debt = 0
+    interest_added = 0
+    new_purchase_effects: list[dict] = []
+
+    for idx, np in enumerate(new_purchases):
+        label = str(np.get("label") or f"Compra simulada #{idx + 1}").strip()
+        principal = int(np["total_amount"])
+        n = int(np["installments"])
+        rate_pct = float(np.get("monthly_interest_rate_pct") or 0.0)
+        start_ym = (np.get("start_month") or default_start).strip()
+        cid = np.get("credit_card_id")
+        card_info = card_map.get(cid)
+        cname = card_info["name"] if card_info else ("Sin tarjeta" if cid is None else f"Tarjeta #{cid}")
+        ccolor = card_info["color"] if card_info else "#8b5cf6"
+        clast4 = card_info.get("last4") if card_info else None
+
+        if rate_pct > 0.0:
+            r = rate_pct / 100.0
+            quota = round(principal * r / (1.0 - (1.0 + r) ** (-n)))
+            total_paid = quota * n
+            p_interest = max(0, total_paid - principal)
+        else:
+            quota = round(principal / n)
+            total_paid = principal
+            p_interest = 0
+
+        total_new_debt += total_paid
+        interest_added += p_interest
+
+        for k in range(n):
+            ym = add_months(start_ym, k)
+            if rate_pct == 0.0 and k == n - 1:
+                inst_amt = max(1, principal - quota * (n - 1))
+            else:
+                inst_amt = quota
+
+            bucket = month_map.get(ym)
+            if bucket is not None:
+                bucket["own_total"] += inst_amt
+                bucket["cmr_total"] += inst_amt
+                bucket["projected_total"] += inst_amt
+                bucket["projected_balance_no_vars"] -= inst_amt
+                bucket["daily_balance_no_vars"] = round(
+                    bucket["projected_balance_no_vars"] / max(1, int(bucket.get("days_in_month") or 30))
+                )
+                bucket["projected_balance"] -= inst_amt
+                bucket["items"].append({
+                    "transaction_id": -(idx + 1),
+                    "purchase_date": f"{start_ym}-01",
+                    "description": label,
+                    "notes": "Simulación What-If",
+                    "titular_adicional": "Titular",
+                    "tx_type": "gasto",
+                    "third_party_name": None,
+                    "category_name": "Simulación",
+                    "subcategory_name": None,
+                    "cuota_actual_en_mes": k + 1,
+                    "cuotas_pendientes_base": n,
+                    "valor_cuota": inst_amt,
+                    "credit_card_id": cid,
+                    "credit_card_name": cname,
+                    "credit_card_last4": clast4,
+                    "credit_card_color": ccolor,
+                    "is_simulated": True,
+                })
+
+        if card_info is not None:
+            card_info["used_limit"] = int(card_info.get("used_limit") or 0) + principal
+            card_info["own_installments_debt"] = int(card_info.get("own_installments_debt") or 0) + total_paid
+            card_info["installments_remaining"] = int(card_info.get("installments_remaining") or 0) + total_paid
+            _recompute_card_usage_metrics(card_info)
+
+        new_purchase_effects.append({
+            "label": label,
+            "total_amount": principal,
+            "installments": n,
+            "start_month": start_ym,
+            "monthly_quota": quota,
+            "total_paid": total_paid,
+            "interest_added": p_interest,
+            "credit_card_id": cid,
+        })
+
+    total_prepaid = 0
+    interest_saved = 0
+    prepayment_effects: list[dict] = []
+
+    for pp in prepayments:
+        tx_id = int(pp["transaction_id"])
+        plan = plans_by_id.get(tx_id)
+        if plan is None:
+            continue
+
+        prepay_ym = str(pp["prepay_month"]).strip()
+        mode = pp.get("mode") or "full"
+        valor_cuota = int(plan["valor_cuota"])
+        is_third = plan.get("tx_type") == "terceros"
+        cid = plan.get("credit_card_id")
+        card_info = card_map.get(cid)
+
+        # Meses restantes del plan desde prepay_ym en adelante
+        start_plan_ym = max(prepay_ym, str(plan["billing_cycle"]))
+        end_plan_ym = str(plan["end_month"])
+        remaining_months: list[str] = []
+        if start_plan_ym <= end_plan_ym:
+            cur_ym = start_plan_ym
+            for _ in range(120):
+                remaining_months.append(cur_ym)
+                if cur_ym >= end_plan_ym:
+                    break
+                cur_ym = add_months(cur_ym, 1)
+
+        if not remaining_months:
+            continue
+
+        if mode == "full":
+            k_rem = len(remaining_months)
+            payoff = k_rem * valor_cuota
+            total_inst = max(1, int(plan.get("total_installments") or k_rem))
+            saved_int = round(int(plan.get("interest_total") or 0) * (k_rem / total_inst))
+
+            for ym in remaining_months:
+                bucket = month_map.get(ym)
+                if bucket is None:
+                    continue
+                for it in bucket["items"]:
+                    if it.get("transaction_id") == tx_id and not it.get("is_simulated"):
+                        amt = int(it["valor_cuota"])
+                        it["valor_cuota"] = 0
+                        it["is_prepaid"] = True
+                        bucket["cmr_total"] = max(0, bucket["cmr_total"] - amt)
+                        if is_third:
+                            bucket["third_party_total"] = max(0, bucket["third_party_total"] - amt)
+                        else:
+                            bucket["own_total"] = max(0, bucket["own_total"] - amt)
+                            bucket["projected_total"] = max(0, bucket["projected_total"] - amt)
+                            bucket["projected_balance_no_vars"] += amt
+                            bucket["daily_balance_no_vars"] = round(
+                                bucket["projected_balance_no_vars"] / max(1, int(bucket.get("days_in_month") or 30))
+                            )
+                            bucket["projected_balance"] += amt
+
+            prepay_bucket = month_map.get(prepay_ym)
+            if prepay_bucket is not None:
+                prepay_bucket["prepayment_outflow"] += payoff
+                prepay_bucket["projected_balance_no_vars"] -= payoff
+                prepay_bucket["daily_balance_no_vars"] = round(
+                    prepay_bucket["projected_balance_no_vars"] / max(1, int(prepay_bucket.get("days_in_month") or 30))
+                )
+                prepay_bucket["projected_balance"] -= payoff
+
+            if card_info is not None:
+                card_info["used_limit"] = max(0, int(card_info.get("used_limit") or 0) - payoff)
+                if is_third:
+                    card_info["third_party_installments_debt"] = max(0, int(card_info.get("third_party_installments_debt") or 0) - payoff)
+                else:
+                    card_info["own_installments_debt"] = max(0, int(card_info.get("own_installments_debt") or 0) - payoff)
+                card_info["installments_remaining"] = max(0, int(card_info.get("installments_remaining") or 0) - payoff)
+                _recompute_card_usage_metrics(card_info)
+
+            total_prepaid += payoff
+            interest_saved += saved_int
+            prepayment_effects.append({
+                "transaction_id": tx_id,
+                "description": plan.get("description"),
+                "mode": "full",
+                "prepay_month": prepay_ym,
+                "amount_prepaid": payoff,
+                "months_saved": k_rem,
+                "freed_monthly_cashflow": valor_cuota,
+                "interest_saved": saved_int,
+            })
+        else:
+            extra = int(pp.get("extra_amount") or 0)
+            if extra <= 0:
+                continue
+            rem_extra = extra
+            months_saved = 0
+            applied_total = 0
+
+            # Recortar desde la última cuota hacia atrás
+            for ym in reversed(remaining_months):
+                if rem_extra <= 0:
+                    break
+                bucket = month_map.get(ym)
+                cut_here = min(rem_extra, valor_cuota)
+                if cut_here >= valor_cuota:
+                    months_saved += 1
+                rem_extra -= cut_here
+                applied_total += cut_here
+                if bucket is None:
+                    continue
+                for it in bucket["items"]:
+                    if it.get("transaction_id") == tx_id and not it.get("is_simulated"):
+                        amt = min(cut_here, int(it["valor_cuota"]))
+                        it["valor_cuota"] = max(0, int(it["valor_cuota"]) - amt)
+                        if it["valor_cuota"] == 0:
+                            it["is_prepaid"] = True
+                        bucket["cmr_total"] = max(0, bucket["cmr_total"] - amt)
+                        if is_third:
+                            bucket["third_party_total"] = max(0, bucket["third_party_total"] - amt)
+                        else:
+                            bucket["own_total"] = max(0, bucket["own_total"] - amt)
+                            bucket["projected_total"] = max(0, bucket["projected_total"] - amt)
+                            bucket["projected_balance_no_vars"] += amt
+                            bucket["daily_balance_no_vars"] = round(
+                                bucket["projected_balance_no_vars"] / max(1, int(bucket.get("days_in_month") or 30))
+                            )
+                            bucket["projected_balance"] += amt
+
+            prepay_bucket = month_map.get(prepay_ym)
+            if prepay_bucket is not None:
+                prepay_bucket["prepayment_outflow"] += extra
+                prepay_bucket["projected_balance_no_vars"] -= extra
+                prepay_bucket["daily_balance_no_vars"] = round(
+                    prepay_bucket["projected_balance_no_vars"] / max(1, int(prepay_bucket.get("days_in_month") or 30))
+                )
+                prepay_bucket["projected_balance"] -= extra
+
+            if card_info is not None:
+                card_info["used_limit"] = max(0, int(card_info.get("used_limit") or 0) - applied_total)
+                if is_third:
+                    card_info["third_party_installments_debt"] = max(0, int(card_info.get("third_party_installments_debt") or 0) - applied_total)
+                else:
+                    card_info["own_installments_debt"] = max(0, int(card_info.get("own_installments_debt") or 0) - applied_total)
+                card_info["installments_remaining"] = max(0, int(card_info.get("installments_remaining") or 0) - applied_total)
+                _recompute_card_usage_metrics(card_info)
+
+            total_inst = max(1, int(plan.get("total_installments") or len(remaining_months)))
+            saved_int = round(int(plan.get("interest_total") or 0) * (months_saved / total_inst))
+            total_prepaid += extra
+            interest_saved += saved_int
+            prepayment_effects.append({
+                "transaction_id": tx_id,
+                "description": plan.get("description"),
+                "mode": "partial",
+                "prepay_month": prepay_ym,
+                "amount_prepaid": extra,
+                "months_saved": months_saved,
+                "freed_monthly_cashflow": valor_cuota if months_saved > 0 else 0,
+                "interest_saved": saved_int,
+            })
+
+    for m in sim_months:
+        m["delta_balance"] = int(m["projected_balance"]) - int(m["baseline_projected_balance"])
+
+    baseline_summary = _summarize_projection_months(base_months)
+    simulated_summary = _summarize_projection_months(sim_months)
+
+    baseline_months_light = [
+        {
+            "month": m["month"],
+            "projected_balance": int(m["projected_balance"]),
+            "projected_total": int(m["projected_total"]),
+            "own_total": int(m["own_total"]),
+        }
+        for m in base_months
+    ]
+
+    return {
+        "reference_cycle": baseline.get("reference_cycle"),
+        "credit_card_id": baseline.get("credit_card_id"),
+        "scenario": baseline.get("scenario"),
+        "baseline_summary": baseline_summary,
+        "simulated_summary": simulated_summary,
+        "delta": {
+            "total_savings": simulated_summary["total_savings"] - baseline_summary["total_savings"],
+            "avg_balance": simulated_summary["avg_balance"] - baseline_summary["avg_balance"],
+            "total_new_debt": total_new_debt,
+            "total_prepaid": total_prepaid,
+            "interest_added": interest_added,
+            "interest_saved": interest_saved,
+        },
+        "months": sim_months,
+        "baseline_months": baseline_months_light,
+        "by_card": sim_by_card,
+        "new_purchase_effects": new_purchase_effects,
+        "prepayment_effects": prepayment_effects,
+    }
+

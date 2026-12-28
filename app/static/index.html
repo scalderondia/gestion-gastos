@@ -554,12 +554,55 @@
               <h3>Patrimonio Neto y Fondo de Emergencia</h3>
               <p class="card-sub" id="netWorthSub">Activos líquidos + cuentas por cobrar menos pasivos CMR</p>
             </div>
-            <button type="button" id="editFintualInlineBtn" class="btn btn-secondary btn-sm">Editar saldo Fintual</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" id="saveNetWorthSnapshotBtn" class="btn btn-primary btn-sm">Guardar snapshot</button>
+              <button type="button" id="editFintualInlineBtn" class="btn btn-secondary btn-sm">Editar saldo Fintual</button>
+            </div>
           </div>
           <div id="netWorthSummary" class="closing-summary-grid" style="margin-bottom:0;"></div>
+          <div id="netWorthHistorySection" class="nw-history-wrap"></div>
         </div>
 
         <div id="projCreditCardsBreakdown" class="cc-breakdown-grid hidden" style="margin-bottom:16px;"></div>
+
+        <div class="card" id="whatIfCard" style="margin-bottom:16px;">
+          <div class="card-header" style="margin-bottom:10px;">
+            <div>
+              <h3>Simulador What-If: Compras en Cuotas y Prepagos</h3>
+              <p class="card-sub">Simulación temporal (no modifica tus datos reales) para evaluar impacto en liquidez y cupo</p>
+            </div>
+            <button type="button" id="whatIfClearBtn" class="btn btn-secondary btn-sm hidden">Limpiar</button>
+          </div>
+          <div class="whatif-grid">
+            <form id="whatIfPurchaseForm" class="whatif-form-box">
+              <div class="whatif-form-title">Simular nueva compra en cuotas</div>
+              <div class="whatif-form-row">
+                <input type="text" id="whatIfLabel" class="input" placeholder="Ej. Notebook, Viaje..." required />
+                <input type="number" id="whatIfAmount" class="input input-md" placeholder="Monto $" min="1" required />
+                <input type="number" id="whatIfInstallments" class="input" style="width:78px;" value="6" min="1" max="60" title="Cuotas" required />
+                <input type="number" id="whatIfInterest" class="input" style="width:82px;" value="0" min="0" max="15" step="0.1" title="% Interés mensual" />
+                <select id="whatIfStartMonth" class="select"></select>
+                <select id="whatIfCardSelect" class="select"></select>
+                <button type="submit" class="btn btn-primary btn-sm">+ Simular compra</button>
+              </div>
+            </form>
+            <form id="whatIfPrepayForm" class="whatif-form-box">
+              <div class="whatif-form-title">Simular prepago de plan activo</div>
+              <div class="whatif-form-row">
+                <select id="whatIfPlanSelect" class="select"></select>
+                <select id="whatIfPrepayMonth" class="select"></select>
+                <select id="whatIfPrepayMode" class="select">
+                  <option value="full">Prepago total</option>
+                  <option value="partial">Prepago parcial</option>
+                </select>
+                <input type="number" id="whatIfPrepayExtra" class="input input-md hidden" placeholder="Abono $" min="1" />
+                <button type="submit" class="btn btn-secondary btn-sm">⚡ Simular prepago</button>
+              </div>
+            </form>
+          </div>
+          <div id="whatIfChips" class="whatif-chips-wrap"></div>
+          <div id="whatIfSummaryBar" class="whatif-delta-bar hidden"></div>
+        </div>
 
         <div class="card">
           <div class="card-header">

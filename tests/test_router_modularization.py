@@ -8,6 +8,7 @@ from app.main import app
 
 
 EXPECTED_ROUTES = {
+    (("DELETE",), "/api/analytics/net-worth/snapshots/{month}"),
     (("DELETE",), "/api/budgets/{month}/{category_id}"),
     (("DELETE",), "/api/categories/{cat_id}"),
     (("DELETE",), "/api/credit-cards/{card_id}"),
@@ -22,6 +23,7 @@ EXPECTED_ROUTES = {
     (("GET",), "/"),
     (("GET",), "/api/analytics/category-matrix"),
     (("GET",), "/api/analytics/net-worth"),
+    (("GET",), "/api/analytics/net-worth/history"),
     (("GET",), "/api/analytics/summary"),
     (("GET",), "/api/auth/me"),
     (("GET",), "/api/auth/status"),
@@ -75,9 +77,11 @@ EXPECTED_ROUTES = {
     (("POST",), "/api/onboarding/skip"),
     (("POST",), "/api/pending-items"),
     (("POST",), "/api/pending-items/import-fixed-expenses"),
+    (("POST",), "/api/analytics/net-worth/snapshots"),
     (("POST",), "/api/pending-items/import-third-party"),
     (("POST",), "/api/pending-items/seed"),
     (("POST",), "/api/privacy/purge"),
+    (("POST",), "/api/projections/simulate"),
     (("POST",), "/api/projections/sync-variable-history"),
     (("POST",), "/api/receipts"),
     (("POST",), "/api/rules"),
