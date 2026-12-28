@@ -31,6 +31,7 @@ export async function loadTransactions({ append = false } = {}) {
   if (f.categoryId) qs.set("category_id", f.categoryId);
   if (f.subcategoryId) qs.set("subcategory_id", f.subcategoryId);
   if (f.creditCardId && f.creditCardId !== "all") qs.set("credit_card_id", f.creditCardId);
+  if (f.uploadId) qs.set("upload_id", String(f.uploadId));
   if (f.search) qs.set("search", f.search);
 
   const scrollBox = document.querySelector("#tab-transactions .table-scroll");

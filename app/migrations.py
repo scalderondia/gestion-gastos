@@ -4,7 +4,7 @@ from pathlib import Path
 from app.db import get_conn
 
 
-CURRENT_SCHEMA_VERSION = 10
+CURRENT_SCHEMA_VERSION = 11
 
 
 def migrate(db_path: Path | None = None) -> None:
@@ -437,6 +437,11 @@ def migrate(db_path: Path | None = None) -> None:
                         """,
                         (norm_monto, norm_vc, row["id"])
                     )
+
+        # Migración v10 -> v11: Índice en transactions(upload_id) para detalle y rollback
+        tx_cols = {r[1] for r in conn.execute("PRAGMA table_info(transactions)").fetchall()}
+        if "upload_id" in tx_cols:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_upload_id ON transactions(upload_id)")
 
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 

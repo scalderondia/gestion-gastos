@@ -92,6 +92,7 @@ function createInitialTxFilters() {
     subcategoryId: "",
     budgetScope: "all",
     onlyUncat: false,
+    uploadId: null,
     search: "",
   };
 }
@@ -190,6 +191,7 @@ export const state = {
     subcategoryId: "",
     budgetScope: "all",
     onlyUncat: false,
+    uploadId: null,
     search: "",
   },
   cameFromDash: false,

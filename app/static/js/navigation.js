@@ -43,6 +43,7 @@ export function buildHistorySnapshot(modal = null) {
       subcategoryId: state.txFilters.subcategoryId || "",
       budgetScope: state.txFilters.budgetScope || "all",
       onlyUncat: Boolean(state.txFilters.onlyUncat),
+      uploadId: state.txFilters.uploadId || null,
       search: state.txFilters.search || "",
     },
     projScenario: state.projScenario || "plan",
@@ -77,6 +78,7 @@ export function buildHashFromSnapshot(snap) {
     if (f.subcategoryId) p.set("sub", String(f.subcategoryId));
     if (f.budgetScope && f.budgetScope !== "all") p.set("bscope", f.budgetScope);
     if (f.onlyUncat) p.set("uncat", "1");
+    if (f.uploadId) p.set("up", String(f.uploadId));
     if (f.search) p.set("q", f.search);
     if (snap.cameFromDash) p.set("from", snap.returnTab === "history" ? "history" : "dashboard");
   } else if (tab === "projections") {
@@ -125,6 +127,7 @@ export function parseHashToSnapshot(hashStr) {
       subcategoryId: p.get("sub") || "",
       budgetScope: p.get("bscope") || "all",
       onlyUncat: p.get("uncat") === "1",
+      uploadId: p.get("up") ? Number(p.get("up")) : null,
       search: p.get("q") || "",
     };
     const from = p.get("from");
@@ -279,6 +282,7 @@ export const MODAL_IDS = [
   "manualModal",
   "creditCardModal",
   "purgeAccountModal",
+  "uploadDetailModal",
 ];
 
 export function closeAllModals({ fromHistory = false } = {}) {
@@ -382,17 +386,18 @@ export function switchTab(tabName, opts = {}) {
   if (tabName === "settings") loadSettings();
 }
 
-export function drillDownToTransactions({ month = null, txType = "gasto", categoryId = "", subcategoryId = "", budgetScope = "all", onlyUncat = false } = {}) {
+export function drillDownToTransactions({ month = null, txType = "gasto", categoryId = "", subcategoryId = "", budgetScope = "all", onlyUncat = false, uploadId = null } = {}) {
   state.returnTab = state.tab === "history" ? "history" : "dashboard";
-  state.txFilters.month = month || state.dash.month || "all";
-  state.txFilters.accountType = state.dash.accountType || "all";
-  state.txFilters.creditCardId = state.dash.creditCardId || "all";
-  state.txFilters.titular = state.dash.titular || "all";
+  state.txFilters.month = uploadId ? "all" : (month || state.dash.month || "all");
+  state.txFilters.accountType = uploadId ? "all" : (state.dash.accountType || "all");
+  state.txFilters.creditCardId = uploadId ? "all" : (state.dash.creditCardId || "all");
+  state.txFilters.titular = uploadId ? "all" : (state.dash.titular || "all");
   state.txFilters.txType = txType;
   state.txFilters.categoryId = categoryId;
   state.txFilters.subcategoryId = subcategoryId;
   state.txFilters.budgetScope = budgetScope || "all";
   state.txFilters.onlyUncat = Boolean(onlyUncat);
+  state.txFilters.uploadId = uploadId || null;
   state.txFilters.search = "";
 
   document.getElementById("txMonthSelect").value = state.txFilters.month;
