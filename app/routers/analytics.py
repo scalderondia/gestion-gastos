@@ -13,7 +13,6 @@ from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.helpers import (
     _has_fixed_psicologo,
     _read_settings,
-    ensure_month_pending_items_seeded,
 )
 from app.projections import (
     _applies_to_month,
@@ -117,8 +116,6 @@ def analytics_summary(
 
         if db_months:
             available_months = sorted(set(db_months) | {current_ym, next_ym}, reverse=True)
-            ensure_month_pending_items_seeded(conn, current_ym)
-            ensure_month_pending_items_seeded(conn, next_ym)
         else:
             available_months = []
 

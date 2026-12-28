@@ -96,6 +96,17 @@ function createInitialTxFilters() {
   };
 }
 
+function createInitialTxPagination() {
+  return {
+    limit: 100,
+    offset: 0,
+    total: 0,
+    hasMore: false,
+    loading: false,
+    summary: null,
+  };
+}
+
 export function resetSessionState() {
   state.tab = "dashboard";
   state.billing.status = null;
@@ -104,6 +115,7 @@ export function resetSessionState() {
   state.creditCards = [];
   state.dash = createInitialDash();
   state.txFilters = createInitialTxFilters();
+  state.txPagination = createInitialTxPagination();
   state.cameFromDash = false;
   state.returnTab = "dashboard";
   state.transactions = [];
@@ -182,6 +194,7 @@ export const state = {
   cameFromDash: false,
   returnTab: "dashboard",
   transactions: [],
+  txPagination: createInitialTxPagination(),
   projections: null,
   projScenario: "plan",
   projCreditCardId: "all",

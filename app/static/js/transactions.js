@@ -4,7 +4,18 @@ import { getSubcategories, syncSubcategorySelect } from "./selects.js";
 import { state } from "./state.js";
 import { api, esc, fmtCLP, suggestPattern, toast } from "./utils.js";
 
-export async function loadTransactions() {
+export async function loadTransactions({ append = false } = {}) {
+  const pag = state.txPagination;
+  if (append) {
+    if (pag.loading || !pag.hasMore) return;
+  } else {
+    pag.offset = 0;
+    pag.hasMore = false;
+  }
+
+  const limit = pag.limit || 100;
+  const offset = append ? pag.offset : 0;
+
   const f = state.txFilters;
   const qs = new URLSearchParams({
     month: f.month || "all",
@@ -14,6 +25,8 @@ export async function loadTransactions() {
     titular: f.titular || "all",
     budget_scope: f.budgetScope || "all",
     only_uncategorized: f.onlyUncat ? "true" : "false",
+    limit: String(limit),
+    offset: String(offset),
   });
   if (f.categoryId) qs.set("category_id", f.categoryId);
   if (f.subcategoryId) qs.set("subcategory_id", f.subcategoryId);
@@ -21,34 +34,77 @@ export async function loadTransactions() {
   if (f.search) qs.set("search", f.search);
 
   const scrollBox = document.querySelector("#tab-transactions .table-scroll");
-  const prevScrollTop = scrollBox ? scrollBox.scrollTop : 0;
+  const prevScrollTop = !append && scrollBox ? scrollBox.scrollTop : 0;
 
-  let rows;
+  pag.loading = true;
+  if (append) updateTxSentinel();
+
+  let res;
   try {
-    rows = await api(`/api/transactions?${qs}`);
+    res = await api(`/api/transactions?${qs}`);
   } catch (err) {
+    pag.loading = false;
+    if (append) updateTxSentinel();
     toast(err.message || "Error al cargar movimientos", true);
     return;
   }
-  state.transactions = rows;
-  renderTransactionsTable(rows);
-  if (scrollBox) scrollBox.scrollTop = prevScrollTop;
+
+  const items = Array.isArray(res) ? res : (res.items || []);
+  const total = Array.isArray(res) ? items.length : Number(res.total ?? items.length);
+  const hasMore = Array.isArray(res) ? false : Boolean(res.has_more);
+  const summary = Array.isArray(res) ? null : (res.summary || null);
+
+  if (append) {
+    state.transactions = [...(state.transactions || []), ...items];
+  } else {
+    state.transactions = items;
+  }
+
+  pag.limit = Array.isArray(res) ? limit : Number(res.limit ?? limit);
+  pag.offset = (Array.isArray(res) ? offset : Number(res.offset ?? offset)) + items.length;
+  pag.total = total;
+  pag.hasMore = hasMore;
+  pag.summary = summary;
+  pag.loading = false;
+
+  if (append) {
+    appendTxRows(items);
+    updateTxSummaryLine();
+    updateTxSentinel();
+  } else {
+    renderTransactionsTable(state.transactions);
+    if (scrollBox) scrollBox.scrollTop = prevScrollTop;
+  }
 }
 
 export function updateTxSummaryLine() {
   const rows = state.transactions || [];
-  const totalOwn = rows
-    .filter((r) => r.tx_type === "gasto" && !r.exclude_from_summary)
-    .reduce((acc, r) => acc + Number(r.valor_cuota || 0), 0);
-  const totalInBudget = rows
-    .filter((r) => r.in_budget === true)
-    .reduce((acc, r) => acc + Number(r.valor_cuota || 0), 0);
-  const ignoredCnt = rows.filter((r) => r.exclude_from_summary).length;
+  const pag = state.txPagination || {};
+  const summary = pag.summary;
+  const totalOwn = summary
+    ? Number(summary.own_spent || 0)
+    : rows
+        .filter((r) => r.tx_type === "gasto" && !r.exclude_from_summary)
+        .reduce((acc, r) => acc + Number(r.valor_cuota || 0), 0);
+  const totalInBudget = summary
+    ? Number(summary.in_budget_total || 0)
+    : rows
+        .filter((r) => r.in_budget === true)
+        .reduce((acc, r) => acc + Number(r.valor_cuota || 0), 0);
+  const ignoredCnt = summary
+    ? Number(summary.ignored_count || 0)
+    : rows.filter((r) => r.exclude_from_summary).length;
+
+  const shownCount = rows.length;
+  const totalCount = pag.total || shownCount;
+  const countLabel = totalCount > shownCount
+    ? `Mostrando ${shownCount} de ${totalCount} movimientos`
+    : `${totalCount} movimientos`;
   const budgetNote = totalInBudget !== totalOwn && totalOwn > 0
     ? ` · En presupuesto: ${fmtCLP(totalInBudget)}`
     : "";
   document.getElementById("txSummaryLine").textContent =
-    `${rows.length} movimientos · Total gastos propios mostrados (Valor Cuota): ${fmtCLP(totalOwn)}${budgetNote}${ignoredCnt > 0 ? ` · ${ignoredCnt} ignorado${ignoredCnt === 1 ? "" : "s"}` : ""}`;
+    `${countLabel} · Total gastos propios (Valor Cuota): ${fmtCLP(totalOwn)}${budgetNote}${ignoredCnt > 0 ? ` · ${ignoredCnt} ignorado${ignoredCnt === 1 ? "" : "s"}` : ""}`;
 }
 
 export function adjustUncategorizedBadge(delta) {
@@ -189,15 +245,10 @@ export function updateTxRowInPlace(tr, tx, updated) {
   updateTxSummaryLine();
 }
 
-export const TX_BATCH_SIZE = 50;
-
-let txRenderedCount = 0;
-
 let txScrollAttached = false;
 
-let isTxBatchLoading = false;
-
 export function appendTxRows(rowsSlice) {
+  if (!rowsSlice || rowsSlice.length === 0) return;
   const tbody = document.getElementById("txTableBody");
   const temp = document.createElement("template");
   temp.innerHTML = rowsSlice.map((tx) => renderTxRowHtml(tx)).join("");
@@ -212,17 +263,26 @@ export function appendTxRows(rowsSlice) {
   tbody.appendChild(fragment);
 }
 
-export function updateTxSentinel(totalRows) {
+export function updateTxSentinel() {
   const sentinel = document.getElementById("txMobileSentinel");
   const textEl = document.getElementById("txMobileSentinelText");
   const spinnerEl = sentinel ? sentinel.querySelector(".tx-mobile-sentinel-spinner") : null;
   if (!sentinel) return;
 
-  if (totalRows <= txRenderedCount) {
-    if (totalRows > TX_BATCH_SIZE && txRenderedCount >= totalRows) {
+  const shown = (state.transactions || []).length;
+  const pag = state.txPagination || {};
+  const total = pag.total || shown;
+
+  if (total === 0) {
+    sentinel.classList.add("hidden");
+    return;
+  }
+
+  if (!pag.hasMore) {
+    if (total > (pag.limit || 100)) {
       sentinel.classList.remove("hidden");
       if (spinnerEl) spinnerEl.style.display = "none";
-      if (textEl) textEl.textContent = `Mostrando todos los movimientos (${totalRows})`;
+      if (textEl) textEl.textContent = `Mostrando todos los movimientos (${total})`;
     } else {
       sentinel.classList.add("hidden");
     }
@@ -230,20 +290,18 @@ export function updateTxSentinel(totalRows) {
   }
 
   sentinel.classList.remove("hidden");
-  if (spinnerEl) spinnerEl.style.display = "";
-  if (textEl) textEl.textContent = `Cargando más movimientos... (${txRenderedCount} de ${totalRows})`;
+  if (spinnerEl) spinnerEl.style.display = pag.loading ? "" : "none";
+  if (textEl) {
+    textEl.textContent = pag.loading
+      ? `Cargando más movimientos... (${shown} de ${total})`
+      : `Mostrando ${shown} de ${total} movimientos · Cargar más`;
+  }
 }
 
 export function loadNextTxBatch() {
-  const rows = state.transactions || [];
-  if (isTxBatchLoading || txRenderedCount >= rows.length) return;
-  isTxBatchLoading = true;
-
-  const nextSlice = rows.slice(txRenderedCount, txRenderedCount + TX_BATCH_SIZE);
-  txRenderedCount += nextSlice.length;
-  appendTxRows(nextSlice);
-  updateTxSentinel(rows.length);
-  isTxBatchLoading = false;
+  const pag = state.txPagination;
+  if (!pag || pag.loading || !pag.hasMore) return;
+  loadTransactions({ append: true });
 }
 
 export function initTxScrollListener() {
@@ -268,13 +326,16 @@ export function initTxScrollListener() {
   }, { passive: true });
 
   const sentinel = document.getElementById("txMobileSentinel");
-  if (sentinel && typeof IntersectionObserver !== "undefined") {
-    const obs = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting)) {
-        loadNextTxBatch();
-      }
-    }, { rootMargin: "300px" });
-    obs.observe(sentinel);
+  if (sentinel) {
+    sentinel.addEventListener("click", () => loadNextTxBatch());
+    if (typeof IntersectionObserver !== "undefined") {
+      const obs = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          loadNextTxBatch();
+        }
+      }, { rootMargin: "300px" });
+      obs.observe(sentinel);
+    }
   }
 }
 
@@ -284,17 +345,14 @@ export function renderTransactionsTable(rows) {
 
   if (rows.length === 0) {
     tbody.innerHTML = `<tr class="tx-empty-row"><td colspan="12" style="text-align:center;color:#64748b;padding:24px;">No hay movimientos con los filtros actuales.</td></tr>`;
-    updateTxSentinel(0);
+    updateTxSentinel();
     return;
   }
 
   tbody.innerHTML = "";
   initTxScrollListener();
-
-  const firstBatch = rows.slice(0, TX_BATCH_SIZE);
-  txRenderedCount = firstBatch.length;
-  appendTxRows(firstBatch);
-  updateTxSentinel(rows.length);
+  appendTxRows(rows);
+  updateTxSentinel();
 }
 
 export function renderTxRowHtml(tx) {

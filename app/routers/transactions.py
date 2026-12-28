@@ -1,19 +1,20 @@
 from __future__ import annotations
 
 import csv
+from datetime import datetime as _dt
 import io
 import re
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from app.auth import require_auth
 from app.categorizer import apply_rules_to_existing, validate_regex_pattern
 from app.db_runtime import get_tenant_user_id, runtime_conn
-from app.helpers import _has_fixed_psicologo, _resolve_credit_card_id
+from app.helpers import _has_fixed_psicologo, _resolve_credit_card_id, ensure_month_pending_items_seeded
 from app.utils import clean_description, make_dedup_key, sanitize_csv_cell
-from app.projections import resolve_billing_cycle, resolve_salary_billing_cycle
+from app.projections import add_months, resolve_billing_cycle, resolve_salary_billing_cycle
 from app.schemas import AccountFilter, ManualTransactionCreate, TransactionPatch
 
 router = APIRouter(tags=["transactions"], dependencies=[Depends(require_auth)])
@@ -99,6 +100,8 @@ def list_transactions(
     only_uncategorized: bool = False,
     budget_scope: Literal["all", "in_budget", "out_budget"] = "all",
     search: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     tenant_id: str | None = Depends(get_tenant_user_id),
 ):
     clauses = ["1=1"]
@@ -145,8 +148,7 @@ def list_transactions(
     where_sql = " AND ".join(clauses)
 
     with runtime_conn(tenant_id) as conn:
-        rows = conn.execute(
-            f"""
+        base_select = """
             SELECT
                 t.*,
                 c.name AS category_name,
@@ -159,19 +161,118 @@ def list_transactions(
             LEFT JOIN categories c ON c.id = t.category_id
             LEFT JOIN subcategories s ON s.id = t.subcategory_id
             LEFT JOIN credit_cards cc ON cc.id = t.credit_card_id
-            WHERE {where_sql}
-            ORDER BY t.purchase_date DESC, t.id DESC
-            """,
-            params,
-        ).fetchall()
-        out = _annotate_tx_budget_rows(conn, [dict(r) for r in rows], month_mode=month_mode)
+        """
+        if budget_scope == "all":
+            agg_row = conn.execute(
+                f"""
+                SELECT
+                    COUNT(*) AS total_cnt,
+                    COALESCE(SUM(CASE WHEN t.tx_type = 'gasto' AND COALESCE(t.exclude_from_summary, FALSE) = FALSE THEN t.valor_cuota ELSE 0 END), 0) AS own_spent,
+                    COALESCE(SUM(CASE WHEN COALESCE(t.exclude_from_summary, FALSE) = TRUE THEN 1 ELSE 0 END), 0) AS ignored_count
+                FROM transactions t
+                WHERE {where_sql}
+                """,
+                params,
+            ).fetchone()
+            total = int(agg_row["total_cnt"] or 0)
+            own_spent = int(agg_row["own_spent"] or 0)
+            ignored_count = int(agg_row["ignored_count"] or 0)
 
-    if budget_scope == "in_budget":
-        out = [r for r in out if r["in_budget"]]
-    elif budget_scope == "out_budget":
-        out = [r for r in out if not r["in_budget"]]
+            ym_expr = (
+                "COALESCE(NULLIF(t.billing_cycle, ''), t.purchase_month, '')"
+                if month_mode == "billing_cycle"
+                else "COALESCE(NULLIF(t.purchase_month, ''), t.billing_cycle, '')"
+            )
+            in_budget_total = 0
+            if total > 0:
+                has_fixed_psico = _has_fixed_psicologo(conn)
+                base_budgets = {
+                    int(r["id"]): int(r["monthly_budget"] or 0)
+                    for r in conn.execute("SELECT id, monthly_budget FROM categories").fetchall()
+                }
+                month_overrides = {
+                    (str(r["month"]), int(r["category_id"])): int(r["budget"] or 0)
+                    for r in conn.execute("SELECT month, category_id, budget FROM monthly_category_budgets").fetchall()
+                }
+                grp_rows = conn.execute(
+                    f"""
+                    SELECT
+                        t.category_id,
+                        c.name AS category_name,
+                        s.name AS subcategory_name,
+                        {ym_expr} AS ym,
+                        COALESCE(SUM(t.valor_cuota), 0) AS amt
+                    FROM transactions t
+                    LEFT JOIN categories c ON c.id = t.category_id
+                    LEFT JOIN subcategories s ON s.id = t.subcategory_id
+                    WHERE {where_sql}
+                      AND COALESCE(t.exclude_from_summary, FALSE) = FALSE
+                      AND t.tx_type = 'gasto'
+                      AND COALESCE(t.cuotas_pendientes, 0) <= 0
+                      AND t.category_id IS NOT NULL
+                    GROUP BY t.category_id, c.name, s.name, {ym_expr}
+                    """,
+                    params,
+                ).fetchall()
+                for gr in grp_rows:
+                    sub_low = (gr["subcategory_name"] or "").lower()
+                    if (
+                        has_fixed_psico
+                        and (gr["category_name"] or "") == "Salud"
+                        and ("psicolog" in sub_low or "psicólog" in sub_low)
+                    ):
+                        continue
+                    cat_id = int(gr["category_id"])
+                    ym = str(gr["ym"] or "")
+                    eff_budget = month_overrides.get((ym, cat_id), base_budgets.get(cat_id, 0))
+                    if eff_budget > 0:
+                        in_budget_total += int(gr["amt"] or 0)
 
-    return out
+            rows = conn.execute(
+                f"""
+                {base_select}
+                WHERE {where_sql}
+                ORDER BY t.purchase_date DESC, t.id DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, limit, offset],
+            ).fetchall()
+            items = _annotate_tx_budget_rows(conn, [dict(r) for r in rows], month_mode=month_mode)
+        else:
+            rows = conn.execute(
+                f"""
+                {base_select}
+                WHERE {where_sql}
+                ORDER BY t.purchase_date DESC, t.id DESC
+                """,
+                params,
+            ).fetchall()
+            annotated = _annotate_tx_budget_rows(conn, [dict(r) for r in rows], month_mode=month_mode)
+            want_in_budget = budget_scope == "in_budget"
+            filtered = [r for r in annotated if bool(r["in_budget"]) is want_in_budget]
+            total = len(filtered)
+            own_spent = sum(
+                int(r.get("valor_cuota") or 0)
+                for r in filtered
+                if r.get("tx_type") == "gasto" and not r.get("exclude_from_summary")
+            )
+            in_budget_total = sum(int(r.get("valor_cuota") or 0) for r in filtered if r.get("in_budget"))
+            ignored_count = sum(1 for r in filtered if r.get("exclude_from_summary"))
+            items = filtered[offset : offset + limit]
+
+    has_more = (offset + len(items)) < total
+    return {
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": has_more,
+        "summary": {
+            "own_spent": own_spent,
+            "in_budget_total": in_budget_total,
+            "ignored_count": ignored_count,
+        },
+    }
 
 
 @router.patch("/api/transactions/{tx_id}")
@@ -479,6 +580,9 @@ def create_manual_transaction(
             ),
         )
         row = conn.execute("SELECT * FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+        current_ym = _dt.now().strftime("%Y-%m")
+        ensure_month_pending_items_seeded(conn, current_ym)
+        ensure_month_pending_items_seeded(conn, add_months(current_ym, 1))
     return dict(row)
 
 
