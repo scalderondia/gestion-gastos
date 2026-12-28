@@ -1118,11 +1118,18 @@ def _pg_column_exists(conn: Any, table: str, column: str) -> bool:
     )
 
 
+def _pg_table_exists(conn: Any, table: str) -> bool:
+    return bool(conn.execute(text("SELECT to_regclass(:t) IS NOT NULL"), {"t": f"public.{table}"}).scalar_one())
+
+
 def compute_pg_summary(conn: Any, user_id: uuid.UUID) -> MigrationSummary:
     """Read back all 11 tenant tables from PostgreSQL under RLS and compute summary."""
     tables: dict[str, list[dict[str, Any]]] = {}
     has_parent_tx_id = _pg_column_exists(conn, "transactions", "parent_tx_id")
     for table in TABLES:
+        if table == "transaction_reconciliations" and not _pg_table_exists(conn, table):
+            tables[table] = []
+            continue
         tbl = TABLE_MAP[table]
         col_names = [
             c for c in EXPECTED_SQLITE_COLUMNS[table]
@@ -1241,6 +1248,8 @@ def _resolve_or_provision_user(
 def _check_existing_tenant_rows(conn: Any, user_id: uuid.UUID) -> dict[str, int]:
     existing: dict[str, int] = {}
     for table in TABLES:
+        if table == "transaction_reconciliations" and not _pg_table_exists(conn, table):
+            continue
         tbl = TABLE_MAP[table]
         cnt = conn.execute(
             text(f"SELECT COUNT(*) FROM {table} WHERE user_id = :uid"),
@@ -1315,6 +1324,8 @@ def _remap_row(
 
 def _sync_sequences(conn: Any) -> None:
     for table in ID_TABLES:
+        if table == "transaction_reconciliations" and not _pg_table_exists(conn, table):
+            continue
         seq_name = conn.execute(
             text("SELECT pg_get_serial_sequence(:t, 'id')"), {"t": table}
         ).scalar_one()
@@ -1459,6 +1470,8 @@ def migrate_sqlite_to_pg(config: MigrationConfig) -> MigrationReport:
                 replaced = False
                 if existing and config.replace:
                     for table in reversed(TABLES):
+                        if table == "transaction_reconciliations" and not _pg_table_exists(conn, table):
+                            continue
                         tbl = TABLE_MAP[table]
                         conn.execute(delete(tbl).where(tbl.c.user_id == target_user_id))
                     replaced = True
@@ -1468,6 +1481,12 @@ def migrate_sqlite_to_pg(config: MigrationConfig) -> MigrationReport:
                 for table in TABLES:
                     tbl = TABLE_MAP[table]
                     src_rows = snapshot.tables[table]
+                    if table == "transaction_reconciliations" and not _pg_table_exists(conn, table):
+                        if src_rows:
+                            raise SchemaValidationError(
+                                "PostgreSQL schema missing table 'transaction_reconciliations'; run 'alembic upgrade head'."
+                            )
+                        continue
                     payloads = [
                         _remap_row(
                             table,
