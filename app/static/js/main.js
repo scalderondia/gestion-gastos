@@ -1,9 +1,10 @@
 import { initAuth } from "./auth.js";
 import { handleBillingReturnQueryParams } from "./billing.js";
 import { loadDashboard, renderBudgetBars, updateUncategorizedBadge } from "./dashboard.js";
+import { promptDialog } from "./dialogs.js";
 import { loadHistory, loadMonthClosing } from "./history.js";
 import { renderCategoryAverages, renderCategoryMatrix } from "./matrix.js";
-import { applySnapshotToState, closeAllModals, closeModal, handlePopState, openModal, parseHashToSnapshot, replaceHistoryState, switchTab, syncFilterControlsFromState } from "./navigation.js";
+import { applySnapshotToState, closeAllModals, closeModal, handlePopState, initTabKeyboardNavigation, openModal, parseHashToSnapshot, replaceHistoryState, switchTab, syncFilterControlsFromState } from "./navigation.js";
 import { closeOnboardingWizard, initOnboarding, loadWorkspace, openOnboardingWizard, shouldShowOnboarding, syncWorkspaceBranding } from "./onboarding.js";
 import { renderActivePlans, renderThirdPartySummary, syncActivePlansFilterButtons } from "./plans.js";
 import { wirePrivacyControls } from "./privacy.js";
@@ -12,6 +13,7 @@ import { loadRules, renderRulesTable, toggleEditRuleFields } from "./rules.js";
 import { loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter } from "./selects.js";
 import { handleUploadCardReassign, handleUploadDownload, handleUploadRollback, loadSettings, openCreditCardModal, renderCategoriesManager, renderCreditCardsManager, viewUploadTransactions, wireDropzone } from "./settings.js";
 import { PREF_KEYS, historyNav, readPref, resetSessionState, state, writePref } from "./state.js";
+import { initTheme } from "./theme.js";
 import {
   addSplitPartRow,
   applyBulkDelete,
@@ -30,6 +32,8 @@ import { initReconciliationPanel } from "./reconciliations.js";
 import { api, toast } from "./utils.js";
 
 async function init() {
+  initTheme();
+  initTabKeyboardNavigation();
   document.querySelectorAll(".nav-tab").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
@@ -76,6 +80,7 @@ async function init() {
     if (wrap) wrap.classList.toggle("hidden", !state.dash.pendingExpanded);
     if (btn) {
       btn.textContent = btn.textContent.replace(/[▾▴]$/, state.dash.pendingExpanded ? "▴" : "▾");
+      btn.setAttribute("aria-expanded", state.dash.pendingExpanded ? "true" : "false");
     }
   });
   document.getElementById("toggleDashFiltersBtn")?.addEventListener("click", () => {
@@ -83,7 +88,10 @@ async function init() {
     const btn = document.getElementById("toggleDashFiltersBtn");
     if (!sec) return;
     const isOpen = sec.classList.toggle("open");
-    if (btn) btn.textContent = `⚙ Filtros ${isOpen ? "▴" : "▾"}`;
+    if (btn) {
+      btn.textContent = `⚙ Filtros ${isOpen ? "▴" : "▾"}`;
+      btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    }
   });
   document.getElementById("budgetModeToggle")?.querySelectorAll(".seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -248,7 +256,13 @@ async function init() {
   });
   document.getElementById("editFintualInlineBtn")?.addEventListener("click", async () => {
     const cur = state.netWorth?.assets?.fintual_balance ?? 0;
-    const valStr = prompt("Ingresa tu saldo actual en Fintual / Inversiones (en pesos CLP, sin puntos):", String(cur));
+    const valStr = await promptDialog({
+      title: "Saldo Fintual / Inversiones",
+      message: "Ingresa tu saldo actual en Fintual / Inversiones (en pesos CLP, sin puntos):",
+      defaultValue: String(cur),
+      placeholder: "Ej. 500000",
+      inputType: "text",
+    });
     if (valStr === null) return;
     const cleaned = Number(valStr.replace(/[^\d]/g, ""));
     if (!Number.isFinite(cleaned) || cleaned < 0) {

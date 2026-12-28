@@ -1,3 +1,4 @@
+import { activateFocusTrap, releaseFocusTrap } from "./navigation.js";
 import { state } from "./state.js";
 import { api, fmtCurrency, isAbortError, toast } from "./utils.js";
 
@@ -322,13 +323,17 @@ export function openOnboardingWizard({ force = false } = {}) {
 
   showWizardError("");
   renderWizardStep();
+  const opener = document.activeElement;
   overlay.classList.remove("hidden");
-  wsNameEl?.focus();
+  activateFocusTrap(overlay, opener, wsNameEl || null);
 }
 
 export function closeOnboardingWizard() {
   const overlay = document.getElementById("onboardingOverlay");
-  if (overlay) overlay.classList.add("hidden");
+  if (overlay) {
+    overlay.classList.add("hidden");
+    releaseFocusTrap(overlay);
+  }
 }
 
 export function initOnboarding({ onCompleted } = {}) {

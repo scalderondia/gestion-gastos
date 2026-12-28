@@ -986,3 +986,51 @@ test.describe("Frontend Unit Tests - Reconciliation UI Helpers", () => {
     assert.ok(!cardConf.includes("rec-confirm-btn"));
   });
 });
+
+test.describe("Frontend Unit Tests - Theme, Custom Dialogs & Accessibility", () => {
+  test("no native prompt/confirm/alert calls remain in app/static/js", () => {
+    const fs = require("fs");
+    const files = fs.readdirSync(jsDir).filter((f) => f.endsWith(".js"));
+    const offenders = [];
+    for (const file of files) {
+      const content = fs.readFileSync(path.join(jsDir, file), "utf8");
+      const lines = content.split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        if (/^\s*\/\//.test(line)) return;
+        if (/\b(prompt|confirm|alert)\s*\(/.test(line)) {
+          offenders.push(`${file}:${idx + 1}: ${line.trim()}`);
+        }
+      });
+    }
+    assert.deepStrictEqual(offenders, []);
+  });
+
+  test("theme.js resolves initial theme, applies, toggles, and persists", async () => {
+    const { resolveInitialTheme, applyTheme, toggleTheme } = await load("theme.js");
+    global.localStorage.clear();
+    global.document.documentElement = { dataset: {} };
+    global.window.matchMedia = (q) => ({
+      matches: q === "(prefers-color-scheme: dark)",
+      addEventListener() {},
+    });
+
+    assert.strictEqual(resolveInitialTheme(), "dark");
+    global.localStorage.setItem(PREF_KEYS.theme, "light");
+    assert.strictEqual(resolveInitialTheme(), "light");
+
+    applyTheme("dark");
+    assert.strictEqual(global.document.documentElement.dataset.theme, "dark");
+    assert.strictEqual(global.localStorage.getItem(PREF_KEYS.theme), "dark");
+
+    const next = toggleTheme();
+    assert.strictEqual(next, "light");
+    assert.strictEqual(global.document.documentElement.dataset.theme, "light");
+    assert.strictEqual(global.localStorage.getItem(PREF_KEYS.theme), "light");
+  });
+
+  test("dialogs.js exports confirmDialog and promptDialog", async () => {
+    const dialogs = await load("dialogs.js");
+    assert.strictEqual(typeof dialogs.confirmDialog, "function");
+    assert.strictEqual(typeof dialogs.promptDialog, "function");
+  });
+});

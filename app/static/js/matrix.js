@@ -168,8 +168,8 @@ export function renderMatrixLineChart(matrix, selectedMonth) {
     const y = padT + chartH * (1 - t);
     const val = Math.round(maxVal * t);
     return `
-      <line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="#eef2f7" stroke-width="1" />
-      <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="#64748b">${val >= 1000000 ? (val / 1000000).toFixed(1) + "M" : Math.round(val / 1000) + "k"}</text>
+      <line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="var(--chart-grid)" stroke-width="1" />
+      <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="var(--chart-label)">${val >= 1000000 ? (val / 1000000).toFixed(1) + "M" : Math.round(val / 1000) + "k"}</text>
     `;
   }).join("");
 
@@ -177,17 +177,17 @@ export function renderMatrixLineChart(matrix, selectedMonth) {
     const x = xFor(i);
     const isSel = m === selectedMonth;
     const band = isSel
-      ? `<rect x="${x - 24}" y="${padT}" width="48" height="${chartH}" rx="6" fill="#f0fdfa" />`
+      ? `<rect x="${x - 24}" y="${padT}" width="48" height="${chartH}" rx="6" fill="var(--chart-highlight)" />`
       : "";
-    return `${band}<text x="${x}" y="${h - 10}" text-anchor="middle" font-size="10.5" font-weight="${isSel ? "700" : "500"}" fill="${isSel ? "#0f766e" : "#475569"}">${fmtShortM(m)}</text>`;
+    return `${band}<text x="${x}" y="${h - 10}" text-anchor="middle" font-size="10.5" font-weight="${isSel ? "700" : "500"}" fill="${isSel ? "var(--primary)" : "var(--chart-label)"}">${fmtShortM(m)}</text>`;
   }).join("");
 
   let avgLine = "";
   if (singleAvg > 0) {
     const ay = yFor(singleAvg);
     avgLine = `
-      <line x1="${padL}" y1="${ay}" x2="${w - padR}" y2="${ay}" stroke="#64748b" stroke-dasharray="5 4" stroke-width="1.5" />
-      <text x="${w - padR}" y="${ay - 5}" text-anchor="end" font-size="10" fill="#475569" font-weight="700">Prom. ${fmtCLP(singleAvg)}</text>
+      <line x1="${padL}" y1="${ay}" x2="${w - padR}" y2="${ay}" stroke="var(--chart-label)" stroke-dasharray="5 4" stroke-width="1.5" />
+      <text x="${w - padR}" y="${ay - 5}" text-anchor="end" font-size="10" fill="var(--chart-label-strong)" font-weight="700">Prom. ${fmtCLP(singleAvg)}</text>
     `;
   }
 
@@ -203,7 +203,7 @@ export function renderMatrixLineChart(matrix, selectedMonth) {
       return `
         <g class="matrix-pt" data-ym="${m}" data-month="${fmtMonth(m)}" data-cat-key="${esc(r.catKey)}" data-sub-id="${esc(r.subId)}" data-cat-name="${esc(r.fullName)}" data-val="${val}" data-avg="${r.avg}" style="cursor:pointer">
           <circle cx="${cx}" cy="${cy}" r="10" fill="transparent" />
-          <circle cx="${cx}" cy="${cy}" r="${val > 0 ? 4.8 : 3.2}" fill="${safeColor(r.color)}" stroke="#ffffff" stroke-width="2" />
+          <circle cx="${cx}" cy="${cy}" r="${val > 0 ? 4.8 : 3.2}" fill="${safeColor(r.color)}" stroke="var(--chart-stroke-contrast)" stroke-width="2" />
         </g>
       `;
     }).join("");
@@ -280,8 +280,8 @@ export function renderMatrixStackedChart(matrix, selectedMonth) {
     const y = padT + chartH * (1 - t);
     const val = Math.round(maxVal * t);
     return `
-      <line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="#eef2f7" stroke-width="1" />
-      <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="#64748b">${val >= 1000000 ? (val / 1000000).toFixed(1) + "M" : Math.round(val / 1000) + "k"}</text>
+      <line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="var(--chart-grid)" stroke-width="1" />
+      <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="var(--chart-label)">${val >= 1000000 ? (val / 1000000).toFixed(1) + "M" : Math.round(val / 1000) + "k"}</text>
     `;
   }).join("");
 
@@ -297,13 +297,13 @@ export function renderMatrixStackedChart(matrix, selectedMonth) {
       const segH = (val / maxVal) * chartH;
       curY -= segH;
       const pct = mTotal > 0 ? Math.round((val / mTotal) * 100) : 0;
-      return `<rect class="matrix-seg" x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(segH, 1.5).toFixed(1)}" rx="2" fill="${safeColor(r.color)}" stroke="#ffffff" stroke-width="1" data-ym="${m}" data-month="${fmtMonth(m)}" data-cat-key="${esc(r.catKey)}" data-sub-id="${esc(r.subId)}" data-cat-name="${esc(r.fullName)}" data-val="${val}" data-pct="${pct}" style="cursor:pointer" />`;
+      return `<rect class="matrix-seg" x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(segH, 1.5).toFixed(1)}" rx="2" fill="${safeColor(r.color)}" stroke="var(--chart-stroke-contrast)" stroke-width="1" data-ym="${m}" data-month="${fmtMonth(m)}" data-cat-key="${esc(r.catKey)}" data-sub-id="${esc(r.subId)}" data-cat-name="${esc(r.fullName)}" data-val="${val}" data-pct="${pct}" style="cursor:pointer" />`;
     }).join("");
 
     const topLbl = mTotal > 0
-      ? `<text x="${(x + barW / 2).toFixed(1)}" y="${(curY - 6).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#334155">${fmtShortCLP(mTotal)}</text>`
+      ? `<text x="${(x + barW / 2).toFixed(1)}" y="${(curY - 6).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--chart-label-strong)">${fmtShortCLP(mTotal)}</text>`
       : "";
-    const mLbl = `<text x="${(x + barW / 2).toFixed(1)}" y="${h - 10}" text-anchor="middle" font-size="10.5" font-weight="${isSel ? "700" : "500"}" fill="${isSel ? "#0f766e" : "#475569"}">${fmtShortM(m)}</text>`;
+    const mLbl = `<text x="${(x + barW / 2).toFixed(1)}" y="${h - 10}" text-anchor="middle" font-size="10.5" font-weight="${isSel ? "700" : "500"}" fill="${isSel ? "var(--primary)" : "var(--chart-label)"}">${fmtShortM(m)}</text>`;
     return `${segs}${topLbl}${mLbl}`;
   }).join("");
 
@@ -383,20 +383,20 @@ export function renderCategoryAverages(matrix) {
 
   if (summaryEl) {
     summaryEl.innerHTML = `
-      <div class="closing-box" style="background:#f8fafc;border:1px solid #e2e8f0;">
-        <div class="closing-box-label" style="color:#475569;">Promedio Mensual Total</div>
-        <div class="closing-box-val" style="color:#0f172a;">${fmtCLP(avgTotal)}</div>
-        <div class="closing-box-sub" style="color:#64748b;">${closedMonths.length} meses (${rangeStr})</div>
+      <div class="closing-box closing-box--neutral">
+        <div class="closing-box-label">Promedio Mensual Total</div>
+        <div class="closing-box-val">${fmtCLP(avgTotal)}</div>
+        <div class="closing-box-sub">${closedMonths.length} meses (${rangeStr})</div>
       </div>
-      <div class="closing-box" style="background:#f8fafc;border:1px solid #e2e8f0;">
-        <div class="closing-box-label" style="color:#475569;">Total Período Cerrado</div>
-        <div class="closing-box-val" style="color:#334155;">${fmtCLP(closedAccumTotal)}</div>
-        <div class="closing-box-sub" style="color:#64748b;">${sortedRows.length} categorías con movimiento</div>
+      <div class="closing-box closing-box--neutral">
+        <div class="closing-box-label">Total Período Cerrado</div>
+        <div class="closing-box-val">${fmtCLP(closedAccumTotal)}</div>
+        <div class="closing-box-sub">${sortedRows.length} categorías con movimiento</div>
       </div>
-      <div class="closing-box closing-box-net" style="background:#f8fafc;border:1px solid #e2e8f0;">
-        <div class="closing-box-label" style="color:#475569;">Categoría Principal</div>
-        <div class="closing-box-val" style="color:#0f172a;">${topCat ? esc(topCat.name) : "—"}</div>
-        <div class="closing-box-sub" style="color:#64748b;">${topCat ? `${fmtCLP(topCat._avg)}/mes · ${topCat._share.toFixed(1)}% del gasto` : "Sin datos"}</div>
+      <div class="closing-box closing-box-net closing-box--neutral">
+        <div class="closing-box-label">Categoría Principal</div>
+        <div class="closing-box-val">${topCat ? esc(topCat.name) : "—"}</div>
+        <div class="closing-box-sub">${topCat ? `${fmtCLP(topCat._avg)}/mes · ${topCat._share.toFixed(1)}% del gasto` : "Sin datos"}</div>
       </div>
     `;
   }

@@ -1,5 +1,6 @@
 import { loadBillingSection } from "./billing.js";
 import { loadDashboard } from "./dashboard.js";
+import { confirmDialog } from "./dialogs.js";
 import { closeModal, drillDownToTransactions, openModal } from "./navigation.js";
 import { loadWorkspace } from "./onboarding.js";
 import { loadCategories, loadCreditCards } from "./selects.js";
@@ -235,7 +236,13 @@ export function renderCategoriesManager() {
     });
 
     el.querySelector(".btn-del-cat").addEventListener("click", async () => {
-      if (!confirm("¿Eliminar esta categoría?")) return;
+      const confirmed = await confirmDialog({
+        title: "Eliminar categoría",
+        message: "¿Eliminar esta categoría? Los movimientos asociados quedarán sin categoría.",
+        confirmText: "Eliminar",
+        danger: true,
+      });
+      if (!confirmed) return;
       await api(`/api/categories/${cid}`, { method: "DELETE" });
       toast("Categoría eliminada");
       await Promise.all([loadCategories(), loadCreditCards()]);

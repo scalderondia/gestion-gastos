@@ -1,3 +1,4 @@
+import { promptDialog } from "./dialogs.js";
 import { loadMonthClosing } from "./history.js";
 import { drillDownToTransactions, replaceHistoryState, switchTab } from "./navigation.js";
 import { MONTH_SHORT } from "./state.js";
@@ -320,10 +321,13 @@ export function renderKPIs(k) {
       return;
     }
     const cardLabel = targetCard ? targetCard.name : "Tarjeta CMR";
-    const valStr = prompt(
-      `Ingresa el cupo total de ${cardLabel} (en pesos CLP, sin puntos):`,
-      limit > 0 ? String(limit) : ""
-    );
+    const valStr = await promptDialog({
+      title: `Cupo total de ${cardLabel}`,
+      message: "Ingresa el cupo total en pesos CLP (sin puntos):",
+      defaultValue: limit > 0 ? String(limit) : "",
+      placeholder: "Ej. 2000000",
+      inputType: "text",
+    });
     if (valStr === null) return;
     const digits = valStr.replace(/[^\d]/g, "");
     if (!digits) {
@@ -577,10 +581,14 @@ export function renderBudgetBars(byCat) {
       const name = btn.dataset.catName;
       const curBud = Number(btn.dataset.curBudget || 0);
       const baseBud = Number(btn.dataset.baseBudget || curBud);
-      const valStr = prompt(
-        `Tope de "${name}" solo para ${fmtMonth(selectedMonth)} (base: ${fmtCLP(baseBud)}).\nDeja vacío para volver al tope base:`,
-        String(curBud)
-      );
+      const valStr = await promptDialog({
+        title: `Tope mensual: ${name}`,
+        message: `Tope solo para ${fmtMonth(selectedMonth)} (base: ${fmtCLP(baseBud)}). Deja vacío para volver al tope base:`,
+        defaultValue: String(curBud),
+        placeholder: "Monto en CLP o vacío",
+        inputType: "text",
+        allowEmpty: true,
+      });
       if (valStr === null) return;
       if (valStr.trim() === "") {
         await api(`/api/budgets/${encodeURIComponent(selectedMonth)}/${cid}`, { method: "DELETE" });
