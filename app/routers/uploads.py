@@ -32,6 +32,7 @@ from app.schemas import (
     UploadRollbackOut,
     UploadTransactionItemOut,
 )
+from app.reconciliation import reconcile_transactions
 from app.storage import (
     StorageError,
     StorageValidationError,
@@ -294,6 +295,12 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
         ensure_month_pending_items_seeded(conn, current_ym)
         ensure_month_pending_items_seeded(conn, add_months(current_ym, 1))
 
+    candidate_ids = [int(item["id"]) for item in new_items if item.get("id") is not None]
+    rec_summary = reconcile_transactions(conn, candidate_tx_ids=candidate_ids) if candidate_ids else {
+        "auto_confirmed": 0,
+        "suggested": 0,
+    }
+
     return {
         "upload_id": upload_id,
         "filename": filename,
@@ -307,6 +314,7 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
         "skipped_rows": skipped_rows,
         "uncategorized_new": uncategorized_new,
         "new_items": new_items,
+        "reconciliation": rec_summary,
     }
 
 
@@ -1071,6 +1079,12 @@ async def upload_pdf(
                 ensure_month_pending_items_seeded(conn, current_ym)
                 ensure_month_pending_items_seeded(conn, add_months(current_ym, 1))
 
+            candidate_ids = [int(item["id"]) for item in new_items if item.get("id") is not None]
+            rec_summary = reconcile_transactions(conn, candidate_tx_ids=candidate_ids) if candidate_ids else {
+                "auto_confirmed": 0,
+                "suggested": 0,
+            }
+
     except Exception:
         _cleanup_r2_orphan(stored)
         raise
@@ -1092,6 +1106,7 @@ async def upload_pdf(
         "deleted_rows": deleted_rows,
         "uncategorized_new": uncategorized_new,
         "new_items": new_items,
+        "reconciliation": rec_summary,
         "storage_key": stored.key if stored else None,
         "stored_in_r2": bool(stored),
     }

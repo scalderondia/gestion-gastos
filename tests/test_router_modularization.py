@@ -90,6 +90,12 @@ EXPECTED_ROUTES = {
     (("PUT",), "/api/budgets/{month}/{category_id}"),
     (("PUT",), "/api/credit-cards/{card_id}"),
     (("PUT",), "/api/projections/partner-income/{month}"),
+    (("GET",), "/api/reconciliations"),
+    (("POST",), "/api/reconciliations/run"),
+    (("POST",), "/api/reconciliations/{rec_id}/confirm"),
+    (("POST",), "/api/reconciliations/{rec_id}/reject"),
+    (("POST",), "/api/reconciliations/manual"),
+    (("DELETE",), "/api/reconciliations/{rec_id}"),
 }
 
 ROUTER_MODULES = [
@@ -102,6 +108,7 @@ ROUTER_MODULES = [
     "app.routers.analytics",
     "app.routers.projections",
     "app.routers.privacy",
+    "app.routers.reconciliations",
 ]
 
 

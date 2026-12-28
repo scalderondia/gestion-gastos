@@ -377,6 +377,7 @@
             </label>
           </div>
           <div class="filter-group tx-toolbar-actions">
+            <button class="btn btn-secondary" id="openReconcileBtn">⇄ Conciliar <span id="reconcilePendingBadge" class="badge hidden">0</span></button>
             <button class="btn btn-secondary" id="openManualTxBtn">+ Gasto manual</button>
             <button class="btn btn-secondary" id="exportCsvBtn" title="Descargar movimientos filtrados en CSV compatible con Excel">Exportar CSV</button>
           </div>
@@ -1523,6 +1524,26 @@
   </div>
 
   <div id="chartTooltip" class="chart-tooltip hidden"></div>
+  <div id="reconcileModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3>⇄ Conciliación de Traspasos y Pagos</h3>
+        <button type="button" class="icon-btn" id="closeReconcileModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="rec-toolbar">
+          <div class="rec-filter-tabs">
+            <button type="button" class="btn btn-secondary btn-sm rec-filter-btn active" data-rec-status="suggested">Sugerencias</button>
+            <button type="button" class="btn btn-secondary btn-sm rec-filter-btn" data-rec-status="confirmed">Confirmados</button>
+            <button type="button" class="btn btn-secondary btn-sm rec-filter-btn" data-rec-status="all">Todos</button>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="runReconcileScanBtn">Buscar coincidencias</button>
+        </div>
+        <div id="reconcileList" class="rec-list"></div>
+      </div>
+    </div>
+  </div>
+
   <script type="module" src="/static/js/main.js?v=70"></script>
 </body>
 

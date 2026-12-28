@@ -52,7 +52,8 @@ let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeader
   PREF_KEYS, getScopedPrefKey, readPref, writePref,
   clearUserPrefs, resetSessionState, renderBillingCard, handleBillingReturnQueryParams,
   isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle,
-  renderNetWorth, renderMonthHealthCard, validateSplitParts, distributeEqualSplit;
+  renderNetWorth, renderMonthHealthCard, validateSplitParts, distributeEqualSplit,
+  renderTxReconciliationBadgeHtml, renderReconciliationCardHtml, formatAccountLabel;
 
 test.before(async () => {
   ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders,
@@ -70,6 +71,8 @@ test.before(async () => {
   ({ renderNetWorth, loadProjections } = await load("projections.js"));
   ({ renderMonthHealthCard } = await load("history.js"));
   ({ validateSplitParts, distributeEqualSplit } = await load("transactions.js"));
+  ({ renderTxReconciliationBadgeHtml } = await load("transactions.js"));
+  ({ renderReconciliationCardHtml, formatAccountLabel } = await load("reconciliations.js"));
 });
 
 test.describe("Frontend Unit Tests - Formatting & Escaping", () => {
@@ -917,5 +920,69 @@ test.describe("Frontend Unit Tests - Bulk Edit & Split Transactions (Issue #56)"
 
     const tooFew = validateSplitParts(10000, [{ amount: 10000 }]);
     assert.strictEqual(tooFew.valid, false);
+  });
+});
+
+test.describe("Frontend Unit Tests - Reconciliation UI Helpers", () => {
+  test("renderTxReconciliationBadgeHtml renders confirmed and suggested badges safely", () => {
+    assert.strictEqual(renderTxReconciliationBadgeHtml({}), "");
+    const conf = renderTxReconciliationBadgeHtml({
+      reconciliation_status: "confirmed",
+      reconciliation_kind: "card_payment",
+      reconciliation_counterpart_account: "credit_cmr",
+      reconciliation_counterpart_description: "PAGO CMR <script>",
+    });
+    assert.ok(conf.includes("tx-rec-badge is-confirmed"));
+    assert.ok(conf.includes("⇄ Conciliado"));
+    assert.ok(!conf.includes("<script>"));
+
+    const sugg = renderTxReconciliationBadgeHtml({
+      reconciliation_status: "suggested",
+      reconciliation_kind: "internal_transfer",
+    });
+    assert.ok(sugg.includes("tx-rec-badge is-suggested"));
+    assert.ok(sugg.includes("⇄ Sugerido"));
+  });
+
+  test("renderReconciliationCardHtml renders pair legs and actions by status", () => {
+    assert.strictEqual(formatAccountLabel("mercado_pago"), "Mercado Pago");
+    const cardSugg = renderReconciliationCardHtml({
+      id: 42,
+      kind: "internal_transfer",
+      status: "suggested",
+      confidence: 80,
+      source_account: "debit_checking",
+      source_date: "2026-11-05",
+      source_description: "TRASPASO MP",
+      source_monto: 50000,
+      target_account: "mercado_pago",
+      target_date: "2026-11-05",
+      target_description: "ABONO MP",
+      target_monto: 50000,
+    });
+    assert.ok(cardSugg.includes("Sugerido"));
+    assert.ok(cardSugg.includes("Traspaso propio · 80%"));
+    assert.ok(cardSugg.includes("rec-confirm-btn"));
+    assert.ok(cardSugg.includes("rec-reject-btn"));
+    assert.ok(cardSugg.includes("-$50.000"));
+    assert.ok(cardSugg.includes("+$50.000"));
+
+    const cardConf = renderReconciliationCardHtml({
+      id: 43,
+      kind: "card_payment",
+      status: "confirmed",
+      confidence: 98,
+      source_account: "debit_checking",
+      source_date: "2026-11-10",
+      source_description: "PAGO CMR",
+      source_monto: 120000,
+      target_account: "credit_cmr",
+      target_date: "2026-11-10",
+      target_description: "PAGO EN LINEA",
+      target_valor_cuota: -120000,
+    });
+    assert.ok(cardConf.includes("Confirmado"));
+    assert.ok(cardConf.includes("rec-unlink-btn"));
+    assert.ok(!cardConf.includes("rec-confirm-btn"));
   });
 });

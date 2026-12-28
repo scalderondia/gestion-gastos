@@ -240,6 +240,27 @@ CREATE INDEX IF NOT EXISTS idx_tx_purchase_month ON transactions(purchase_month)
 CREATE INDEX IF NOT EXISTS idx_tx_billing_cycle ON transactions(billing_cycle);
 CREATE INDEX IF NOT EXISTS idx_tx_type ON transactions(tx_type);
 CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
+
+CREATE TABLE IF NOT EXISTS transaction_reconciliations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_tx_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    target_tx_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,                  -- 'card_payment' | 'internal_transfer'
+    status TEXT NOT NULL DEFAULT 'confirmed', -- 'suggested' | 'confirmed' | 'rejected'
+    confidence INTEGER NOT NULL DEFAULT 100,
+    match_reason TEXT,
+    prev_source_tx_type TEXT,
+    prev_target_tx_type TEXT,
+    created_by TEXT NOT NULL DEFAULT 'auto', -- 'auto' | 'manual'
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(source_tx_id, target_tx_id),
+    CHECK(source_tx_id != target_tx_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tr_rec_status ON transaction_reconciliations(status);
+CREATE INDEX IF NOT EXISTS idx_tr_rec_source ON transaction_reconciliations(source_tx_id);
+CREATE INDEX IF NOT EXISTS idx_tr_rec_target ON transaction_reconciliations(target_tx_id);
 """
 
 
