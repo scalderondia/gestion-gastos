@@ -1,7 +1,6 @@
 import { renderHistoryChartFiltered } from "./history.js";
 import { drillDownToTransactions } from "./navigation.js";
-import { MONTH_SHORT } from "./state.js";
-import { state } from "./state.js";
+import { MONTH_SHORT, readPref, state, writePref } from "./state.js";
 import { esc, fmtCLP, fmtMonth, fmtShortCLP, hideTooltip, safeColor, showTooltip } from "./utils.js";
 
 export const SUBCAT_CHART_PALETTE = [
@@ -337,15 +336,114 @@ export function renderMatrixStackedChart(matrix, selectedMonth) {
   });
 }
 
+export function computeMedian(values) {
+  if (!Array.isArray(values) || values.length === 0) return 0;
+  const sorted = values.map((v) => Number(v) || 0).sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0
+    ? Math.round((sorted[mid - 1] + sorted[mid]) / 2)
+    : Math.round(sorted[mid]);
+}
+
+export function computeCategoryAvgSummary(matrix, { noInst = false, activeCatKeys = null } = {}) {
+  const closedMonths = matrix?.closed_months || matrix?.months || [];
+  const allRows = matrix?.rows || [];
+
+  const availableRows = allRows
+    .map((r) => {
+      const catKey = r.category_id == null ? "none" : String(r.category_id);
+      const monthMap = noInst ? (r.by_month_no_installments || r.by_month || {}) : (r.by_month || {});
+      const closedVals = closedMonths.map((m) => Number(monthMap[m] ?? 0));
+      const avgVal = noInst ? (r.avg_no_installments ?? r.avg ?? 0) : (r.avg ?? 0);
+      const medianVal = noInst
+        ? (r.median_no_installments ?? computeMedian(closedVals))
+        : (r.median ?? computeMedian(closedVals));
+      const minVal = noInst ? (r.min_month_no_installments ?? r.min_month ?? 0) : (r.min_month ?? 0);
+      const maxVal = noInst ? (r.max_month_no_installments ?? r.max_month ?? 0) : (r.max_month ?? 0);
+      return {
+        ...r,
+        _catKey: catKey,
+        _monthMap: monthMap,
+        _avg: avgVal,
+        _median: medianVal,
+        _min: minVal,
+        _max: maxVal,
+      };
+    })
+    .filter((r) => r._avg !== 0)
+    .sort((a, b) => b._avg - a._avg);
+
+  const isFiltered = activeCatKeys instanceof Set;
+  const activeRows = isFiltered
+    ? availableRows.filter((r) => activeCatKeys.has(r._catKey))
+    : availableRows;
+
+  const allSelected = !isFiltered || activeRows.length === availableRows.length;
+  const nClosed = Math.max(closedMonths.length, 1);
+
+  let avgTotal = 0;
+  let medianTotal = 0;
+  let closedAccumTotal = 0;
+
+  if (activeRows.length > 0) {
+    if (allSelected) {
+      avgTotal = noInst ? (matrix.avg_total_no_installments ?? matrix.avg_total ?? 0) : (matrix.avg_total ?? 0);
+      if (avgTotal === 0) {
+        avgTotal = activeRows.reduce((acc, r) => acc + r._avg, 0);
+      }
+      const backendMedian = noInst
+        ? (matrix.median_total_no_installments ?? matrix.median_total)
+        : matrix.median_total;
+      if (backendMedian != null) {
+        medianTotal = backendMedian;
+      } else {
+        const perMonth = closedMonths.map((m) =>
+          activeRows.reduce((acc, r) => acc + Number(r._monthMap[m] ?? 0), 0)
+        );
+        medianTotal = computeMedian(perMonth);
+      }
+      closedAccumTotal = avgTotal * closedMonths.length;
+    } else {
+      const perMonth = closedMonths.map((m) =>
+        activeRows.reduce((acc, r) => acc + Number(r._monthMap[m] ?? 0), 0)
+      );
+      closedAccumTotal = perMonth.reduce((acc, v) => acc + v, 0);
+      const hasMonthMaps = activeRows.some((r) => Object.keys(r._monthMap || {}).length > 0);
+      avgTotal = hasMonthMaps
+        ? Math.round(closedAccumTotal / nClosed)
+        : activeRows.reduce((acc, r) => acc + r._avg, 0);
+      if (!hasMonthMaps) closedAccumTotal = avgTotal * closedMonths.length;
+      medianTotal = hasMonthMaps ? computeMedian(perMonth) : 0;
+    }
+  }
+
+  const sortedRows = activeRows.map((r) => ({
+    ...r,
+    _share: avgTotal > 0 ? (r._avg / avgTotal) * 100 : 0,
+  }));
+
+  return {
+    closedMonths,
+    availableRows,
+    sortedRows,
+    avgTotal,
+    medianTotal,
+    closedAccumTotal,
+    topCat: sortedRows[0] || null,
+  };
+}
+
 export function renderCategoryAverages(matrix) {
   const container = document.getElementById("categoryAvgContainer");
   const summaryEl = document.getElementById("categoryAvgSummary");
   const subEl = document.getElementById("categoryAvgSub");
+  const filterBarEl = document.getElementById("categoryAvgFilterBar");
   if (!container) return;
 
   const closedMonths = matrix?.closed_months || matrix?.months || [];
   const allRows = matrix?.rows || [];
   if (closedMonths.length === 0 || allRows.length === 0) {
+    if (filterBarEl) filterBarEl.innerHTML = "";
     if (summaryEl) summaryEl.innerHTML = "";
     container.innerHTML = `<p class="card-sub">No hay meses cerrados suficientes para calcular promedios.</p>`;
     return;
@@ -362,24 +460,92 @@ export function renderCategoryAverages(matrix) {
 
   if (subEl) {
     const modeTxt = noInst ? "Solo compras en 1 cuota / débito" : "Incluye compras en cuotas";
-    subEl.textContent = `${closedMonths.length} meses cerrados (${rangeStr}) · ${modeTxt} · Haz clic en una categoría para ver el promedio por subcategoría`;
+    subEl.textContent = `${closedMonths.length} meses cerrados (${rangeStr}) · ${modeTxt} · Filtra categorías o haz clic para ver subcategorías`;
   }
 
-  const avgTotal = noInst ? (matrix.avg_total_no_installments ?? matrix.avg_total ?? 0) : (matrix.avg_total ?? 0);
+  if (state.dash.avgActiveCats === null) {
+    const savedRaw = readPref("avg_active_cats", null);
+    if (savedRaw) {
+      try {
+        const parsed = JSON.parse(savedRaw);
+        if (Array.isArray(parsed)) {
+          state.dash.avgActiveCats = new Set(parsed.map(String));
+        }
+      } catch {
+        state.dash.avgActiveCats = null;
+      }
+    }
+  }
 
-  const sortedRows = [...allRows]
-    .map((r) => {
-      const avgVal = noInst ? (r.avg_no_installments ?? r.avg ?? 0) : (r.avg ?? 0);
-      const minVal = noInst ? (r.min_month_no_installments ?? r.min_month ?? 0) : (r.min_month ?? 0);
-      const maxVal = noInst ? (r.max_month_no_installments ?? r.max_month ?? 0) : (r.max_month ?? 0);
-      const sharePct = avgTotal > 0 ? (avgVal / avgTotal) * 100 : 0;
-      return { ...r, _avg: avgVal, _min: minVal, _max: maxVal, _share: sharePct };
-    })
-    .filter((r) => r._avg !== 0)
-    .sort((a, b) => b._avg - a._avg);
+  const initialSummary = computeCategoryAvgSummary(matrix, { noInst, activeCatKeys: null });
+  const validKeys = new Set(initialSummary.availableRows.map((r) => r._catKey));
+  if (state.dash.avgActiveCats instanceof Set) {
+    for (const k of [...state.dash.avgActiveCats]) {
+      if (!validKeys.has(k)) state.dash.avgActiveCats.delete(k);
+    }
+  }
 
-  const closedAccumTotal = avgTotal * closedMonths.length;
-  const topCat = sortedRows[0] || null;
+  const activeSet = state.dash.avgActiveCats instanceof Set
+    ? state.dash.avgActiveCats
+    : new Set(initialSummary.availableRows.map((r) => r._catKey));
+
+  if (filterBarEl) {
+    const chipsHtml = initialSummary.availableRows
+      .map((r) => {
+        const isOn = activeSet.has(r._catKey);
+        return `
+          <button type="button" class="cat-chip-toggle ${isOn ? "active" : "inactive"}" data-avg-cat-key="${esc(r._catKey)}" aria-pressed="${isOn ? "true" : "false"}" style="--chip-color:${safeColor(r.color)}" title="Incluir o quitar ${esc(r.name)}">
+            <span class="dot" style="background:${safeColor(r.color)}"></span>
+            <span>${esc(r.name)}</span>
+            <span class="cat-chip-avg">${fmtShortCLP(r._avg)}</span>
+          </button>
+        `;
+      })
+      .join("");
+    filterBarEl.innerHTML = `${chipsHtml}
+      <button type="button" class="chip-quick-btn" id="avgCatsAllBtn">Todas</button>
+      <button type="button" class="chip-quick-btn" id="avgCatsNoneBtn">Ninguna</button>
+    `;
+
+    const persistAvgCats = (nextSet) => {
+      if (!nextSet || nextSet.size === validKeys.size) {
+        state.dash.avgActiveCats = null;
+        writePref("avg_active_cats", "");
+      } else {
+        state.dash.avgActiveCats = nextSet;
+        writePref("avg_active_cats", JSON.stringify([...nextSet]));
+      }
+      renderCategoryAverages(matrix);
+    };
+
+    filterBarEl.querySelectorAll("[data-avg-cat-key]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.avgCatKey;
+        const next = new Set(activeSet);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        persistAvgCats(next);
+      });
+    });
+
+    document.getElementById("avgCatsAllBtn")?.addEventListener("click", () => {
+      persistAvgCats(null);
+    });
+    document.getElementById("avgCatsNoneBtn")?.addEventListener("click", () => {
+      persistAvgCats(new Set());
+    });
+  }
+
+  const {
+    sortedRows,
+    avgTotal,
+    medianTotal,
+    closedAccumTotal,
+    topCat,
+  } = computeCategoryAvgSummary(matrix, {
+    noInst,
+    activeCatKeys: state.dash.avgActiveCats,
+  });
 
   if (summaryEl) {
     summaryEl.innerHTML = `
@@ -388,24 +554,34 @@ export function renderCategoryAverages(matrix) {
         <div class="closing-box-val">${fmtCLP(avgTotal)}</div>
         <div class="closing-box-sub">${closedMonths.length} meses (${rangeStr})</div>
       </div>
+      <div class="closing-box closing-box--info">
+        <div class="closing-box-label">Mediana Mensual Total</div>
+        <div class="closing-box-val">${fmtCLP(medianTotal)}</div>
+        <div class="closing-box-sub">Mes típico (${sortedRows.length} de ${initialSummary.availableRows.length} cat.)</div>
+      </div>
       <div class="closing-box closing-box--neutral">
         <div class="closing-box-label">Total Período Cerrado</div>
         <div class="closing-box-val">${fmtCLP(closedAccumTotal)}</div>
-        <div class="closing-box-sub">${sortedRows.length} categorías con movimiento</div>
+        <div class="closing-box-sub">${sortedRows.length} categorías activas</div>
       </div>
       <div class="closing-box closing-box-net closing-box--neutral">
         <div class="closing-box-label">Categoría Principal</div>
         <div class="closing-box-val">${topCat ? esc(topCat.name) : "—"}</div>
-        <div class="closing-box-sub">${topCat ? `${fmtCLP(topCat._avg)}/mes · ${topCat._share.toFixed(1)}% del gasto` : "Sin datos"}</div>
+        <div class="closing-box-sub">${topCat ? `${fmtCLP(topCat._avg)}/mes · ${topCat._share.toFixed(1)}% del gasto` : "Sin categorías seleccionadas"}</div>
       </div>
     `;
+  }
+
+  if (sortedRows.length === 0) {
+    container.innerHTML = `<p class="card-sub">Selecciona al menos una categoría arriba para ver el desglose.</p>`;
+    return;
   }
 
   const maxAvg = Math.max(...sortedRows.map((r) => r._avg), 1);
 
   container.innerHTML = sortedRows
     .map((r) => {
-      const catKey = r.category_id == null ? "none" : String(r.category_id);
+      const catKey = r._catKey;
       const isExpanded = state.dash.expandedAvgCat === catKey;
       const barPct = Math.min(Math.round((r._avg / maxAvg) * 100), 100);
       const shareTxt = `${r._share.toFixed(1)}%`;
@@ -413,7 +589,11 @@ export function renderCategoryAverages(matrix) {
       let subsHtml = "";
       if (isExpanded) {
         const subs = (r.subcategories || [])
-          .map((s) => ({ ...s, _sAvg: noInst ? (s.avg_no_installments ?? s.avg ?? 0) : (s.avg ?? 0) }))
+          .map((s) => ({
+            ...s,
+            _sAvg: noInst ? (s.avg_no_installments ?? s.avg ?? 0) : (s.avg ?? 0),
+            _sMedian: noInst ? (s.median_no_installments ?? s.median ?? null) : (s.median ?? null),
+          }))
           .filter((s) => s._sAvg !== 0)
           .sort((a, b) => b._sAvg - a._sAvg);
 
@@ -421,7 +601,8 @@ export function renderCategoryAverages(matrix) {
           ? `<div class="subcat-chips">${subs
               .map((s) => {
                 const subKey = s.subcategory_id == null ? "none" : String(s.subcategory_id);
-                return `<button type="button" class="subcat-chip avg-subcat-chip" data-cat-key="${catKey}" data-sub-key="${subKey}" title="Ver todos los movimientos de ${esc(s.name)}"><strong>${esc(s.name)}</strong>: ${fmtCLP(s._sAvg)}/mes <span class="subcat-chip-arrow">→</span></button>`;
+                const medTxt = s._sMedian != null ? ` · Med ${fmtShortCLP(s._sMedian)}` : "";
+                return `<button type="button" class="subcat-chip avg-subcat-chip" data-cat-key="${catKey}" data-sub-key="${subKey}" title="Ver todos los movimientos de ${esc(s.name)}"><strong>${esc(s.name)}</strong>: ${fmtCLP(s._sAvg)}/mes${medTxt} <span class="subcat-chip-arrow">→</span></button>`;
               })
               .join("")}</div>`
           : `<p class="card-sub" style="margin:0;">Sin desglose de subcategorías.</p>`;
@@ -434,7 +615,7 @@ export function renderCategoryAverages(matrix) {
             <div class="cat-name-wrap" style="flex-wrap:wrap;gap:6px;">
               <span class="dot" style="background:${safeColor(r.color)}"></span>
               <span>${esc(r.name)}</span>
-              <span style="color:#94a3b8;font-weight:500;font-size:11.5px">Mín ${fmtCLP(r._min)} · Máx ${fmtCLP(r._max)}</span>
+              <span style="color:#94a3b8;font-weight:500;font-size:11.5px">Mediana ${fmtCLP(r._median)} · Mín ${fmtCLP(r._min)} · Máx ${fmtCLP(r._max)}</span>
             </div>
             <div class="budget-numbers">
               <strong>${fmtCLP(r._avg)}</strong><span style="color:#94a3b8;font-size:11.5px">/mes</span>
