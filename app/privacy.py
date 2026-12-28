@@ -62,7 +62,7 @@ _TABLE_SELECTS: dict[str, tuple[list[str], str]] = {
             "valor_cuota", "tx_type", "category_id", "category_name", "subcategory_id",
             "subcategory_name", "third_party_name", "notes", "exclude_from_summary",
             "categorized_by", "rule_id", "upload_id", "credit_card_id", "credit_card_name",
-            "created_at", "updated_at",
+            "parent_tx_id", "created_at", "updated_at",
         ],
         """
         SELECT
@@ -72,7 +72,8 @@ _TABLE_SELECTS: dict[str, tuple[list[str], str]] = {
             t.valor_cuota, t.tx_type, t.category_id, c.name AS category_name,
             t.subcategory_id, s.name AS subcategory_name, t.third_party_name, t.notes,
             t.exclude_from_summary, t.categorized_by, t.rule_id, t.upload_id,
-            t.credit_card_id, cc.name AS credit_card_name, t.created_at, t.updated_at
+            t.credit_card_id, cc.name AS credit_card_name, t.parent_tx_id,
+            t.created_at, t.updated_at
         FROM transactions t
         LEFT JOIN categories c ON c.id = t.category_id
         LEFT JOIN subcategories s ON s.id = t.subcategory_id

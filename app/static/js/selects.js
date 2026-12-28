@@ -101,6 +101,14 @@ export function populateCategorySelects() {
   syncSubcategorySelect("modalCategory", "modalSubcategory");
   syncSubcategorySelect("editRuleCategory", "editRuleSubcategory");
   syncSubcategorySelect("manCat", "manSub");
+
+  const bulkCat = document.getElementById("bulkCategory");
+  if (bulkCat) {
+    const prevBulk = bulkCat.value;
+    bulkCat.innerHTML = `<option value="">-- Sin cambiar --</option><option value="__clear__">Quitar categoría</option>` +
+      state.categories.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
+    if (prevBulk) bulkCat.value = prevBulk;
+  }
 }
 
 export function syncTxSubcategoryFilter(selectedSubId = "") {

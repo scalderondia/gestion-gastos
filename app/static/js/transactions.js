@@ -1,8 +1,48 @@
 import { loadDashboard, updateUncategorizedBadge } from "./dashboard.js";
-import { openModal } from "./navigation.js";
+import { closeModal, openModal } from "./navigation.js";
 import { getSubcategories, syncSubcategorySelect } from "./selects.js";
 import { state } from "./state.js";
 import { api, beginRequest, esc, fmtCLP, isAbortError, suggestPattern, toast } from "./utils.js";
+
+export function distributeEqualSplit(totalAmount, count) {
+  const total = Math.abs(Math.round(Number(totalAmount) || 0));
+  const n = Math.max(2, Math.min(20, Math.round(Number(count) || 2)));
+  const base = Math.floor(total / n);
+  const rem = total - base * n;
+  const parts = [];
+  for (let i = 0; i < n; i++) {
+    parts.push(i === n - 1 ? base + rem : base);
+  }
+  return parts;
+}
+
+export function validateSplitParts(totalAmount, parts) {
+  const target = Math.abs(Math.round(Number(totalAmount) || 0));
+  if (!Array.isArray(parts) || parts.length < 2) {
+    return { valid: false, sum: 0, remaining: target, reason: "Se requieren al menos 2 partes." };
+  }
+  if (parts.length > 20) {
+    return { valid: false, sum: 0, remaining: target, reason: "Máximo 20 partes." };
+  }
+  let sum = 0;
+  for (const p of parts) {
+    const amt = Number(p?.amount);
+    if (!Number.isInteger(amt) || amt <= 0) {
+      return { valid: false, sum, remaining: target - sum, reason: "Cada parte debe tener un monto entero mayor a 0." };
+    }
+    sum += amt;
+  }
+  const remaining = target - sum;
+  if (remaining !== 0) {
+    return {
+      valid: false,
+      sum,
+      remaining,
+      reason: remaining > 0 ? `Faltan ${fmtCLP(remaining)}` : `Sobran ${fmtCLP(Math.abs(remaining))}`,
+    };
+  }
+  return { valid: true, sum, remaining: 0, reason: "" };
+}
 
 export async function loadTransactions({ append = false } = {}) {
   const pag = state.txPagination;
@@ -346,10 +386,15 @@ export function initTxScrollListener() {
 
 export function renderTransactionsTable(rows) {
   const tbody = document.getElementById("txTableBody");
+  const visibleIds = new Set(rows.map((r) => r.id));
+  for (const id of Array.from(state.selectedTxIds)) {
+    if (!visibleIds.has(id)) state.selectedTxIds.delete(id);
+  }
   updateTxSummaryLine();
+  updateBulkBar();
 
   if (rows.length === 0) {
-    tbody.innerHTML = `<tr class="tx-empty-row"><td colspan="12" style="text-align:center;color:#64748b;padding:24px;">No hay movimientos con los filtros actuales.</td></tr>`;
+    tbody.innerHTML = `<tr class="tx-empty-row"><td colspan="13" style="text-align:center;color:#64748b;padding:24px;">No hay movimientos con los filtros actuales.</td></tr>`;
     updateTxSentinel();
     return;
   }
@@ -398,8 +443,14 @@ export function renderTxRowHtml(tx) {
     ? `<input type="text" class="inline-input tx-third" placeholder="Ej. Familiar, Amigo" value="${esc(tx.third_party_name || "")}" />`
     : `<select class="inline-select tx-sub" ${!canCategorize ? "disabled" : ""}>${subOptions}</select>`;
 
+  const isSelected = state.selectedTxIds.has(tx.id);
+  const splitBadge = tx.parent_tx_id
+    ? `<span class="tx-split-badge" title="Parte de un movimiento dividido">✂ Dividido (${tx.split_group_count || 2})</span>`
+    : "";
+
   return `
-    <tr data-id="${tx.id}" class="${isIgnored ? "row-ignored" : isUncat ? "row-uncat" : ""}">
+    <tr data-id="${tx.id}" class="${isIgnored ? "row-ignored" : isUncat ? "row-uncat" : ""}${isSelected ? " row-selected" : ""}">
+      <td class="col-select"><input type="checkbox" class="tx-select-cb" ${isSelected ? "checked" : ""} aria-label="Seleccionar movimiento" /></td>
       <td class="col-date" style="white-space:nowrap">
         <div>${tx.purchase_date}</div>
         <input type="month" class="inline-input tx-cycle" value="${tx.billing_cycle || tx.purchase_month}" title="Mes contable" style="font-size:10.5px;padding:1px 3px;margin-top:2px;width:108px;color:#475569;" />
@@ -409,6 +460,7 @@ export function renderTxRowHtml(tx) {
         <div style="font-weight:600">${esc(tx.description_clean)}</div>
         ${tx.description_raw !== tx.description_clean ? `<div style="font-size:11px;color:#64748b">${esc(tx.description_raw)}</div>` : ""}
         <div class="tx-meta-tags">
+          ${splitBadge}
           <span class="tx-budget-tag-slot">${renderTxBudgetTagHtml(tx)}</span>
           <span class="tx-note-wrap">${tx.notes
             ? `<button type="button" class="tx-note-chip" title="Clic para editar comentario o etiqueta">🏷 ${esc(tx.notes)}</button>`
@@ -438,6 +490,7 @@ export function renderTxRowHtml(tx) {
       <td class="num col-saldo${tx.saldo == null ? " is-empty" : ""}" style="color:${tx.saldo != null && tx.saldo < 0 ? "#e11d48" : "#0f766e"}">${tx.saldo != null ? fmtCLP(tx.saldo) : "—"}</td>
       <td class="col-actions" style="white-space:nowrap">
         <button class="btn btn-sm btn-toggle-ignore ${isIgnored ? "btn-ignored-active" : "btn-secondary"}" title="${isIgnored ? "Incluir nuevamente en el resumen por categoría" : "Ignorar en el resumen por categoría"}">${isIgnored ? "Ignorado" : "Ignorar"}</button>
+        <button class="btn btn-secondary btn-sm btn-split-tx" title="${tx.parent_tx_id ? "Editar división" : "Dividir movimiento"}">${tx.parent_tx_id ? "Editar div." : "Dividir"}</button>
         <button class="btn btn-secondary btn-sm btn-save-rule" title="Guardar regla en diccionario">Regla</button>
         <button class="btn-danger-ghost btn-del-tx" title="Eliminar">✕</button>
       </td>
@@ -493,6 +546,38 @@ export function wireTxNoteEditor(container, tx, onSaved = null) {
 export function wireSingleTxRow(tr, tx) {
   const id = Number(tr.dataset.id);
 
+  const cb = tr.querySelector(".tx-select-cb");
+  if (cb) {
+    cb.addEventListener("click", (e) => {
+      const checked = cb.checked;
+      if (e.shiftKey && state.lastSelectedTxId != null && state.lastSelectedTxId !== id) {
+        const rows = state.transactions || [];
+        const i1 = rows.findIndex((r) => r.id === state.lastSelectedTxId);
+        const i2 = rows.findIndex((r) => r.id === id);
+        if (i1 !== -1 && i2 !== -1) {
+          const [start, end] = i1 < i2 ? [i1, i2] : [i2, i1];
+          for (let i = start; i <= end; i++) {
+            const rid = rows[i].id;
+            if (checked) state.selectedTxIds.add(rid);
+            else state.selectedTxIds.delete(rid);
+            const rowEl = document.querySelector(`#txTableBody tr[data-id="${rid}"]`);
+            if (rowEl) {
+              rowEl.classList.toggle("row-selected", checked);
+              const rcb = rowEl.querySelector(".tx-select-cb");
+              if (rcb) rcb.checked = checked;
+            }
+          }
+        }
+      } else {
+        if (checked) state.selectedTxIds.add(id);
+        else state.selectedTxIds.delete(id);
+        tr.classList.toggle("row-selected", checked);
+      }
+      state.lastSelectedTxId = id;
+      updateBulkBar();
+    });
+  }
+
   wireTxNoteEditor(tr, tx);
 
   tr.querySelector(".tx-cycle").addEventListener("change", async (e) => {
@@ -520,6 +605,7 @@ export function wireSingleTxRow(tr, tx) {
     if (updated) updateTxRowInPlace(tr, tx, updated);
   });
 
+  tr.querySelector(".btn-split-tx")?.addEventListener("click", () => openSplitModal(tx));
   tr.querySelector(".btn-save-rule").addEventListener("click", () => openRuleModal(tx));
   const delBtn = tr.querySelector(".btn-del-tx");
   delBtn.addEventListener("click", async () => {
@@ -583,6 +669,405 @@ export function toggleModalFields() {
   const showCats = t === "gasto" || t === "ingreso" || t === "transferencia";
   document.getElementById("modalCatFields").classList.toggle("hidden", !showCats);
   document.getElementById("modalThirdPartyWrap").classList.toggle("hidden", t !== "terceros");
+}
+
+/* ---------------- Bulk Edit & Delete ---------------- */
+
+export function updateBulkBar() {
+  const bar = document.getElementById("txBulkBar");
+  const countEl = document.getElementById("txBulkCount");
+  const selectAllEl = document.getElementById("txSelectAll");
+  const n = state.selectedTxIds.size;
+  if (bar) bar.classList.toggle("hidden", n === 0);
+  if (countEl) countEl.textContent = `${n} seleccionado${n === 1 ? "" : "s"}`;
+  if (selectAllEl) {
+    const total = (state.transactions || []).length;
+    selectAllEl.checked = total > 0 && n === total;
+    selectAllEl.indeterminate = n > 0 && n < total;
+  }
+}
+
+export function clearTxSelection() {
+  state.selectedTxIds.clear();
+  state.lastSelectedTxId = null;
+  document.querySelectorAll("#txTableBody tr[data-id]").forEach((tr) => {
+    tr.classList.remove("row-selected");
+    const cb = tr.querySelector(".tx-select-cb");
+    if (cb) cb.checked = false;
+  });
+  updateBulkBar();
+}
+
+export function toggleSelectAllTx(checked) {
+  const rows = state.transactions || [];
+  if (checked) {
+    rows.forEach((r) => state.selectedTxIds.add(r.id));
+  } else {
+    state.selectedTxIds.clear();
+  }
+  document.querySelectorAll("#txTableBody tr[data-id]").forEach((tr) => {
+    tr.classList.toggle("row-selected", checked);
+    const cb = tr.querySelector(".tx-select-cb");
+    if (cb) cb.checked = checked;
+  });
+  updateBulkBar();
+}
+
+export function syncBulkControls() {
+  const txType = document.getElementById("bulkTxType")?.value || "";
+  const catVal = document.getElementById("bulkCategory")?.value || "";
+  const subEl = document.getElementById("bulkSubcategory");
+  const thirdEl = document.getElementById("bulkThirdParty");
+  const catEl = document.getElementById("bulkCategory");
+
+  const disableCat = ["terceros", "pago_tarjeta", "pago_anticipado", "ahorro_inversion", "traspaso_propio"].includes(txType);
+  if (catEl) {
+    catEl.disabled = disableCat;
+    if (disableCat) catEl.value = "";
+  }
+  if (thirdEl) {
+    thirdEl.classList.toggle("hidden", txType !== "terceros");
+    if (txType !== "terceros") thirdEl.value = "";
+  }
+  if (subEl) {
+    if (disableCat || !catVal || catVal === "__clear__") {
+      subEl.innerHTML = `<option value="">Subcat. (sin cambio)</option>`;
+      subEl.value = "";
+      subEl.disabled = true;
+    } else {
+      const subs = getSubcategories(Number(catVal));
+      subEl.innerHTML = `<option value="">Subcat. (sin cambio)</option><option value="__clear__">Quitar subcategoría</option>` +
+        subs.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("");
+      subEl.disabled = false;
+    }
+  }
+}
+
+export async function applyBulkEdit() {
+  const ids = Array.from(state.selectedTxIds);
+  if (ids.length === 0) return;
+  const txType = document.getElementById("bulkTxType")?.value || "";
+  const catVal = document.getElementById("bulkCategory")?.value || "";
+  const subVal = document.getElementById("bulkSubcategory")?.value || "";
+  const thirdVal = document.getElementById("bulkThirdParty")?.value?.trim() || "";
+  const cycleVal = document.getElementById("bulkBillingCycle")?.value || "";
+  const exclVal = document.getElementById("bulkExclude")?.value || "";
+
+  const payload = { ids };
+  if (txType) payload.tx_type = txType;
+  if (catVal === "__clear__") payload.clear_category = true;
+  else if (catVal) payload.category_id = Number(catVal);
+  if (subVal === "__clear__") payload.clear_subcategory = true;
+  else if (subVal) payload.subcategory_id = Number(subVal);
+  if (txType === "terceros" && thirdVal) payload.third_party_name = thirdVal;
+  if (cycleVal) payload.billing_cycle = cycleVal;
+  if (exclVal === "true") payload.exclude_from_summary = true;
+  else if (exclVal === "false") payload.exclude_from_summary = false;
+
+  if (Object.keys(payload).length <= 1) {
+    toast("Elige al menos un campo para actualizar", true);
+    return;
+  }
+
+  try {
+    const res = await api("/api/transactions/bulk", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    toast(`${res.updated_count} movimiento${res.updated_count === 1 ? "" : "s"} actualizado${res.updated_count === 1 ? "" : "s"}`);
+    clearTxSelection();
+    await loadTransactions();
+    await loadDashboard();
+  } catch (err) {
+    toast(err.message || "Error al actualizar en lote", true);
+  }
+}
+
+export async function applyBulkDelete() {
+  const ids = Array.from(state.selectedTxIds);
+  if (ids.length === 0) return;
+  const btn = document.getElementById("txBulkDeleteBtn");
+  if (btn && btn.dataset.confirming !== "1") {
+    btn.dataset.confirming = "1";
+    btn.textContent = `¿Borrar ${ids.length}?`;
+    setTimeout(() => {
+      if (btn.isConnected && btn.dataset.confirming === "1") {
+        btn.dataset.confirming = "0";
+        btn.textContent = "Eliminar";
+      }
+    }, 3000);
+    return;
+  }
+  if (btn) {
+    btn.dataset.confirming = "0";
+    btn.textContent = "Eliminar";
+  }
+
+  try {
+    const res = await api("/api/transactions/bulk-delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    });
+    toast(`${res.deleted_count} movimiento${res.deleted_count === 1 ? "" : "s"} eliminado${res.deleted_count === 1 ? "" : "s"}`);
+    clearTxSelection();
+    await loadTransactions();
+    await loadDashboard();
+  } catch (err) {
+    toast(err.message || "Error al eliminar en lote", true);
+  }
+}
+
+/* ---------------- Split Transaction Modal ---------------- */
+
+let splitModalState = {
+  targetTxId: null,
+  totalAmount: 0,
+  isExistingSplit: false,
+  parts: [],
+};
+
+function renderSplitCategoryOptions(selectedCatId) {
+  return `<option value="">Sin categoría</option>` +
+    state.categories
+      .map((c) => `<option value="${c.id}" ${Number(c.id) === Number(selectedCatId) ? "selected" : ""}>${esc(c.name)}</option>`)
+      .join("");
+}
+
+function updateSplitRemainingBadge() {
+  const badge = document.getElementById("splitRemainingBadge");
+  const saveBtn = document.getElementById("splitSaveBtn");
+  const check = validateSplitParts(splitModalState.totalAmount, splitModalState.parts);
+  if (badge) {
+    badge.classList.toggle("is-valid", check.valid);
+    badge.classList.toggle("is-invalid", !check.valid);
+    if (check.valid) {
+      badge.textContent = "Suma exacta ✓";
+    } else if (check.remaining > 0) {
+      badge.textContent = `Falta: ${fmtCLP(check.remaining)}`;
+    } else if (check.remaining < 0) {
+      badge.textContent = `Excede: ${fmtCLP(Math.abs(check.remaining))}`;
+    } else {
+      badge.textContent = check.reason;
+    }
+  }
+  if (saveBtn) saveBtn.disabled = !check.valid;
+}
+
+export function renderSplitParts() {
+  const listEl = document.getElementById("splitPartsList");
+  if (!listEl) return;
+
+  listEl.innerHTML = splitModalState.parts
+    .map((part, idx) => {
+      const canCat = part.tx_type === "gasto" || part.tx_type === "transferencia" || part.tx_type === "ingreso";
+      const subOpts = renderSubOptionsHtml(part.category_id, part.subcategory_id);
+      return `
+        <div class="split-part-row" data-idx="${idx}">
+          <div class="split-part-field split-part-amt">
+            <label>Monto</label>
+            <input type="number" min="1" step="1" class="input input-sm split-part-amount" value="${part.amount}" required />
+          </div>
+          <div class="split-part-field split-part-desc">
+            <label>Descripción</label>
+            <input type="text" maxlength="200" class="input input-sm split-part-description" value="${esc(part.description)}" placeholder="Ej. Supermercado" required />
+          </div>
+          <div class="split-part-field">
+            <label>Tipo</label>
+            <select class="input input-sm split-part-type">
+              <option value="gasto" ${part.tx_type === "gasto" ? "selected" : ""}>Gasto</option>
+              <option value="terceros" ${part.tx_type === "terceros" ? "selected" : ""}>Terceros</option>
+              <option value="ingreso" ${part.tx_type === "ingreso" ? "selected" : ""}>Ingreso</option>
+              <option value="ahorro_inversion" ${part.tx_type === "ahorro_inversion" ? "selected" : ""}>Ahorro/Inv.</option>
+              <option value="traspaso_propio" ${part.tx_type === "traspaso_propio" ? "selected" : ""}>Traspaso</option>
+              <option value="transferencia" ${part.tx_type === "transferencia" ? "selected" : ""}>Transf.</option>
+            </select>
+          </div>
+          <div class="split-part-field">
+            <label>Categoría</label>
+            <select class="input input-sm split-part-cat" ${!canCat ? "disabled" : ""}>${renderSplitCategoryOptions(part.category_id)}</select>
+          </div>
+          <div class="split-part-field">
+            <label>${part.tx_type === "terceros" ? "Tercero" : "Subcategoría"}</label>
+            ${part.tx_type === "terceros"
+              ? `<input type="text" class="input input-sm split-part-third" value="${esc(part.third_party_name || "")}" placeholder="Nombre tercero" />`
+              : `<select class="input input-sm split-part-sub" ${!canCat ? "disabled" : ""}>${subOpts}</select>`}
+          </div>
+          <div class="split-part-field split-part-actions">
+            <button type="button" class="btn-danger-ghost split-remove-part" title="Quitar parte" ${splitModalState.parts.length <= 2 ? "disabled" : ""}>✕</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  listEl.querySelectorAll(".split-part-row").forEach((rowEl) => {
+    const idx = Number(rowEl.dataset.idx);
+    const part = splitModalState.parts[idx];
+    rowEl.querySelector(".split-part-amount")?.addEventListener("input", (e) => {
+      part.amount = Math.round(Number(e.target.value) || 0);
+      updateSplitRemainingBadge();
+    });
+    rowEl.querySelector(".split-part-description")?.addEventListener("input", (e) => {
+      part.description = e.target.value;
+    });
+    rowEl.querySelector(".split-part-type")?.addEventListener("change", (e) => {
+      part.tx_type = e.target.value;
+      if (!["gasto", "transferencia", "ingreso"].includes(part.tx_type)) {
+        part.category_id = null;
+        part.subcategory_id = null;
+      }
+      if (part.tx_type !== "terceros") part.third_party_name = null;
+      renderSplitParts();
+    });
+    rowEl.querySelector(".split-part-cat")?.addEventListener("change", (e) => {
+      part.category_id = e.target.value ? Number(e.target.value) : null;
+      part.subcategory_id = null;
+      renderSplitParts();
+    });
+    rowEl.querySelector(".split-part-sub")?.addEventListener("change", (e) => {
+      part.subcategory_id = e.target.value ? Number(e.target.value) : null;
+    });
+    rowEl.querySelector(".split-part-third")?.addEventListener("input", (e) => {
+      part.third_party_name = e.target.value;
+    });
+    rowEl.querySelector(".split-remove-part")?.addEventListener("click", () => {
+      if (splitModalState.parts.length <= 2) return;
+      splitModalState.parts.splice(idx, 1);
+      renderSplitParts();
+    });
+  });
+
+  updateSplitRemainingBadge();
+}
+
+export async function openSplitModal(tx) {
+  let parentTx = tx;
+  let initialParts = null;
+  let isExistingSplit = Boolean(tx.parent_tx_id);
+
+  if (isExistingSplit) {
+    try {
+      const bundle = await api(`/api/transactions/${tx.id}/split`);
+      parentTx = bundle.parent;
+      initialParts = (bundle.children || []).map((c) => ({
+        amount: Math.abs(Number(c.valor_cuota || 0)),
+        description: c.description_clean || parentTx.description_clean,
+        tx_type: c.tx_type || "gasto",
+        category_id: c.category_id || null,
+        subcategory_id: c.subcategory_id || null,
+        third_party_name: c.third_party_name || "",
+        notes: c.notes || "",
+      }));
+    } catch (err) {
+      toast(err.message || "Error al cargar división", true);
+      return;
+    }
+  }
+
+  const totalAmount = Math.abs(Number(parentTx.valor_cuota || 0));
+  if (!initialParts || initialParts.length < 2) {
+    const equal = distributeEqualSplit(totalAmount, 2);
+    initialParts = equal.map((amt, idx) => ({
+      amount: amt,
+      description: `${parentTx.description_clean} (${idx + 1}/2)`,
+      tx_type: parentTx.tx_type || "gasto",
+      category_id: parentTx.category_id || null,
+      subcategory_id: parentTx.subcategory_id || null,
+      third_party_name: parentTx.third_party_name || "",
+      notes: "",
+    }));
+  }
+
+  splitModalState = {
+    targetTxId: parentTx.id,
+    totalAmount,
+    isExistingSplit,
+    parts: initialParts,
+  };
+
+  document.getElementById("splitTxId").value = String(parentTx.id);
+  document.getElementById("splitTxDesc").textContent = parentTx.description_clean;
+  document.getElementById("splitTxMeta").textContent = `${parentTx.purchase_date} · Ciclo ${parentTx.billing_cycle}`;
+  document.getElementById("splitTxTotalLabel").textContent = fmtCLP(totalAmount);
+  document.getElementById("splitUnsplitBtn")?.classList.toggle("hidden", !isExistingSplit);
+
+  renderSplitParts();
+  openModal("splitTxModal");
+}
+
+export function addSplitPartRow() {
+  if (splitModalState.parts.length >= 20) {
+    toast("Máximo 20 partes por división", true);
+    return;
+  }
+  const check = validateSplitParts(splitModalState.totalAmount, splitModalState.parts);
+  const suggested = check.remaining > 0 ? check.remaining : 0;
+  splitModalState.parts.push({
+    amount: suggested,
+    description: document.getElementById("splitTxDesc")?.textContent || "Parte",
+    tx_type: "gasto",
+    category_id: null,
+    subcategory_id: null,
+    third_party_name: "",
+    notes: "",
+  });
+  renderSplitParts();
+}
+
+export function applyEqualSplit() {
+  const n = Math.max(2, splitModalState.parts.length);
+  const amounts = distributeEqualSplit(splitModalState.totalAmount, n);
+  splitModalState.parts.forEach((p, idx) => {
+    p.amount = amounts[idx];
+  });
+  renderSplitParts();
+}
+
+export async function submitSplitForm() {
+  const check = validateSplitParts(splitModalState.totalAmount, splitModalState.parts);
+  if (!check.valid) {
+    toast(check.reason || "Los montos no cuadran", true);
+    return;
+  }
+  const payload = {
+    parts: splitModalState.parts.map((p) => ({
+      amount: Number(p.amount),
+      description: (p.description || "").trim() || "Parte",
+      tx_type: p.tx_type || "gasto",
+      category_id: p.category_id ? Number(p.category_id) : null,
+      subcategory_id: p.subcategory_id ? Number(p.subcategory_id) : null,
+      third_party_name: p.tx_type === "terceros" ? (p.third_party_name || "").trim() || null : null,
+      notes: p.notes ? p.notes.trim() : null,
+    })),
+  };
+  try {
+    await api(`/api/transactions/${splitModalState.targetTxId}/split`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    closeModal("splitTxModal");
+    toast("Movimiento dividido");
+    await loadTransactions();
+    await loadDashboard();
+  } catch (err) {
+    toast(err.message || "Error al dividir movimiento", true);
+  }
+}
+
+export async function unsplitCurrentTx() {
+  if (!splitModalState.targetTxId) return;
+  try {
+    await api(`/api/transactions/${splitModalState.targetTxId}/split`, { method: "DELETE" });
+    closeModal("splitTxModal");
+    toast("División deshecha");
+    await loadTransactions();
+    await loadDashboard();
+  } catch (err) {
+    toast(err.message || "Error al deshacer división", true);
+  }
 }
 
 /* ---------------- Projections ---------------- */

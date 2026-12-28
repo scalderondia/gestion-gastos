@@ -5,6 +5,7 @@ from datetime import datetime as _dt
 import io
 import re
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -15,7 +16,14 @@ from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.helpers import _has_fixed_psicologo, _resolve_credit_card_id, ensure_month_pending_items_seeded
 from app.utils import clean_description, make_dedup_key, sanitize_csv_cell
 from app.projections import add_months, resolve_billing_cycle, resolve_salary_billing_cycle
-from app.schemas import AccountFilter, ManualTransactionCreate, TransactionPatch
+from app.schemas import (
+    AccountFilter,
+    ManualTransactionCreate,
+    TransactionBulkDelete,
+    TransactionBulkPatch,
+    TransactionPatch,
+    TransactionSplitRequest,
+)
 
 router = APIRouter(tags=["transactions"], dependencies=[Depends(require_auth)])
 
@@ -103,10 +111,14 @@ def list_transactions(
     search: str | None = None,
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
+    include_split_parents: bool = False,
     tenant_id: str | None = Depends(get_tenant_user_id),
 ):
     clauses = ["1=1"]
     params: list = []
+
+    if not include_split_parents:
+        clauses.append("COALESCE(t.categorized_by, '') != 'split_parent'")
 
     if month and month != "all":
         col = "t.billing_cycle" if month_mode == "billing_cycle" else "t.purchase_month"
@@ -160,11 +172,18 @@ def list_transactions(
                 s.name AS subcategory_name,
                 cc.name AS credit_card_name,
                 cc.color AS credit_card_color,
-                cc.last4 AS credit_card_last4
+                cc.last4 AS credit_card_last4,
+                COALESCE(sg.split_group_count, 0) AS split_group_count
             FROM transactions t
             LEFT JOIN categories c ON c.id = t.category_id
             LEFT JOIN subcategories s ON s.id = t.subcategory_id
             LEFT JOIN credit_cards cc ON cc.id = t.credit_card_id
+            LEFT JOIN (
+                SELECT parent_tx_id, COUNT(*) AS split_group_count
+                FROM transactions
+                WHERE parent_tx_id IS NOT NULL
+                GROUP BY parent_tx_id
+            ) sg ON sg.parent_tx_id = t.parent_tx_id
         """
         if budget_scope == "all":
             agg_row = conn.execute(
@@ -279,6 +298,144 @@ def list_transactions(
     }
 
 
+def _compute_tx_patch_values(row, payload) -> dict:
+    """Calcula los valores normalizados de actualización de una transacción (individual o masiva)."""
+    tx_type = payload.tx_type or row["tx_type"]
+    category_id = None if payload.clear_category else (
+        payload.category_id if payload.category_id is not None else row["category_id"]
+    )
+    subcategory_id = None if (payload.clear_subcategory or payload.clear_category) else (
+        payload.subcategory_id if payload.subcategory_id is not None else row["subcategory_id"]
+    )
+
+    # Si cambió la categoría y no se pasó una subcategoría nueva explícita, limpiar subcategoría inconsistente
+    if (
+        payload.category_id is not None
+        and payload.category_id != row["category_id"]
+        and payload.subcategory_id is None
+    ):
+        subcategory_id = None
+
+    if tx_type in ("pago_tarjeta", "pago_anticipado", "ahorro_inversion", "traspaso_propio", "terceros"):
+        category_id = None
+        subcategory_id = None
+
+    third_party_name = (
+        payload.third_party_name.strip() or None
+        if payload.third_party_name is not None
+        else row["third_party_name"]
+    )
+    if tx_type != "terceros" and payload.tx_type is not None:
+        third_party_name = None
+
+    req_cuotas = getattr(payload, "cuotas_pendientes", None)
+    cuotas_pendientes = req_cuotas if req_cuotas is not None else row["cuotas_pendientes"]
+    billing_cycle = payload.billing_cycle.strip() if payload.billing_cycle else row["billing_cycle"]
+
+    req_notes = getattr(payload, "notes", None)
+    notes_touched = req_notes is not None
+    notes = (req_notes.strip() or None) if notes_touched else row["notes"]
+
+    is_split_parent = row["categorized_by"] == "split_parent"
+    if is_split_parent:
+        # Nunca re-incluir un padre dividido para evitar doble conteo
+        exclude_from_summary = True
+    else:
+        exclude_from_summary = (
+            bool(payload.exclude_from_summary)
+            if payload.exclude_from_summary is not None
+            else bool(row["exclude_from_summary"])
+        )
+
+    classification_touched = any(
+        (
+            payload.tx_type is not None,
+            payload.category_id is not None,
+            payload.subcategory_id is not None,
+            payload.clear_category,
+            payload.clear_subcategory,
+            payload.third_party_name is not None,
+        )
+    )
+    if is_split_parent:
+        categorized_by = "split_parent"
+    elif classification_touched:
+        categorized_by = "manual"
+        if tx_type == "gasto" and category_id is None:
+            categorized_by = "uncategorized"
+    else:
+        categorized_by = row["categorized_by"]
+
+    return {
+        "tx_type": tx_type,
+        "category_id": category_id,
+        "subcategory_id": subcategory_id,
+        "third_party_name": third_party_name,
+        "cuotas_pendientes": cuotas_pendientes,
+        "billing_cycle": billing_cycle,
+        "notes": notes,
+        "notes_touched": notes_touched,
+        "exclude_from_summary": exclude_from_summary,
+        "categorized_by": categorized_by,
+    }
+
+
+@router.patch("/api/transactions/bulk")
+def bulk_update_transactions(
+    payload: TransactionBulkPatch,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    unique_ids = list(dict.fromkeys(payload.ids))
+    placeholders = ",".join("?" for _ in unique_ids)
+    updated_count = 0
+
+    with runtime_conn(tenant_id) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM transactions WHERE id IN ({placeholders})",
+            unique_ids,
+        ).fetchall()
+        for row in rows:
+            vals = _compute_tx_patch_values(row, payload)
+            conn.execute(
+                """
+                UPDATE transactions
+                SET tx_type = ?, category_id = ?, subcategory_id = ?, third_party_name = ?,
+                    billing_cycle = ?, exclude_from_summary = ?, categorized_by = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (
+                    vals["tx_type"],
+                    vals["category_id"],
+                    vals["subcategory_id"],
+                    vals["third_party_name"],
+                    vals["billing_cycle"],
+                    vals["exclude_from_summary"],
+                    vals["categorized_by"],
+                    row["id"],
+                ),
+            )
+            updated_count += 1
+
+    return {"updated_count": updated_count}
+
+
+@router.post("/api/transactions/bulk-delete")
+def bulk_delete_transactions(
+    payload: TransactionBulkDelete,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    unique_ids = list(dict.fromkeys(payload.ids))
+    placeholders = ",".join("?" for _ in unique_ids)
+    with runtime_conn(tenant_id) as conn:
+        cur = conn.execute(
+            f"DELETE FROM transactions WHERE id IN ({placeholders})",
+            unique_ids,
+        )
+        deleted_count = cur.rowcount
+    return {"deleted_count": deleted_count}
+
+
 @router.patch("/api/transactions/{tx_id}")
 def update_transaction(
     tx_id: int,
@@ -290,64 +447,17 @@ def update_transaction(
         if not row:
             raise HTTPException(status_code=404, detail="Movimiento no encontrado.")
 
-        tx_type = payload.tx_type or row["tx_type"]
-        category_id = None if payload.clear_category else (
-            payload.category_id if payload.category_id is not None else row["category_id"]
-        )
-        subcategory_id = None if (payload.clear_subcategory or payload.clear_category) else (
-            payload.subcategory_id if payload.subcategory_id is not None else row["subcategory_id"]
-        )
-
-        # Si cambió la categoría y no se pasó una subcategoría nueva explícita, limpiar subcategoría inconsistente
-        if (
-            payload.category_id is not None
-            and payload.category_id != row["category_id"]
-            and payload.subcategory_id is None
-        ):
-            subcategory_id = None
-
-        if tx_type in ("pago_tarjeta", "pago_anticipado", "ahorro_inversion", "traspaso_propio", "terceros"):
-            category_id = None
-            subcategory_id = None
-
-        third_party_name = (
-            payload.third_party_name.strip() or None
-            if payload.third_party_name is not None
-            else row["third_party_name"]
-        )
-        if tx_type != "terceros" and payload.tx_type is not None:
-            third_party_name = None
-
-        cuotas_pendientes = (
-            payload.cuotas_pendientes
-            if payload.cuotas_pendientes is not None
-            else row["cuotas_pendientes"]
-        )
-        billing_cycle = payload.billing_cycle.strip() if payload.billing_cycle else row["billing_cycle"]
-        notes_touched = payload.notes is not None
-        notes = (payload.notes.strip() or None) if notes_touched else row["notes"]
-        exclude_from_summary = (
-            bool(payload.exclude_from_summary)
-            if payload.exclude_from_summary is not None
-            else bool(row["exclude_from_summary"])
-        )
-
-        classification_touched = any(
-            (
-                payload.tx_type is not None,
-                payload.category_id is not None,
-                payload.subcategory_id is not None,
-                payload.clear_category,
-                payload.clear_subcategory,
-                payload.third_party_name is not None,
-            )
-        )
-        if classification_touched:
-            categorized_by = "manual"
-            if tx_type == "gasto" and category_id is None:
-                categorized_by = "uncategorized"
-        else:
-            categorized_by = row["categorized_by"]
+        vals = _compute_tx_patch_values(row, payload)
+        tx_type = vals["tx_type"]
+        category_id = vals["category_id"]
+        subcategory_id = vals["subcategory_id"]
+        third_party_name = vals["third_party_name"]
+        cuotas_pendientes = vals["cuotas_pendientes"]
+        billing_cycle = vals["billing_cycle"]
+        notes_touched = vals["notes_touched"]
+        notes = vals["notes"]
+        exclude_from_summary = vals["exclude_from_summary"]
+        categorized_by = vals["categorized_by"]
 
         conn.execute(
             """
@@ -599,6 +709,193 @@ def delete_transaction(tx_id: int, tenant_id: str | None = Depends(get_tenant_us
     return {"deleted": True}
 
 
+def _fetch_split_bundle(conn, parent_id: int) -> dict:
+    parent_row = conn.execute(
+        """
+        SELECT t.*, c.name AS category_name, c.color AS category_color, s.name AS subcategory_name,
+               cc.name AS credit_card_name, cc.color AS credit_card_color, cc.last4 AS credit_card_last4,
+               0 AS split_group_count
+        FROM transactions t
+        LEFT JOIN categories c ON c.id = t.category_id
+        LEFT JOIN subcategories s ON s.id = t.subcategory_id
+        LEFT JOIN credit_cards cc ON cc.id = t.credit_card_id
+        WHERE t.id = ?
+        """,
+        (parent_id,),
+    ).fetchone()
+    child_rows = conn.execute(
+        """
+        SELECT t.*, c.name AS category_name, c.color AS category_color, s.name AS subcategory_name,
+               cc.name AS credit_card_name, cc.color AS credit_card_color, cc.last4 AS credit_card_last4
+        FROM transactions t
+        LEFT JOIN categories c ON c.id = t.category_id
+        LEFT JOIN subcategories s ON s.id = t.subcategory_id
+        LEFT JOIN credit_cards cc ON cc.id = t.credit_card_id
+        WHERE t.parent_tx_id = ?
+        ORDER BY t.id ASC
+        """,
+        (parent_id,),
+    ).fetchall()
+    cnt = len(child_rows)
+    children_dicts = []
+    for r in child_rows:
+        d = dict(r)
+        d["split_group_count"] = cnt
+        children_dicts.append(d)
+    parent_dict = _annotate_tx_budget_rows(conn, [dict(parent_row)])[0]
+    children_annotated = _annotate_tx_budget_rows(conn, children_dicts) if children_dicts else []
+    return {"parent": parent_dict, "children": children_annotated}
+
+
+@router.get("/api/transactions/{tx_id}/split")
+def get_transaction_split(tx_id: int, tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
+        row = conn.execute("SELECT id, parent_tx_id FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Movimiento no encontrado.")
+        parent_id = row["parent_tx_id"] if row["parent_tx_id"] is not None else row["id"]
+        return _fetch_split_bundle(conn, parent_id)
+
+
+@router.post("/api/transactions/{tx_id}/split")
+def split_transaction(
+    tx_id: int,
+    payload: TransactionSplitRequest,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
+        row = conn.execute("SELECT * FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Movimiento no encontrado.")
+        if row["parent_tx_id"] is not None:
+            raise HTTPException(status_code=400, detail="No se puede dividir una sub-transacción ya dividida.")
+
+        total_target = abs(int(row["valor_cuota"]))
+        parts_sum = sum(p.amount for p in payload.parts)
+        if parts_sum != total_target:
+            raise HTTPException(
+                status_code=400,
+                detail=f"La suma de las partes ({parts_sum}) debe ser igual al monto del movimiento ({total_target}).",
+            )
+
+        # Si ya estaba dividido, reemplazar atómicamente sus hijos
+        if row["categorized_by"] == "split_parent":
+            conn.execute("DELETE FROM transactions WHERE parent_tx_id = ?", (tx_id,))
+
+        conn.execute(
+            """
+            UPDATE transactions
+            SET exclude_from_summary = ?, categorized_by = 'split_parent', updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (True, tx_id),
+        )
+
+        cuota_sign = -1 if int(row["valor_cuota"]) < 0 else 1
+        orig_monto = int(row["monto"] or 0)
+        monto_sign = -1 if orig_monto < 0 else 1
+        abs_orig_monto = abs(orig_monto)
+        remaining_monto = abs_orig_monto
+        num_parts = len(payload.parts)
+
+        for idx, part in enumerate(payload.parts, start=1):
+            child_vc = cuota_sign * part.amount
+            if total_target > 0 and abs_orig_monto != total_target:
+                if idx == num_parts:
+                    child_abs_monto = remaining_monto
+                else:
+                    child_abs_monto = round(abs_orig_monto * part.amount / total_target)
+                    remaining_monto -= child_abs_monto
+                child_monto = monto_sign * child_abs_monto
+            else:
+                child_monto = child_vc
+
+            tx_type = part.tx_type
+            cat_id = part.category_id
+            sub_id = part.subcategory_id
+            third = (part.third_party_name or "").strip() or None
+            if tx_type in ("pago_tarjeta", "pago_anticipado", "ahorro_inversion", "traspaso_propio", "terceros"):
+                cat_id = None
+                sub_id = None
+            if tx_type != "terceros":
+                third = None
+            cat_by = "uncategorized" if (tx_type == "gasto" and cat_id is None) else "manual"
+            desc_clean = part.description.strip()
+            notes = (part.notes or "").strip() or None
+            dedup_key = f"split:{tx_id}:{idx}:{uuid4().hex[:8]}"
+
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    dedup_key, occurrence_index, account_type, credit_card_id, purchase_date,
+                    purchase_month, billing_cycle, description_raw, description_clean,
+                    titular_adicional, monto, saldo, is_income, cuotas_pendientes, valor_cuota,
+                    tx_type, category_id, subcategory_id, third_party_name, notes,
+                    exclude_from_summary, categorized_by, upload_id, parent_tx_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    dedup_key,
+                    idx,
+                    row["account_type"],
+                    row["credit_card_id"],
+                    row["purchase_date"],
+                    row["purchase_month"],
+                    row["billing_cycle"],
+                    row["description_raw"],
+                    desc_clean,
+                    row["titular_adicional"],
+                    child_monto,
+                    None,
+                    bool(row["is_income"]),
+                    row["cuotas_pendientes"],
+                    child_vc,
+                    tx_type,
+                    cat_id,
+                    sub_id,
+                    third,
+                    notes,
+                    False,
+                    cat_by,
+                    row["upload_id"],
+                    tx_id,
+                ),
+            )
+
+        return _fetch_split_bundle(conn, tx_id)
+
+
+@router.delete("/api/transactions/{tx_id}/split")
+def unsplit_transaction(tx_id: int, tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
+        row = conn.execute("SELECT id, parent_tx_id FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Movimiento no encontrado.")
+        parent_id = row["parent_tx_id"] if row["parent_tx_id"] is not None else row["id"]
+        parent = conn.execute("SELECT * FROM transactions WHERE id = ?", (parent_id,)).fetchone()
+        if not parent:
+            raise HTTPException(status_code=404, detail="Movimiento padre no encontrado.")
+
+        del_cur = conn.execute("DELETE FROM transactions WHERE parent_tx_id = ?", (parent_id,))
+        if del_cur.rowcount == 0 and parent["categorized_by"] != "split_parent":
+            raise HTTPException(status_code=400, detail="El movimiento no está dividido.")
+
+        restored_cat_by = (
+            "uncategorized"
+            if (parent["tx_type"] == "gasto" and parent["category_id"] is None)
+            else "manual"
+        )
+        conn.execute(
+            """
+            UPDATE transactions
+            SET exclude_from_summary = ?, categorized_by = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (False, restored_cat_by, parent_id),
+        )
+    return {"unsplit": True, "restored_tx_id": parent_id}
+
+
 @router.get("/api/export/transactions.csv")
 def export_transactions_csv(
     month: str | None = None,
@@ -610,11 +907,14 @@ def export_transactions_csv(
     subcategory_id: str | None = None,
     only_uncategorized: bool = False,
     search: str | None = None,
+    include_split_parents: bool = False,
     tenant_id: str | None = Depends(get_tenant_user_id),
 ):
     month_col = "t.billing_cycle" if month_mode == "billing_cycle" else "t.purchase_month"
     where = ["1=1"]
     params: list = []
+    if not include_split_parents:
+        where.append("COALESCE(t.categorized_by, '') != 'split_parent'")
     if month and month != "all":
         where.append(f"{month_col} = ?")
         params.append(month)

@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     rule_id INTEGER REFERENCES rules(id) ON DELETE SET NULL,
     upload_id INTEGER REFERENCES uploads(id) ON DELETE SET NULL,
     credit_card_id INTEGER REFERENCES credit_cards(id) ON DELETE SET NULL,
+    parent_tx_id INTEGER REFERENCES transactions(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -248,6 +249,8 @@ def init_db(db_path: Path | None = None) -> None:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(transactions)").fetchall()}
         if "credit_card_id" in cols:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_credit_card ON transactions(credit_card_id)")
+        if "parent_tx_id" in cols:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_parent ON transactions(parent_tx_id)")
 
 
 def backup_database(db_path: Path | None = None, reason: str = "auto", keep: int = 10) -> Path | None:

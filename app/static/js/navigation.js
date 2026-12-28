@@ -280,6 +280,7 @@ export const MODAL_IDS = [
   "ruleModal",
   "editRuleModal",
   "manualModal",
+  "splitTxModal",
   "creditCardModal",
   "purgeAccountModal",
   "uploadDetailModal",

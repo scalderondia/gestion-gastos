@@ -214,7 +214,11 @@ def match_transaction(
 
 
 def apply_rules_to_existing(conn: sqlite3.Connection, only_uncategorized: bool = True) -> int:
-    where = "WHERE categorized_by = 'uncategorized'" if only_uncategorized else "WHERE categorized_by != 'manual'"
+    where = (
+        "WHERE categorized_by = 'uncategorized'"
+        if only_uncategorized
+        else "WHERE categorized_by NOT IN ('manual', 'split_parent')"
+    )
     rows = conn.execute(
         f"SELECT id, description_raw, description_clean, titular_adicional, valor_cuota FROM transactions {where}"
     ).fetchall()
