@@ -53,12 +53,14 @@ let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeader
   clearUserPrefs, resetSessionState, renderBillingCard, handleBillingReturnQueryParams,
   isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle,
   renderNetWorth, renderMonthHealthCard, validateSplitParts, distributeEqualSplit,
-  renderTxReconciliationBadgeHtml, renderReconciliationCardHtml, formatAccountLabel;
+  renderTxReconciliationBadgeHtml, renderReconciliationCardHtml, formatAccountLabel,
+  drillDownToTransactions, switchTab;
 
 test.before(async () => {
   ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders,
      isAbortError, beginRequest, abortRequest, abortAllRequests, api, registerAuthHandlers } = await load("utils.js"));
-  ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS } =
+  ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS,
+     drillDownToTransactions, switchTab } =
     await load("navigation.js"));
   ({ state, VALID_TABS, historyNav, PREF_KEYS, getScopedPrefKey, readPref, writePref, clearUserPrefs, resetSessionState } =
     await load("state.js"));
@@ -1110,5 +1112,57 @@ test("Frontend Unit Tests - Historical Category Filter & Median (Issue #88)", as
     assert.strictEqual(none.medianTotal, 0);
     assert.strictEqual(none.sortedRows.length, 0);
     assert.strictEqual(none.topCat, null);
+  });
+
+  test("drillDownToTransactions with month='all' preserves month='all' without overriding from dash.month", () => {
+    const prevFetch = global.fetch;
+    const prevQuerySel = global.document.querySelector;
+    const prevGetEl = global.document.getElementById;
+    const prevScrollTo = global.window.scrollTo;
+    const els = new Map();
+    global.document.getElementById = (id) => {
+      if (!els.has(id)) {
+        els.set(id, { ...prevGetEl(id), id, value: "", checked: false, disabled: false, innerHTML: "", textContent: "", querySelector: () => null, classList: { toggle() {}, add() {}, remove() {} } });
+      }
+      return els.get(id);
+    };
+    global.document.querySelector = () => null;
+    global.window.scrollTo = () => {};
+    global.fetch = (_url, opts = {}) =>
+      new Promise((_resolve, reject) => {
+        opts?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    try {
+      state.tab = "history";
+      state.dash.month = "2026-12";
+      state.categories = [{ id: 1, name: "Supermercado", subcategories: [{ id: 2, name: "Super" }] }];
+
+      drillDownToTransactions({
+        month: "all",
+        txType: "gasto",
+        categoryId: "1",
+        subcategoryId: "2",
+        onlyUncat: false,
+      });
+
+      assert.strictEqual(state.tab, "transactions");
+      assert.strictEqual(state.txFilters.month, "all");
+      assert.strictEqual(state.txFilters.categoryId, "1");
+      assert.strictEqual(state.txFilters.subcategoryId, "2");
+
+      // Direct tab switch (without fromDash/fromHistory) still syncs "all" to dash.month
+      state.tab = "dashboard";
+      state.txFilters.month = "all";
+      switchTab("transactions");
+      assert.strictEqual(state.txFilters.month, "2026-12");
+    } finally {
+      abortAllRequests();
+      global.fetch = prevFetch;
+      global.document.querySelector = prevQuerySel;
+      global.document.getElementById = prevGetEl;
+      global.window.scrollTo = prevScrollTo;
+    }
   });
 });

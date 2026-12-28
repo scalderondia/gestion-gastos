@@ -606,7 +606,8 @@ export function renderCategoryAverages(matrix) {
               })
               .join("")}</div>`
           : `<p class="card-sub" style="margin:0;">Sin desglose de subcategorías.</p>`;
-        subsHtml = `<div class="subcat-breakdown">${chipsHtml}</div>`;
+        const actionHtml = `<div class="budget-row-actions"><button type="button" class="btn btn-secondary btn-sm avg-cat-drill-btn" data-cat-key="${catKey}">Ver todos los movimientos →</button></div>`;
+        subsHtml = `<div class="subcat-breakdown">${chipsHtml}${actionHtml}</div>`;
       }
 
       return `
@@ -649,6 +650,20 @@ export function renderCategoryAverages(matrix) {
         txType: "gasto",
         categoryId: catKey,
         subcategoryId: catKey === "none" ? "" : subKey,
+        onlyUncat: catKey === "none",
+      });
+    });
+  });
+
+  container.querySelectorAll(".avg-cat-drill-btn").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const catKey = btn.dataset.catKey;
+      drillDownToTransactions({
+        month: "all",
+        txType: "gasto",
+        categoryId: catKey,
+        subcategoryId: "",
         onlyUncat: catKey === "none",
       });
     });

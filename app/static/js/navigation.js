@@ -446,7 +446,7 @@ export function switchTab(tabName, opts = {}) {
   });
 
   if (tabName === "transactions") {
-    if (!opts.fromHistory && state.txFilters.month === "all" && state.dash.month && state.dash.month !== "latest") {
+    if (!opts.fromHistory && !opts.fromDash && state.txFilters.month === "all" && state.dash.month && state.dash.month !== "latest") {
       state.txFilters.month = state.dash.month;
       const txMonthSel = document.getElementById("txMonthSelect");
       if (txMonthSel) txMonthSel.value = state.dash.month;
