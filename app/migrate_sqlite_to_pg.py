@@ -1038,12 +1038,29 @@ def compute_snapshot_summary(snapshot: SqliteSnapshot) -> MigrationSummary:
     return _compute_summary_from_tables(snapshot.tables)
 
 
+def _pg_column_exists(conn: Any, table: str, column: str) -> bool:
+    return bool(
+        conn.execute(
+            text(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = :t AND column_name = :c"
+            ),
+            {"t": table, "c": column},
+        ).first()
+    )
+
+
 def compute_pg_summary(conn: Any, user_id: uuid.UUID) -> MigrationSummary:
     """Read back all 11 tenant tables from PostgreSQL under RLS and compute summary."""
     tables: dict[str, list[dict[str, Any]]] = {}
+    has_parent_tx_id = _pg_column_exists(conn, "transactions", "parent_tx_id")
     for table in TABLES:
         tbl = TABLE_MAP[table]
-        cols = [tbl.c[c] for c in EXPECTED_SQLITE_COLUMNS[table]]
+        col_names = [
+            c for c in EXPECTED_SQLITE_COLUMNS[table]
+            if not (table == "transactions" and c == "parent_tx_id" and not has_parent_tx_id)
+        ]
+        cols = [tbl.c[c] for c in col_names]
         order_cols = (
             [tbl.c.id.asc()]
             if table in ID_TABLES
@@ -1051,7 +1068,10 @@ def compute_pg_summary(conn: Any, user_id: uuid.UUID) -> MigrationSummary:
         )
         stmt = select(*cols).where(tbl.c.user_id == user_id).order_by(*order_cols)
         rows = conn.execute(stmt).mappings().all()
-        tables[table] = [dict(r) for r in rows]
+        if table == "transactions" and not has_parent_tx_id:
+            tables[table] = [{**dict(r), "parent_tx_id": None} for r in rows]
+        else:
+            tables[table] = [dict(r) for r in rows]
     return _compute_summary_from_tables(tables)
 
 
@@ -1372,6 +1392,7 @@ def migrate_sqlite_to_pg(config: MigrationConfig) -> MigrationReport:
                         conn.execute(delete(tbl).where(tbl.c.user_id == target_user_id))
                     replaced = True
 
+                has_parent_tx_id = _pg_column_exists(conn, "transactions", "parent_tx_id")
                 id_map: dict[str, dict[int, int]] = {t: {} for t in ID_TABLES}
                 for table in TABLES:
                     tbl = TABLE_MAP[table]
@@ -1386,6 +1407,13 @@ def migrate_sqlite_to_pg(config: MigrationConfig) -> MigrationReport:
                         )
                         for r in src_rows
                     ]
+                    if table == "transactions" and not has_parent_tx_id:
+                        if any(p.get("parent_tx_id") is not None for p in payloads):
+                            raise SchemaValidationError(
+                                "PostgreSQL schema missing column 'transactions.parent_tx_id'; run 'alembic upgrade head'."
+                            )
+                        for p in payloads:
+                            p.pop("parent_tx_id", None)
                     if table in ID_TABLES and not config.preserve_ids:
                         pg_ids = _insert_batches(
                             conn, tbl, payloads, batch_size=config.batch_size, returning_id=True
