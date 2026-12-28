@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Gestión Gastos — Finanzas Personales</title>
-  <link rel="stylesheet" href="/static/styles.css?v=27" />
+  <link rel="stylesheet" href="/static/styles.css?v=28" />
   <!-- IMPORTMAP -->
 </head>
 
@@ -390,10 +390,45 @@
             </div>
             <button type="button" class="btn btn-secondary btn-sm hidden" id="backToDashBtn">← Volver a Resumen</button>
           </div>
+          <div id="txBulkBar" class="tx-bulk-bar hidden">
+            <div class="tx-bulk-info">
+              <strong id="txBulkCount">0 seleccionados</strong>
+              <button type="button" class="btn btn-ghost btn-sm" id="txBulkClearBtn">Limpiar</button>
+            </div>
+            <div class="tx-bulk-controls">
+              <select id="bulkTxType" class="input input-sm" title="Cambiar tipo">
+                <option value="">Tipo (sin cambio)</option>
+                <option value="gasto">Gasto</option>
+                <option value="terceros">Terceros</option>
+                <option value="ingreso">Ingreso</option>
+                <option value="ahorro_inversion">Ahorro/Inv.</option>
+                <option value="traspaso_propio">Traspaso</option>
+                <option value="transferencia">Transf.</option>
+                <option value="pago_tarjeta">Pago</option>
+                <option value="pago_anticipado">Pago antic.</option>
+              </select>
+              <select id="bulkCategory" class="input input-sm" title="Cambiar categoría">
+                <option value="">-- Sin cambiar --</option>
+              </select>
+              <select id="bulkSubcategory" class="input input-sm" title="Cambiar subcategoría" disabled>
+                <option value="">Subcat. (sin cambio)</option>
+              </select>
+              <input type="text" id="bulkThirdParty" class="input input-sm hidden" placeholder="Nombre tercero" />
+              <input type="month" id="bulkBillingCycle" class="input input-sm" title="Cambiar mes contable" />
+              <select id="bulkExclude" class="input input-sm" title="Ignorar en resumen">
+                <option value="">Resumen (sin cambio)</option>
+                <option value="true">Ignorar</option>
+                <option value="false">Incluir</option>
+              </select>
+              <button type="button" class="btn btn-primary btn-sm" id="txBulkApplyBtn">Aplicar</button>
+              <button type="button" class="btn btn-danger btn-sm" id="txBulkDeleteBtn">Eliminar</button>
+            </div>
+          </div>
           <div class="table-scroll">
             <table class="data-table">
               <thead>
                 <tr>
+                  <th class="col-select"><input type="checkbox" id="txSelectAll" aria-label="Seleccionar todos" /></th>
                   <th>Fecha</th>
                   <th>Cuenta</th>
                   <th>Descripción</th>
@@ -1371,6 +1406,39 @@
         <label for="registerPassword">Contraseña (mín. 10 caracteres)</label>
         <input type="password" id="registerPassword" class="input" autocomplete="new-password" minlength="10" maxlength="128" required />
         <button type="submit" class="btn btn-primary auth-submit">Crear cuenta</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="splitTxModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h3>Dividir movimiento</h3>
+        <button type="button" class="icon-btn" id="closeSplitTxModal">✕</button>
+      </div>
+      <form id="splitTxForm" class="modal-body">
+        <input type="hidden" id="splitTxId" />
+        <div class="split-tx-summary">
+          <div>
+            <strong id="splitTxDesc"></strong>
+            <div class="card-sub" id="splitTxMeta"></div>
+          </div>
+          <div class="split-tx-total">
+            <span>Total a repartir:</span>
+            <strong id="splitTxTotalLabel">$0</strong>
+          </div>
+        </div>
+        <div class="split-toolbar">
+          <button type="button" class="btn btn-secondary btn-sm" id="splitEqualBtn">Dividir en partes iguales</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="splitAddPartBtn">+ Agregar parte</button>
+          <span id="splitRemainingBadge" class="split-remaining-badge">Restante: $0</span>
+        </div>
+        <div id="splitPartsList" class="split-parts-list"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-danger btn-sm hidden" id="splitUnsplitBtn" style="margin-right:auto;">Deshacer división</button>
+          <button type="button" class="btn btn-secondary" id="cancelSplitTxModal">Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="splitSaveBtn">Guardar división</button>
+        </div>
       </form>
     </div>
   </div>

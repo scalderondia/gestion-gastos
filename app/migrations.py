@@ -443,6 +443,13 @@ def migrate(db_path: Path | None = None) -> None:
         if "upload_id" in tx_cols:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_upload_id ON transactions(upload_id)")
 
+        # v12: Soporte de división de movimientos (split transactions) via parent_tx_id
+        if "parent_tx_id" not in tx_cols:
+            conn.execute(
+                "ALTER TABLE transactions ADD COLUMN parent_tx_id INTEGER REFERENCES transactions(id) ON DELETE CASCADE"
+            )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_parent ON transactions(parent_tx_id)")
+
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
 

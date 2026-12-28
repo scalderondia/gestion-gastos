@@ -3434,3 +3434,170 @@ select.input {
     min-height: 44px;
   }
 }
+
+/* ---------------- Bulk Actions & Split Transactions (Issue #56) ---------------- */
+.col-select {
+  width: 34px;
+  text-align: center;
+}
+.col-select input[type="checkbox"] {
+  cursor: pointer;
+  width: 15px;
+  height: 15px;
+  accent-color: #2563eb;
+}
+.data-table tr.row-selected td {
+  background: #eff6ff;
+}
+.tx-bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+}
+.tx-bulk-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #1e3a8a;
+}
+.tx-bulk-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.tx-bulk-controls .input-sm {
+  height: 30px;
+  padding: 4px 8px;
+  font-size: 12px;
+  width: auto;
+  min-width: 120px;
+}
+.tx-split-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: #f3e8ff;
+  color: #6b21a8;
+  border: 1px solid #e9d5ff;
+}
+.modal-card-wide {
+  max-width: 780px;
+  width: 95vw;
+}
+.split-tx-summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+.split-tx-total {
+  text-align: right;
+  font-size: 13px;
+}
+.split-tx-total strong {
+  display: block;
+  font-size: 17px;
+  color: #0f172a;
+}
+.split-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.split-remaining-badge {
+  margin-left: auto;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #f1f5f9;
+  color: #334155;
+}
+.split-remaining-badge.is-valid {
+  background: #dcfce7;
+  color: #166534;
+}
+.split-remaining-badge.is-invalid {
+  background: #fee2e2;
+  color: #991b1b;
+}
+.split-parts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.split-part-row {
+  display: grid;
+  grid-template-columns: 110px 1.3fr 115px 1fr 1fr 32px;
+  gap: 8px;
+  align-items: end;
+  padding: 8px 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+.split-part-field label {
+  display: block;
+  font-size: 11px;
+  color: #64748b;
+  margin-bottom: 3px;
+}
+.split-part-field .input-sm {
+  width: 100%;
+  height: 32px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+.split-part-actions {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+@media (max-width: 768px) {
+  .tx-bulk-controls {
+    width: 100%;
+  }
+  .tx-bulk-controls .input-sm {
+    flex: 1 1 140px;
+  }
+  .split-part-row {
+    grid-template-columns: 1fr 1fr;
+  }
+  .split-part-desc {
+    grid-column: 1 / -1;
+  }
+  .split-part-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+  #tab-transactions .data-table td.col-select {
+    order: 0;
+    width: auto;
+    text-align: left;
+    padding-bottom: 4px;
+  }
+}

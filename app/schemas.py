@@ -39,6 +39,36 @@ class TransactionPatch(BaseModel):
     propagate_plan: bool = False
 
 
+class TransactionBulkPatch(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=500)
+    tx_type: TxType | None = None
+    category_id: int | None = None
+    subcategory_id: int | None = None
+    clear_category: bool = False
+    clear_subcategory: bool = False
+    third_party_name: str | None = None
+    billing_cycle: str | None = None
+    exclude_from_summary: bool | None = None
+
+
+class TransactionBulkDelete(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=500)
+
+
+class TransactionSplitPart(BaseModel):
+    amount: int = Field(..., gt=0)
+    description: str = Field(..., min_length=1, max_length=200)
+    tx_type: TxType = "gasto"
+    category_id: int | None = None
+    subcategory_id: int | None = None
+    third_party_name: str | None = None
+    notes: str | None = None
+
+
+class TransactionSplitRequest(BaseModel):
+    parts: list[TransactionSplitPart] = Field(..., min_length=2, max_length=20)
+
+
 class ManualTransactionCreate(BaseModel):
     purchase_date: str
     description: str

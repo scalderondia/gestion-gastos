@@ -231,6 +231,7 @@ transactions_tbl = Table(
     Column("rule_id", BigInteger, nullable=True),
     Column("upload_id", BigInteger, nullable=True),
     Column("credit_card_id", BigInteger, nullable=True),
+    Column("parent_tx_id", BigInteger, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )

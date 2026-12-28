@@ -52,7 +52,7 @@ let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeader
   PREF_KEYS, getScopedPrefKey, readPref, writePref,
   clearUserPrefs, resetSessionState, renderBillingCard, handleBillingReturnQueryParams,
   isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle,
-  renderNetWorth, renderMonthHealthCard;
+  renderNetWorth, renderMonthHealthCard, validateSplitParts, distributeEqualSplit;
 
 test.before(async () => {
   ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders,
@@ -69,6 +69,7 @@ test.before(async () => {
     await load("onboarding.js"));
   ({ renderNetWorth, loadProjections } = await load("projections.js"));
   ({ renderMonthHealthCard } = await load("history.js"));
+  ({ validateSplitParts, distributeEqualSplit } = await load("transactions.js"));
 });
 
 test.describe("Frontend Unit Tests - Formatting & Escaping", () => {
@@ -876,5 +877,45 @@ test.describe("Frontend Unit Tests - AbortController & Concurrent Fetch Cancella
       global.fetch = prevFetch;
       global.document.getElementById = prevGetEl;
     }
+  });
+});
+
+test.describe("Frontend Unit Tests - Bulk Edit & Split Transactions (Issue #56)", () => {
+  test("MODAL_IDS includes splitTxModal and resetSessionState clears selectedTxIds", () => {
+    assert.ok(MODAL_IDS.includes("splitTxModal"));
+    state.selectedTxIds.add(10);
+    state.selectedTxIds.add(20);
+    state.lastSelectedTxId = 20;
+    resetSessionState();
+    assert.strictEqual(state.selectedTxIds.size, 0);
+    assert.strictEqual(state.lastSelectedTxId, null);
+  });
+
+  test("distributeEqualSplit splits integer amounts with exact sum", () => {
+    const p2 = distributeEqualSplit(10000, 2);
+    assert.deepStrictEqual(p2, [5000, 5000]);
+
+    const p3 = distributeEqualSplit(10000, 3);
+    assert.strictEqual(p3.length, 3);
+    assert.strictEqual(p3.reduce((a, b) => a + b, 0), 10000);
+    assert.ok(p3.every((v) => Number.isInteger(v) && v > 0));
+  });
+
+  test("validateSplitParts enforces >=2 parts, positive amounts, and exact sum", () => {
+    assert.strictEqual(validateSplitParts(10000, [{ amount: 6000 }, { amount: 4000 }]).valid, true);
+
+    const missing = validateSplitParts(10000, [{ amount: 6000 }, { amount: 3000 }]);
+    assert.strictEqual(missing.valid, false);
+    assert.strictEqual(missing.remaining, 1000);
+
+    const over = validateSplitParts(10000, [{ amount: 6000 }, { amount: 5000 }]);
+    assert.strictEqual(over.valid, false);
+    assert.strictEqual(over.remaining, -1000);
+
+    const nonPos = validateSplitParts(10000, [{ amount: 10000 }, { amount: 0 }]);
+    assert.strictEqual(nonPos.valid, false);
+
+    const tooFew = validateSplitParts(10000, [{ amount: 10000 }]);
+    assert.strictEqual(tooFew.valid, false);
   });
 });

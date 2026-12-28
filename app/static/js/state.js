@@ -130,6 +130,8 @@ export function resetSessionState() {
   state.activePlansFilter = "all";
   state.activePlansPerson = null;
   state.rules = [];
+  state.selectedTxIds = new Set();
+  state.lastSelectedTxId = null;
   state.openModal = null;
 }
 
@@ -207,6 +209,8 @@ export const state = {
   activePlansFilter: "all",
   activePlansPerson: null,
   rules: [],
+  selectedTxIds: new Set(),
+  lastSelectedTxId: null,
   openModal: null,
 };
 
