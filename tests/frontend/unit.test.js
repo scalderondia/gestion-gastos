@@ -986,3 +986,129 @@ test.describe("Frontend Unit Tests - Reconciliation UI Helpers", () => {
     assert.ok(!cardConf.includes("rec-confirm-btn"));
   });
 });
+
+test.describe("Frontend Unit Tests - Theme, Custom Dialogs & Accessibility", () => {
+  test("no native prompt/confirm/alert calls remain in app/static/js", () => {
+    const fs = require("fs");
+    const files = fs.readdirSync(jsDir).filter((f) => f.endsWith(".js"));
+    const offenders = [];
+    for (const file of files) {
+      const content = fs.readFileSync(path.join(jsDir, file), "utf8");
+      const lines = content.split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        if (/^\s*\/\//.test(line)) return;
+        if (/\b(prompt|confirm|alert)\s*\(/.test(line)) {
+          offenders.push(`${file}:${idx + 1}: ${line.trim()}`);
+        }
+      });
+    }
+    assert.deepStrictEqual(offenders, []);
+  });
+
+  test("theme.js resolves initial theme, applies, toggles, and persists", async () => {
+    const { resolveInitialTheme, applyTheme, toggleTheme } = await load("theme.js");
+    global.localStorage.clear();
+    global.document.documentElement = { dataset: {} };
+    global.window.matchMedia = (q) => ({
+      matches: q === "(prefers-color-scheme: dark)",
+      addEventListener() {},
+    });
+
+    assert.strictEqual(resolveInitialTheme(), "dark");
+    global.localStorage.setItem(PREF_KEYS.theme, "light");
+    assert.strictEqual(resolveInitialTheme(), "light");
+
+    applyTheme("dark");
+    assert.strictEqual(global.document.documentElement.dataset.theme, "dark");
+    assert.strictEqual(global.localStorage.getItem(PREF_KEYS.theme), "dark");
+
+    const next = toggleTheme();
+    assert.strictEqual(next, "light");
+    assert.strictEqual(global.document.documentElement.dataset.theme, "light");
+    assert.strictEqual(global.localStorage.getItem(PREF_KEYS.theme), "light");
+  });
+
+  test("dialogs.js exports confirmDialog and promptDialog", async () => {
+    const dialogs = await load("dialogs.js");
+    assert.strictEqual(typeof dialogs.confirmDialog, "function");
+    assert.strictEqual(typeof dialogs.promptDialog, "function");
+  });
+});
+
+test("Frontend Unit Tests - Historical Category Filter & Median (Issue #88)", async (t) => {
+  await t.test("computeMedian handles empty, odd, and even series", async () => {
+    const { computeMedian } = await load("matrix.js");
+    assert.strictEqual(computeMedian([]), 0);
+    assert.strictEqual(computeMedian([300, 100, 200]), 200);
+    assert.strictEqual(computeMedian([100, 200, 300, 1000]), 250);
+  });
+
+  await t.test("computeCategoryAvgSummary recalculates totals, median, and shares when filtering categories", async () => {
+    const { computeCategoryAvgSummary } = await load("matrix.js");
+    const matrix = {
+      closed_months: ["2026-09", "2026-10", "2026-11"],
+      avg_total: 1000,
+      median_total: 900,
+      rows: [
+        {
+          category_id: 1,
+          name: "Supermercado",
+          color: "#10b981",
+          by_month: { "2026-09": 300, "2026-10": 400, "2026-11": 500 },
+          by_month_no_installments: { "2026-09": 300, "2026-10": 350, "2026-11": 400 },
+          avg: 400,
+          avg_no_installments: 350,
+          median: 400,
+          median_no_installments: 350,
+          min_month: 300,
+          max_month: 500,
+        },
+        {
+          category_id: 2,
+          name: "Viajes",
+          color: "#4f46e5",
+          by_month: { "2026-09": 0, "2026-10": 300, "2026-11": 1500 },
+          by_month_no_installments: { "2026-09": 0, "2026-10": 150, "2026-11": 900 },
+          avg: 600,
+          avg_no_installments: 350,
+          median: 300,
+          median_no_installments: 150,
+          min_month: 0,
+          max_month: 1500,
+        },
+      ],
+    };
+
+    const all = computeCategoryAvgSummary(matrix, { noInst: false, activeCatKeys: null });
+    assert.strictEqual(all.avgTotal, 1000);
+    assert.strictEqual(all.medianTotal, 900);
+    assert.strictEqual(all.sortedRows.length, 2);
+    assert.strictEqual(all.topCat.name, "Viajes");
+
+    const onlyMarket = computeCategoryAvgSummary(matrix, {
+      noInst: false,
+      activeCatKeys: new Set(["1"]),
+    });
+    assert.strictEqual(onlyMarket.avgTotal, 400);
+    assert.strictEqual(onlyMarket.medianTotal, 400);
+    assert.strictEqual(onlyMarket.closedAccumTotal, 1200);
+    assert.strictEqual(onlyMarket.sortedRows.length, 1);
+    assert.strictEqual(onlyMarket.sortedRows[0]._share, 100);
+
+    const onlyMarketNoInst = computeCategoryAvgSummary(matrix, {
+      noInst: true,
+      activeCatKeys: new Set(["1"]),
+    });
+    assert.strictEqual(onlyMarketNoInst.avgTotal, 350);
+    assert.strictEqual(onlyMarketNoInst.medianTotal, 350);
+
+    const none = computeCategoryAvgSummary(matrix, {
+      noInst: false,
+      activeCatKeys: new Set(),
+    });
+    assert.strictEqual(none.avgTotal, 0);
+    assert.strictEqual(none.medianTotal, 0);
+    assert.strictEqual(none.sortedRows.length, 0);
+    assert.strictEqual(none.topCat, null);
+  });
+});

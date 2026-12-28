@@ -657,3 +657,43 @@ def test_api_upload_csv_all_banks_dedup_and_card_matching(tmp_path: Path, monkey
     count = conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
     conn.close()
     assert count == 5
+
+
+def test_falabella_debit_account_number_10_and_11_digits():
+    from app.parsers.falabella_debit import parse_falabella_debit_lines
+
+    stmt_11 = parse_falabella_debit_lines(
+        [
+            "Cartola de Movimientos",
+            "Cuenta Corriente",
+            "1 999 045437 6",
+            "15 de marzo de 2026",
+            "Saldo Disponible $150.000",
+            "FECHA DESCRIPCIÓN CARGO ABONO SALDO",
+            "10/03/2026 COMPRA FARMACIA $5.000 - $150.000",
+        ]
+    )
+    assert stmt_11.account_number == "19990454376"
+
+    stmt_11_prefixed = parse_falabella_debit_lines(
+        [
+            "Cartola de Movimientos",
+            "Cuenta Corriente N° 1 999 045437 6",
+            "15 de marzo de 2026",
+            "FECHA DESCRIPCIÓN CARGO ABONO SALDO",
+            "10/03/2026 COMPRA FARMACIA $5.000 - $150.000",
+        ]
+    )
+    assert stmt_11_prefixed.account_number == "19990454376"
+
+    stmt_10 = parse_falabella_debit_lines(
+        [
+            "Cartola de Movimientos",
+            "Cuenta Vista",
+            "999 045437 6",
+            "15 de marzo de 2026",
+            "FECHA DESCRIPCIÓN CARGO ABONO SALDO",
+            "10/03/2026 COMPRA FARMACIA $5.000 - $150.000",
+        ]
+    )
+    assert stmt_10.account_number == "9990454376"

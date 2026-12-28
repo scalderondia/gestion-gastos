@@ -104,9 +104,9 @@ def parse_falabella_debit_lines(
 
     account_number: str | None = None
     for line in all_lines[:8]:
-        m_acct = re.search(r"(\d{3}\s\d{6}\s\d)", line)
+        m_acct = re.search(r"\b((?:\d\s+)?\d{3}\s+\d{6}\s+\d)\b", line)
         if m_acct:
-            account_number = m_acct.group(1).replace(" ", "")
+            account_number = re.sub(r"\s+", "", m_acct.group(1))
             break
 
     saldo_disponible: int | None = None

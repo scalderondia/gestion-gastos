@@ -64,6 +64,9 @@ export function toast(msg, isError = false) {
   const c = document.getElementById("toastContainer");
   const el = document.createElement("div");
   el.className = `toast${isError ? " error" : ""}`;
+  if (isError) {
+    el.setAttribute("role", "alert");
+  }
   el.textContent = msg;
   c.appendChild(el);
   setTimeout(() => el.remove(), 3800);

@@ -1,3 +1,4 @@
+import { activateFocusTrap, releaseFocusTrap } from "./navigation.js";
 import { state } from "./state.js";
 import { getCookie, registerAuthHandlers, toast } from "./utils.js";
 
@@ -38,17 +39,22 @@ export function showAuthOverlay(reason = "") {
   const overlay = document.getElementById("authOverlay");
   const errEl = document.getElementById("authErrorBanner");
   if (!overlay) return;
+  const opener = document.activeElement;
   overlay.classList.remove("hidden");
   if (errEl) {
     errEl.textContent = reason || "";
     errEl.classList.toggle("hidden", !reason);
   }
+  activateFocusTrap(overlay, opener);
 }
 
 export function hideAuthOverlay() {
   const overlay = document.getElementById("authOverlay");
   const errEl = document.getElementById("authErrorBanner");
-  if (overlay) overlay.classList.add("hidden");
+  if (overlay) {
+    overlay.classList.add("hidden");
+    releaseFocusTrap(overlay);
+  }
   if (errEl) {
     errEl.textContent = "";
     errEl.classList.add("hidden");
@@ -82,8 +88,14 @@ function switchAuthMode(mode) {
   const isReg = mode === "register";
   if (loginForm) loginForm.classList.toggle("hidden", isReg);
   if (regForm) regForm.classList.toggle("hidden", !isReg);
-  if (tabLogin) tabLogin.classList.toggle("active", !isReg);
-  if (tabReg) tabReg.classList.toggle("active", isReg);
+  if (tabLogin) {
+    tabLogin.classList.toggle("active", !isReg);
+    tabLogin.setAttribute("aria-selected", !isReg ? "true" : "false");
+  }
+  if (tabReg) {
+    tabReg.classList.toggle("active", isReg);
+    tabReg.setAttribute("aria-selected", isReg ? "true" : "false");
+  }
 }
 
 async function handleAuthSubmit(url, payload) {

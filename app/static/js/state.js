@@ -7,6 +7,7 @@ export const PREF_KEYS = {
   activeCard: "gestion_gastos_active_card",
   titular: "gestion_gastos_filter_titular",
   projHorizon: "gestion_gastos_proj_horizon",
+  theme: "gestion_gastos_theme",
 };
 
 export function getScopedPrefKey(key, userId = state.auth?.user?.id) {
@@ -36,6 +37,7 @@ export function writePref(key, value) {
 export function clearUserPrefs(userId) {
   try {
     for (const key of Object.values(PREF_KEYS)) {
+      if (key === PREF_KEYS.theme) continue;
       localStorage.removeItem(getScopedPrefKey(key, userId));
     }
   } catch (e) {}
@@ -70,6 +72,7 @@ function createInitialDash() {
     forecastExpanded: false,
     pendingExpanded: false,
     avgMode: "total",
+    avgActiveCats: null,
     expandedAvgCat: null,
     historyCategory: "all",
     historySubcategory: "all",
@@ -174,6 +177,7 @@ export const state = {
     forecastExpanded: false,
     pendingExpanded: false,
     avgMode: "total",
+    avgActiveCats: null,
     expandedAvgCat: null,
     historyCategory: "all",
     historySubcategory: "all",

@@ -5,11 +5,23 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Gestión Gastos — Finanzas Personales</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("gestion_gastos_theme");
+        var theme = (saved === "dark" || saved === "light")
+          ? saved
+          : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.dataset.theme = theme;
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/static/styles.css?v=28" />
   <!-- IMPORTMAP -->
 </head>
 
 <body>
+  <a href="#mainContent" class="skip-link">Saltar al contenido principal</a>
   <div id="app">
     <header class="topbar">
       <div class="topbar-inner">
@@ -21,38 +33,42 @@
           </div>
         </div>
 
-        <nav class="nav-tabs" id="navTabs">
-          <button class="nav-tab active" data-tab="dashboard">Resumen</button>
-          <button class="nav-tab" data-tab="history">Histórico</button>
-          <button class="nav-tab" data-tab="transactions">
+        <nav class="nav-tabs" id="navTabs" role="tablist" aria-label="Secciones principales">
+          <button type="button" class="nav-tab active" id="tab-btn-dashboard" role="tab" data-tab="dashboard" aria-controls="tab-dashboard" aria-selected="true" tabindex="0">Resumen</button>
+          <button type="button" class="nav-tab" id="tab-btn-history" role="tab" data-tab="history" aria-controls="tab-history" aria-selected="false" tabindex="-1">Histórico</button>
+          <button type="button" class="nav-tab" id="tab-btn-transactions" role="tab" data-tab="transactions" aria-controls="tab-transactions" aria-selected="false" tabindex="-1">
             Movimientos
             <span class="badge-count hidden" id="uncategorizedBadge">0</span>
           </button>
-          <button class="nav-tab" data-tab="projections">Proyección Gastos</button>
-          <button class="nav-tab" data-tab="rules">Diccionario</button>
-          <button class="nav-tab" data-tab="settings">Subir PDF &amp; Categorías</button>
+          <button type="button" class="nav-tab" id="tab-btn-projections" role="tab" data-tab="projections" aria-controls="tab-projections" aria-selected="false" tabindex="-1">Proyección Gastos</button>
+          <button type="button" class="nav-tab" id="tab-btn-rules" role="tab" data-tab="rules" aria-controls="tab-rules" aria-selected="false" tabindex="-1">Diccionario</button>
+          <button type="button" class="nav-tab" id="tab-btn-settings" role="tab" data-tab="settings" aria-controls="tab-settings" aria-selected="false" tabindex="-1">Subir PDF &amp; Categorías</button>
         </nav>
 
         <div class="topbar-actions">
           <span id="authUserBadge" class="auth-user-pill hidden"></span>
+          <button type="button" class="btn btn-secondary btn-sm theme-toggle-btn" id="themeToggleBtn" aria-pressed="false" aria-label="Cambiar a modo oscuro" title="Cambiar a modo oscuro">
+            <span class="theme-toggle-icon" aria-hidden="true">🌙</span>
+            <span class="theme-toggle-label">Oscuro</span>
+          </button>
           <button type="button" class="btn btn-secondary btn-sm hidden" id="logoutBtn">Salir</button>
-          <button class="btn btn-primary" id="quickUploadBtn">+ Subir PDF</button>
+          <button type="button" class="btn btn-primary" id="quickUploadBtn">+ Subir PDF</button>
         </div>
       </div>
     </header>
 
-    <main class="container">
-      <div id="toastContainer" class="toast-container"></div>
+    <main id="mainContent" class="container" tabindex="-1">
+      <div id="toastContainer" class="toast-container" role="status" aria-live="polite" aria-atomic="true"></div>
 
       <!-- TAB: DASHBOARD -->
-      <section id="tab-dashboard" class="tab-panel active">
+      <section id="tab-dashboard" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-dashboard" tabindex="0">
         <div class="filter-bar dash-filter-bar card" id="dashFilterBar">
           <div class="dash-filter-primary">
             <div class="filter-group">
-              <label>Mes</label>
+              <label for="dashMonthSelect">Mes</label>
               <select id="dashMonthSelect" class="input"></select>
             </div>
-            <button type="button" id="toggleDashFiltersBtn" class="btn btn-secondary btn-sm dash-filters-toggle">⚙ Filtros ▾</button>
+            <button type="button" id="toggleDashFiltersBtn" class="btn btn-secondary btn-sm dash-filters-toggle" aria-expanded="false" aria-controls="dashSecondaryFilters">⚙ Filtros ▾</button>
           </div>
           <div class="dash-secondary-filters" id="dashSecondaryFilters">
             <div class="filter-group">
@@ -74,7 +90,7 @@
               </div>
             </div>
             <div class="filter-group">
-              <label>Tarjeta Crédito</label>
+              <label for="dashCreditCardSelect">Tarjeta Crédito</label>
               <select id="dashCreditCardSelect" class="input">
                 <option value="all">Todas las tarjetas</option>
               </select>
@@ -107,7 +123,7 @@
             <div id="monthClosingSummary" class="closing-summary-grid"></div>
             <div id="monthForecastBand" class="forecast-band hidden"></div>
             <div class="pending-accordion-bar">
-              <button type="button" id="togglePendingListsBtn" class="btn btn-secondary btn-sm pending-toggle-btn">
+              <button type="button" id="togglePendingListsBtn" class="btn btn-secondary btn-sm pending-toggle-btn" aria-expanded="false" aria-controls="pendingListsWrap">
                 📋 Gestionar pendientes ▾
               </button>
             </div>
@@ -222,7 +238,7 @@
       </section>
 
       <!-- TAB: HISTORY -->
-      <section id="tab-history" class="tab-panel">
+      <section id="tab-history" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-history" tabindex="0">
         <div class="filter-bar dash-filter-bar card">
           <div class="filter-group">
             <label>Monto</label>
@@ -250,7 +266,7 @@
             </div>
           </div>
           <div class="filter-group">
-            <label>Tarjeta Crédito</label>
+            <label for="histCreditCardSelect">Tarjeta Crédito</label>
             <select id="histCreditCardSelect" class="input">
               <option value="all">Todas las tarjetas</option>
             </select>
@@ -269,6 +285,7 @@
                 <button type="button" class="seg-btn" data-val="no_inst">Sin cuotas (1 pago)</button>
               </div>
             </div>
+            <div id="categoryAvgFilterBar" class="matrix-legend-chips" style="margin-bottom:12px;"></div>
             <div id="categoryAvgSummary" class="closing-summary-grid" style="margin-bottom:14px;"></div>
             <div id="categoryAvgContainer" class="budget-bars"></div>
           </div>
@@ -304,14 +321,14 @@
       </section>
 
       <!-- TAB: TRANSACTIONS -->
-      <section id="tab-transactions" class="tab-panel">
+      <section id="tab-transactions" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-transactions" tabindex="0">
         <div class="card filter-bar tx-filter-bar">
           <div class="filter-group">
-            <label>Mes</label>
+            <label for="txMonthSelect">Mes</label>
             <select id="txMonthSelect" class="input"></select>
           </div>
           <div class="filter-group">
-            <label>Cuenta</label>
+            <label for="txAccountSelect">Cuenta</label>
             <select id="txAccountSelect" class="input">
               <option value="all">Todas</option>
               <option value="credit_cmr">CMR Crédito</option>
@@ -321,7 +338,7 @@
             </select>
           </div>
           <div class="filter-group">
-            <label>Tipo</label>
+            <label for="txTypeSelect">Tipo</label>
             <select id="txTypeSelect" class="input">
               <option value="all">Todos</option>
               <option value="gasto">Gasto propio</option>
@@ -335,7 +352,7 @@
             </select>
           </div>
           <div class="filter-group">
-            <label>Tarjeta</label>
+            <label for="txTitularSelect">Tarjeta</label>
             <select id="txTitularSelect" class="input">
               <option value="all">Todas</option>
               <option value="Titular">Titular</option>
@@ -343,23 +360,23 @@
             </select>
           </div>
           <div class="filter-group">
-            <label>Tarjeta Crédito</label>
+            <label for="txCreditCardSelect">Tarjeta Crédito</label>
             <select id="txCreditCardSelect" class="input">
               <option value="all">Todas</option>
             </select>
           </div>
           <div class="filter-group">
-            <label>Categoría</label>
+            <label for="txCategorySelect">Categoría</label>
             <select id="txCategorySelect" class="input"></select>
           </div>
           <div class="filter-group">
-            <label>Subcategoría</label>
+            <label for="txSubcategorySelect">Subcategoría</label>
             <select id="txSubcategorySelect" class="input">
               <option value="">Todas</option>
             </select>
           </div>
           <div class="filter-group">
-            <label>Presupuesto</label>
+            <label for="txBudgetScopeSelect">Presupuesto</label>
             <select id="txBudgetScopeSelect" class="input">
               <option value="all">Todos</option>
               <option value="in_budget">En presupuesto</option>
@@ -367,7 +384,7 @@
             </select>
           </div>
           <div class="filter-group grow">
-            <label>Buscar comercio o nota</label>
+            <label for="txSearchInput">Buscar comercio o nota</label>
             <input type="text" id="txSearchInput" class="input" placeholder="Ej. Unimarc, Uber, audífonos, regalo..." />
           </div>
           <div class="filter-group checkbox-group">
@@ -455,7 +472,7 @@
       </section>
 
       <!-- TAB: PROJECTIONS -->
-      <section id="tab-projections" class="tab-panel">
+      <section id="tab-projections" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-projections" tabindex="0">
         <div class="card filter-bar">
           <div class="filter-group">
             <label>Escenario Variables</label>
@@ -465,7 +482,7 @@
             </div>
           </div>
           <div class="filter-group">
-            <label>Horizonte</label>
+            <label for="projHorizonSelect">Horizonte</label>
             <select id="projHorizonSelect" class="input">
               <option value="6">Próximos 6 meses</option>
               <option value="12" selected>Próximos 12 meses</option>
@@ -473,7 +490,7 @@
             </select>
           </div>
           <div class="filter-group">
-            <label>Tarjeta</label>
+            <label for="projTitularSelect">Tarjeta</label>
             <select id="projTitularSelect" class="input">
               <option value="all">Todas</option>
               <option value="Titular">Titular</option>
@@ -481,7 +498,7 @@
             </select>
           </div>
           <div class="filter-group">
-            <label>Tarjeta Crédito</label>
+            <label for="projCreditCardSelect">Tarjeta Crédito</label>
             <select id="projCreditCardSelect" class="input">
               <option value="all">Todas las tarjetas</option>
             </select>
@@ -655,7 +672,7 @@
       </section>
 
       <!-- TAB: RULES DICTIONARY -->
-      <section id="tab-rules" class="tab-panel">
+      <section id="tab-rules" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-rules" tabindex="0">
         <div class="card">
           <div class="card-header">
             <div>
@@ -732,7 +749,7 @@
       </section>
 
       <!-- TAB: UPLOAD & CATEGORIES -->
-      <section id="tab-settings" class="tab-panel">
+      <section id="tab-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-settings" tabindex="0">
         <div class="grid-2">
           <div class="card">
             <div class="card-header">
@@ -896,11 +913,11 @@
   </div>
 
   <!-- MODAL: CREDIT CARD -->
-  <div id="creditCardModal" class="modal-backdrop hidden">
+  <div id="creditCardModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="creditCardModalTitle">
     <div class="modal-card">
       <div class="modal-header">
         <h3 id="creditCardModalTitle">Nueva Tarjeta de Crédito</h3>
-        <button type="button" class="icon-btn" id="closeCreditCardModal">✕</button>
+        <button type="button" class="icon-btn" id="closeCreditCardModal" aria-label="Cerrar">✕</button>
       </div>
       <form id="creditCardForm" class="modal-body">
         <input type="hidden" id="ccId" />
@@ -968,11 +985,11 @@
   </div>
 
   <!-- MODAL: SAVE RULE FROM TRANSACTION -->
-  <div id="ruleModal" class="modal-backdrop hidden">
+  <div id="ruleModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ruleModalTitle">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>Guardar en Diccionario</h3>
-        <button class="icon-btn" id="closeRuleModal">✕</button>
+        <h3 id="ruleModalTitle">Guardar en Diccionario</h3>
+        <button type="button" class="icon-btn" id="closeRuleModal" aria-label="Cerrar">✕</button>
       </div>
       <form id="txRuleForm" class="modal-body">
         <input type="hidden" id="modalTxId" />
@@ -1035,11 +1052,11 @@
   </div>
 
   <!-- MODAL: EDIT EXISTING RULE -->
-  <div id="editRuleModal" class="modal-backdrop hidden">
+  <div id="editRuleModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="editRuleModalTitle">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>Editar Regla</h3>
-        <button class="icon-btn" id="closeEditRuleModal">✕</button>
+        <h3 id="editRuleModalTitle">Editar Regla</h3>
+        <button type="button" class="icon-btn" id="closeEditRuleModal" aria-label="Cerrar">✕</button>
       </div>
       <form id="editRuleForm" class="modal-body">
         <input type="hidden" id="editRuleId" />
@@ -1121,11 +1138,11 @@
   </div>
 
   <!-- MODAL: MANUAL TRANSACTION -->
-  <div id="manualModal" class="modal-backdrop hidden">
+  <div id="manualModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="manualModalTitle">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>Agregar Movimiento Manual</h3>
-        <button class="icon-btn" id="closeManualModal">✕</button>
+        <h3 id="manualModalTitle">Agregar Movimiento Manual</h3>
+        <button type="button" class="icon-btn" id="closeManualModal" aria-label="Cerrar">✕</button>
       </div>
       <form id="manualTxForm" class="modal-body">
         <div class="grid-2-tight">
@@ -1387,9 +1404,9 @@
           <p class="card-sub">Inicia sesión para acceder a tus finanzas</p>
         </div>
       </div>
-      <div class="auth-tabs">
-        <button type="button" id="authTabLogin" class="auth-tab active">Iniciar sesión</button>
-        <button type="button" id="authTabRegister" class="auth-tab">Crear cuenta</button>
+      <div class="auth-tabs" role="tablist" aria-label="Modo de acceso">
+        <button type="button" id="authTabLogin" class="auth-tab active" role="tab" aria-selected="true">Iniciar sesión</button>
+        <button type="button" id="authTabRegister" class="auth-tab" role="tab" aria-selected="false">Crear cuenta</button>
       </div>
       <div id="authErrorBanner" class="auth-error hidden" role="alert"></div>
       <form id="loginForm" class="auth-form">
@@ -1411,11 +1428,11 @@
     </div>
   </div>
 
-  <div id="splitTxModal" class="modal-backdrop hidden">
+  <div id="splitTxModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="splitTxModalTitle">
     <div class="modal-card modal-card-wide">
       <div class="modal-header">
-        <h3>Dividir movimiento</h3>
-        <button type="button" class="icon-btn" id="closeSplitTxModal">✕</button>
+        <h3 id="splitTxModalTitle">Dividir movimiento</h3>
+        <button type="button" class="icon-btn" id="closeSplitTxModal" aria-label="Cerrar">✕</button>
       </div>
       <form id="splitTxForm" class="modal-body">
         <input type="hidden" id="splitTxId" />
@@ -1444,11 +1461,11 @@
     </div>
   </div>
 
-  <div id="purgeAccountModal" class="modal-backdrop hidden">
+  <div id="purgeAccountModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="purgeAccountModalTitle">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>Eliminar cuenta y todos los datos</h3>
-        <button type="button" class="icon-btn" id="closePurgeAccountModal">✕</button>
+        <h3 id="purgeAccountModalTitle">Eliminar cuenta y todos los datos</h3>
+        <button type="button" class="icon-btn" id="closePurgeAccountModal" aria-label="Cerrar">✕</button>
       </div>
       <form id="purgeAccountForm" class="modal-body">
         <p class="danger-warning-text">Esta acción eliminará de forma permanente e irreversible:</p>
@@ -1473,14 +1490,14 @@
     </div>
   </div>
 
-  <div id="uploadDetailModal" class="modal-backdrop hidden">
+  <div id="uploadDetailModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="uploadDetailTitle">
     <div class="modal-card modal-card-wide">
       <div class="modal-header">
         <div>
           <h3 id="uploadDetailTitle">Detalle de cartola</h3>
           <p id="uploadDetailSub" class="card-sub" style="margin:2px 0 0;"></p>
         </div>
-        <button type="button" class="icon-btn" id="closeUploadDetailModal">✕</button>
+        <button type="button" class="icon-btn" id="closeUploadDetailModal" aria-label="Cerrar">✕</button>
       </div>
       <div class="modal-body">
         <input type="hidden" id="uploadDetailId" />
@@ -1524,11 +1541,11 @@
   </div>
 
   <div id="chartTooltip" class="chart-tooltip hidden"></div>
-  <div id="reconcileModal" class="modal-backdrop hidden">
+  <div id="reconcileModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="reconcileModalTitle">
     <div class="modal-card modal-wide">
       <div class="modal-header">
-        <h3>⇄ Conciliación de Traspasos y Pagos</h3>
-        <button type="button" class="icon-btn" id="closeReconcileModal">✕</button>
+        <h3 id="reconcileModalTitle">⇄ Conciliación de Traspasos y Pagos</h3>
+        <button type="button" class="icon-btn" id="closeReconcileModal" aria-label="Cerrar">✕</button>
       </div>
       <div class="modal-body">
         <div class="rec-toolbar">
@@ -1541,6 +1558,27 @@
         </div>
         <div id="reconcileList" class="rec-list"></div>
       </div>
+    </div>
+  </div>
+
+  <div id="appDialogModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="appDialogTitle" aria-describedby="appDialogMessage">
+    <div class="modal-card app-dialog-card">
+      <div class="modal-header">
+        <h3 id="appDialogTitle">Confirmar</h3>
+        <button type="button" class="icon-btn" id="closeAppDialogModal" aria-label="Cerrar">✕</button>
+      </div>
+      <form id="appDialogForm" class="modal-body">
+        <p id="appDialogMessage" class="app-dialog-message"></p>
+        <div id="appDialogInputWrap" class="hidden">
+          <label for="appDialogInput" class="sr-only">Valor</label>
+          <input type="text" id="appDialogInput" class="input" autocomplete="off" />
+        </div>
+        <div id="appDialogError" class="auth-error hidden" role="alert"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="appDialogCancelBtn">Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="appDialogConfirmBtn">Confirmar</button>
+        </div>
+      </form>
     </div>
   </div>
 

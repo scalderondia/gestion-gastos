@@ -254,10 +254,84 @@ export function syncFilterControlsFromState() {
   setVal("txSearchInput", state.txFilters.search || "");
 }
 
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled]):not([tabindex="-1"])',
+  'input:not([disabled]):not([type="hidden"]):not([tabindex="-1"])',
+  'select:not([disabled]):not([tabindex="-1"])',
+  'textarea:not([disabled]):not([tabindex="-1"])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+const _trapState = new WeakMap();
+
+function getFocusableElements(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return [];
+  const all = Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR));
+  return all.filter((el) => {
+    if (el.closest && el.closest(".hidden")) return false;
+    if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) return false;
+    return true;
+  });
+}
+
+export function activateFocusTrap(container, opener = document.activeElement, initialFocusEl = null) {
+  if (!container) return;
+  releaseFocusTrap(container, { restoreFocus: false });
+
+  const onKeyDown = (e) => {
+    if (e.key !== "Tab") return;
+    const focusables = getFocusableElements(container);
+    if (focusables.length === 0) {
+      e.preventDefault();
+      if (typeof container.focus === "function") container.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey) {
+      if (active === first || active === container || !container.contains?.(active)) {
+        e.preventDefault();
+        last.focus?.();
+      }
+    } else if (active === last || !container.contains?.(active)) {
+      e.preventDefault();
+      first.focus?.();
+    }
+  };
+
+  _trapState.set(container, { opener, onKeyDown });
+  container.addEventListener?.("keydown", onKeyDown);
+
+  const target = initialFocusEl && typeof initialFocusEl.focus === "function"
+    ? initialFocusEl
+    : (getFocusableElements(container)[0] || container.querySelector?.(".modal-card") || container);
+  if (target && typeof target.focus === "function") {
+    if (!target.hasAttribute?.("tabindex") && target === container) {
+      target.setAttribute?.("tabindex", "-1");
+    }
+    target.focus();
+  }
+}
+
+export function releaseFocusTrap(container, { restoreFocus = true } = {}) {
+  if (!container) return;
+  const saved = _trapState.get(container);
+  if (!saved) return;
+  container.removeEventListener?.("keydown", saved.onKeyDown);
+  _trapState.delete(container);
+  if (restoreFocus && saved.opener && saved.opener.isConnected !== false && typeof saved.opener.focus === "function") {
+    saved.opener.focus();
+  }
+}
+
 export function openModal(modalId) {
   const el = document.getElementById(modalId);
   if (!el) return;
+  const opener = document.activeElement;
   el.classList.remove("hidden");
+  activateFocusTrap(el, opener);
   if (state.openModal !== modalId) {
     state.openModal = modalId;
     pushHistoryState(modalId);
@@ -266,7 +340,10 @@ export function openModal(modalId) {
 
 export function closeModal(modalId, { fromHistory = false } = {}) {
   const el = document.getElementById(modalId);
-  if (el) el.classList.add("hidden");
+  if (el) {
+    el.classList.add("hidden");
+    releaseFocusTrap(el);
+  }
   if (state.openModal === modalId) {
     state.openModal = null;
     if (!fromHistory && history.state && history.state.modal === modalId) {
@@ -359,7 +436,10 @@ export function switchTab(tabName, opts = {}) {
     backBtn.textContent = state.returnTab === "history" ? "← Volver a Histórico" : "← Volver a Resumen";
   }
   document.querySelectorAll(".nav-tab").forEach((b) => {
-    b.classList.toggle("active", b.dataset.tab === tabName);
+    const isActive = b.dataset.tab === tabName;
+    b.classList.toggle("active", isActive);
+    b.setAttribute?.("aria-selected", isActive ? "true" : "false");
+    b.setAttribute?.("tabindex", isActive ? "0" : "-1");
   });
   document.querySelectorAll(".tab-panel").forEach((p) => {
     p.classList.toggle("active", p.id === `tab-${tabName}`);
@@ -418,6 +498,35 @@ export function drillDownToTransactions({ month = null, txType = "gasto", catego
   state.cameFromDash = true;
   switchTab("transactions", { fromDash: true, forcePush: true });
   window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+export function initTabKeyboardNavigation() {
+  const navTabs = document.getElementById("navTabs");
+  if (!navTabs) return;
+  navTabs.addEventListener("keydown", (e) => {
+    const tabs = Array.from(navTabs.querySelectorAll(".nav-tab"));
+    if (tabs.length === 0) return;
+    const currentIdx = tabs.indexOf(document.activeElement);
+    if (currentIdx === -1) return;
+
+    let nextIdx = -1;
+    if (e.key === "ArrowRight") {
+      nextIdx = (currentIdx + 1) % tabs.length;
+    } else if (e.key === "ArrowLeft") {
+      nextIdx = (currentIdx - 1 + tabs.length) % tabs.length;
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = tabs.length - 1;
+    }
+    if (nextIdx === -1) return;
+    e.preventDefault();
+    const targetTab = tabs[nextIdx];
+    if (targetTab?.dataset?.tab) {
+      switchTab(targetTab.dataset.tab);
+      targetTab.focus();
+    }
+  });
 }
 
 /* ---------------- Tooltip ---------------- */

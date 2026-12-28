@@ -333,32 +333,32 @@ export async function loadMonthClosing(month, kpis, forecast = null) {
   document.getElementById("pendingPayableTotal").textContent = `-${fmtCLP(payableTotal)}`;
   document.getElementById("pendingReceivableTotal").textContent = `+${fmtCLP(receivableTotal)}`;
   document.getElementById("monthClosingSummary").innerHTML = `
-    <div class="closing-box" style="background:#f8fafc;border:1px solid #e2e8f0;">
-      <div class="closing-box-label" style="color:#475569;">Disponible Hoy</div>
-      <div class="closing-box-val" style="color:${availCash >= 0 ? "#0f766e" : "#be123c"};">${fmtCLP(availCash)}</div>
-      <div class="closing-box-sub" style="color:#64748b;">${debitSub}</div>
+    <div class="closing-box closing-box--neutral">
+      <div class="closing-box-label">Disponible Hoy</div>
+      <div class="closing-box-val" style="color:${availCash >= 0 ? "var(--primary)" : "var(--danger-val)"};">${fmtCLP(availCash)}</div>
+      <div class="closing-box-sub">${debitSub}</div>
     </div>
-    <div class="closing-box" style="background:#f0fdf4;border:1px solid #bbf7d0;">
-      <div class="closing-box-label" style="color:#166534;">+ Por Cobrar</div>
-      <div class="closing-box-val" style="color:#059669;">+${fmtCLP(receivableTotal)}</div>
-      <div class="closing-box-sub" style="color:#15803d;">${activeRecCount} pendiente${activeRecCount === 1 ? "" : "s"}${carryRec > 0 ? ` · incl. +${fmtCLP(carryRec)} mes ant.` : ""}</div>
+    <div class="closing-box closing-box--ok">
+      <div class="closing-box-label">+ Por Cobrar</div>
+      <div class="closing-box-val">+${fmtCLP(receivableTotal)}</div>
+      <div class="closing-box-sub">${activeRecCount} pendiente${activeRecCount === 1 ? "" : "s"}${carryRec > 0 ? ` · incl. +${fmtCLP(carryRec)} mes ant.` : ""}</div>
     </div>
-    <div class="closing-box" style="background:#fff1f2;border:1px solid #fecdd3;">
-      <div class="closing-box-label" style="color:#9f1239;">− Por Pagar</div>
-      <div class="closing-box-val" style="color:#be123c;">−${fmtCLP(payableTotal)}</div>
-      <div class="closing-box-sub" style="color:#be123c;">${activePayCount} pendiente${activePayCount === 1 ? "" : "s"}${carryPay > 0 ? ` · incl. ${fmtCLP(carryPay)} mes ant.` : ""}</div>
+    <div class="closing-box closing-box--danger">
+      <div class="closing-box-label">− Por Pagar</div>
+      <div class="closing-box-val">−${fmtCLP(payableTotal)}</div>
+      <div class="closing-box-sub">${activePayCount} pendiente${activePayCount === 1 ? "" : "s"}${carryPay > 0 ? ` · incl. ${fmtCLP(carryPay)} mes ant.` : ""}</div>
     </div>
-    <div class="closing-box" style="background:#fffbeb;border:1px solid #fde68a;">
-      <div class="closing-box-label" style="color:#92400e;">${useProjectedCmr ? "− Facturación CMR (proyectada)" : "− Facturación CMR"}</div>
-      <div class="closing-box-val" style="color:#b45309;">−${fmtCLP(cmrBilling)}</div>
-      <div class="closing-box-sub" style="color:#92400e;">${useProjectedCmr
+    <div class="closing-box closing-box--warn">
+      <div class="closing-box-label">${useProjectedCmr ? "− Facturación CMR (proyectada)" : "− Facturación CMR"}</div>
+      <div class="closing-box-val">−${fmtCLP(cmrBilling)}</div>
+      <div class="closing-box-sub">${useProjectedCmr
         ? `Cuotas proyectadas: Propio ${fmtCLP(kpis.projected_cmr_own ?? 0)} · Terc. ${fmtCLP(kpis.projected_cmr_third_party ?? 0)}`
         : `Propio ${fmtCLP(kpis.credit_spent ?? 0)} · Terc. ${fmtCLP(kpis.third_party_total ?? 0)}${ignoredCmr > 0 ? ` · Ignor. ${fmtCLP(ignoredCmr)}` : ""}${earlyPay > 0 ? ` · Antic. −${fmtCLP(earlyPay)}` : ""}`}</div>
     </div>
-    <div class="closing-box closing-box-net" style="background:${closingBalance >= 0 ? "#ecfdf5" : "#fff1f2"};border:2px solid ${closingBalance >= 0 ? "#10b981" : "#f43f5e"};">
-      <div class="closing-box-label" style="font-weight:700;color:${closingBalance >= 0 ? "#065f46" : "#9f1239"};">= Saldo Total Neto</div>
-      <div class="closing-box-val" style="font-size:22px;color:${closingBalance >= 0 ? "#047857" : "#be123c"};">${closingBalance >= 0 ? "" : "−"}${fmtCLP(Math.abs(closingBalance))}</div>
-      <div class="closing-box-sub" style="color:#64748b;">Cierre estimado de ${fmtMonth(month)}</div>
+    <div class="closing-box closing-box-net ${closingBalance >= 0 ? "closing-box--ok" : "closing-box--danger"}" style="border-width:2px;">
+      <div class="closing-box-label" style="font-weight:700;">= Saldo Total Neto</div>
+      <div class="closing-box-val" style="font-size:22px;">${closingBalance >= 0 ? "" : "−"}${fmtCLP(Math.abs(closingBalance))}</div>
+      <div class="closing-box-sub">Cierre estimado de ${fmtMonth(month)}</div>
     </div>
   `;
 
@@ -370,6 +370,7 @@ export async function loadMonthClosing(month, kpis, forecast = null) {
     const isExp = Boolean(state.dash.pendingExpanded);
     pendWrap.classList.toggle("hidden", !isExp);
     pendBtn.textContent = `📋 Gestionar pendientes (${activePayCount} pagar · ${activeRecCount} cobrar) ${isExp ? "▴" : "▾"}`;
+    pendBtn.setAttribute("aria-expanded", isExp ? "true" : "false");
   }
 
   const savProjEl = document.getElementById("savProjectedLine");
