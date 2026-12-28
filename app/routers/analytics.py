@@ -987,6 +987,13 @@ def analytics_category_matrix(
     n_closed = max(len(closed_months), 1)
     total_budget = sum(int(c["monthly_budget"]) for c in categories)
 
+    def _median_int(vals: list[int]) -> int:
+        if not vals:
+            return 0
+        s = sorted(vals)
+        mid = len(s) // 2
+        return round((s[mid - 1] + s[mid]) / 2) if len(s) % 2 == 0 else s[mid]
+
     rows_out = []
     for c in categories:
         cid = c["id"]
@@ -1012,8 +1019,9 @@ def analytics_category_matrix(
             if s_tot == 0:
                 continue
             s_closed_vals = [s_bm[m] for m in closed_months]
+            s_closed_ni_vals = [s_bm_ni[m] for m in closed_months]
             s_closed_sum = sum(s_closed_vals)
-            s_closed_ni_sum = sum(s_bm_ni[m] for m in closed_months)
+            s_closed_ni_sum = sum(s_closed_ni_vals)
             subs_out.append({
                 "subcategory_id": sid,
                 "name": sname,
@@ -1023,6 +1031,8 @@ def analytics_category_matrix(
                 "total": s_tot,
                 "avg": round(s_closed_sum / n_closed),
                 "avg_no_installments": round(s_closed_ni_sum / n_closed),
+                "median": _median_int(s_closed_vals),
+                "median_no_installments": _median_int(s_closed_ni_vals),
                 "min_month": min(s_closed_vals) if s_closed_vals else 0,
                 "max_month": max(s_closed_vals) if s_closed_vals else 0,
             })
@@ -1033,11 +1043,14 @@ def analytics_category_matrix(
             "color": c["color"],
             "budget": budget,
             "by_month": bm,
+            "by_month_no_installments": bm_no_inst,
             "by_month_credit": {m: cat_month_cred[cid].get(m, 0) for m in months},
             "by_month_debit": {m: cat_month_deb[cid].get(m, 0) for m in months},
             "total": total_cat,
             "avg": avg_cat,
             "avg_no_installments": avg_no_inst,
+            "median": _median_int(closed_vals),
+            "median_no_installments": _median_int(closed_vals_no_inst),
             "min_month": min(closed_vals) if closed_vals else 0,
             "max_month": max(closed_vals) if closed_vals else 0,
             "min_month_no_installments": min(closed_vals_no_inst) if closed_vals_no_inst else 0,
@@ -1062,11 +1075,14 @@ def analytics_category_matrix(
                 "color": "#94a3b8",
                 "budget": 0,
                 "by_month": bm_none,
+                "by_month_no_installments": bm_none_ni,
                 "by_month_credit": {m: cat_month_cred[None].get(m, 0) for m in months},
                 "by_month_debit": {m: cat_month_deb[None].get(m, 0) for m in months},
                 "total": tot_none,
                 "avg": round(sum(closed_none) / n_closed),
                 "avg_no_installments": round(sum(closed_none_ni) / n_closed),
+                "median": _median_int(closed_none),
+                "median_no_installments": _median_int(closed_none_ni),
                 "min_month": min(closed_none) if closed_none else 0,
                 "max_month": max(closed_none) if closed_none else 0,
                 "min_month_no_installments": min(closed_none_ni) if closed_none_ni else 0,
@@ -1084,6 +1100,8 @@ def analytics_category_matrix(
     closed_total_no_inst = sum(month_totals_no_inst.get(m, 0) for m in closed_months)
     avg_total = round(closed_total / n_closed) if closed_months else 0
     avg_total_no_inst = round(closed_total_no_inst / n_closed) if closed_months else 0
+    median_total = _median_int([month_totals.get(m, 0) for m in closed_months])
+    median_total_no_inst = _median_int([month_totals_no_inst.get(m, 0) for m in closed_months])
 
     return {
         "months": months,
@@ -1096,6 +1114,8 @@ def analytics_category_matrix(
         "grand_total": grand_total,
         "avg_total": avg_total,
         "avg_total_no_installments": avg_total_no_inst,
+        "median_total": median_total,
+        "median_total_no_installments": median_total_no_inst,
         "pct_vs_budget": round((avg_total / total_budget) * 100, 1) if total_budget > 0 else None,
         "pct_no_installments_vs_budget": round((avg_total_no_inst / total_budget) * 100, 1) if total_budget > 0 else None,
         "rows": rows_out,
