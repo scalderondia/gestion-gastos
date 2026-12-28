@@ -74,6 +74,7 @@ function createInitialDash() {
     avgMode: "total",
     avgActiveCats: null,
     expandedAvgCat: null,
+    historyMonths: null,
     historyCategory: "all",
     historySubcategory: "all",
     matrixView: "total",
@@ -87,6 +88,7 @@ function createInitialDash() {
 function createInitialTxFilters() {
   return {
     month: "all",
+    months: null,
     accountType: "all",
     creditCardId: "all",
     txType: "all",
@@ -179,6 +181,7 @@ export const state = {
     avgMode: "total",
     avgActiveCats: null,
     expandedAvgCat: null,
+    historyMonths: null,
     historyCategory: "all",
     historySubcategory: "all",
     matrixView: "total",

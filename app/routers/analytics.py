@@ -881,6 +881,7 @@ def analytics_category_matrix(
     titular: Literal["all", "Titular", "Adicional"] = "all",
     account_type: AccountFilter = "all",
     credit_card_id: int | None = None,
+    months: str | None = None,
     tenant_id: str | None = Depends(get_tenant_user_id),
 ):
     month_col = "t.billing_cycle" if month_mode == "billing_cycle" else "t.purchase_month"
@@ -978,12 +979,28 @@ def analytics_category_matrix(
         sub_month[cid][(sid, sname)][m] += val
         sub_month_no_inst[cid][(sid, sname)][m] += val_no_inst
 
-    months = sorted(months_set)
+    all_months = sorted(months_set)
     current_cal_month = _dt.now().strftime("%Y-%m")
-    closed_months = [m for m in months if m < current_cal_month]
-    if not closed_months:
-        closed_months = [m for m in months if m <= current_cal_month] or months
-    partial_months = [m for m in months if m >= current_cal_month and m not in closed_months]
+    all_closed_months = [m for m in all_months if m < current_cal_month]
+    if not all_closed_months:
+        all_closed_months = [m for m in all_months if m <= current_cal_month] or all_months
+    all_partial_months = [m for m in all_months if m >= current_cal_month and m not in all_closed_months]
+
+    if months is not None:
+        req_set = {
+            m.strip()
+            for m in months.split(",")
+            if len(m.strip()) == 7 and m.strip()[4] == "-" and m.strip()[:4].isdigit() and m.strip()[5:].isdigit()
+        }
+        selected_months = [m for m in all_months if m in req_set]
+        closed_months = selected_months
+        partial_months = [m for m in selected_months if m in all_partial_months]
+    else:
+        selected_months = all_months
+        closed_months = all_closed_months
+        partial_months = all_partial_months
+
+    months_list = selected_months
     n_closed = max(len(closed_months), 1)
     total_budget = sum(int(c["monthly_budget"]) for c in categories)
 
@@ -998,23 +1015,23 @@ def analytics_category_matrix(
     for c in categories:
         cid = c["id"]
         budget = int(c["monthly_budget"])
-        bm = {m: cat_month[cid].get(m, 0) for m in months}
-        bm_no_inst = {m: cat_month_no_inst[cid].get(m, 0) for m in months}
+        bm = {m: cat_month[cid].get(m, 0) for m in months_list}
+        bm_no_inst = {m: cat_month_no_inst[cid].get(m, 0) for m in months_list}
         total_cat = sum(bm.values())
         if total_cat == 0 and budget == 0:
             continue
         closed_vals = [bm[m] for m in closed_months]
         closed_vals_no_inst = [bm_no_inst[m] for m in closed_months]
-        avg_cat = round(sum(closed_vals) / n_closed)
-        avg_no_inst = round(sum(closed_vals_no_inst) / n_closed)
+        avg_cat = round(sum(closed_vals) / n_closed) if closed_months else 0
+        avg_no_inst = round(sum(closed_vals_no_inst) / n_closed) if closed_months else 0
         pct_vs = round((avg_cat / budget) * 100, 1) if budget > 0 else None
         pct_no_inst_vs = round((avg_no_inst / budget) * 100, 1) if budget > 0 else None
         subs_out = []
         for (sid, sname), s_bm_raw in sub_month.get(cid, {}).items():
-            s_bm = {m: s_bm_raw.get(m, 0) for m in months}
-            s_bm_ni = {m: sub_month_no_inst.get(cid, {}).get((sid, sname), {}).get(m, 0) for m in months}
-            s_bm_cred = {m: sub_month_cred.get(cid, {}).get((sid, sname), {}).get(m, 0) for m in months}
-            s_bm_deb = {m: sub_month_deb.get(cid, {}).get((sid, sname), {}).get(m, 0) for m in months}
+            s_bm = {m: s_bm_raw.get(m, 0) for m in months_list}
+            s_bm_ni = {m: sub_month_no_inst.get(cid, {}).get((sid, sname), {}).get(m, 0) for m in months_list}
+            s_bm_cred = {m: sub_month_cred.get(cid, {}).get((sid, sname), {}).get(m, 0) for m in months_list}
+            s_bm_deb = {m: sub_month_deb.get(cid, {}).get((sid, sname), {}).get(m, 0) for m in months_list}
             s_tot = sum(s_bm.values())
             if s_tot == 0:
                 continue
@@ -1044,8 +1061,8 @@ def analytics_category_matrix(
             "budget": budget,
             "by_month": bm,
             "by_month_no_installments": bm_no_inst,
-            "by_month_credit": {m: cat_month_cred[cid].get(m, 0) for m in months},
-            "by_month_debit": {m: cat_month_deb[cid].get(m, 0) for m in months},
+            "by_month_credit": {m: cat_month_cred[cid].get(m, 0) for m in months_list},
+            "by_month_debit": {m: cat_month_deb[cid].get(m, 0) for m in months_list},
             "total": total_cat,
             "avg": avg_cat,
             "avg_no_installments": avg_no_inst,
@@ -1063,8 +1080,8 @@ def analytics_category_matrix(
         })
 
     if None in cat_month:
-        bm_none = {m: cat_month[None].get(m, 0) for m in months}
-        bm_none_ni = {m: cat_month_no_inst[None].get(m, 0) for m in months}
+        bm_none = {m: cat_month[None].get(m, 0) for m in months_list}
+        bm_none_ni = {m: cat_month_no_inst[None].get(m, 0) for m in months_list}
         tot_none = sum(bm_none.values())
         if tot_none != 0:
             closed_none = [bm_none[m] for m in closed_months]
@@ -1076,8 +1093,8 @@ def analytics_category_matrix(
                 "budget": 0,
                 "by_month": bm_none,
                 "by_month_no_installments": bm_none_ni,
-                "by_month_credit": {m: cat_month_cred[None].get(m, 0) for m in months},
-                "by_month_debit": {m: cat_month_deb[None].get(m, 0) for m in months},
+                "by_month_credit": {m: cat_month_cred[None].get(m, 0) for m in months_list},
+                "by_month_debit": {m: cat_month_deb[None].get(m, 0) for m in months_list},
                 "total": tot_none,
                 "avg": round(sum(closed_none) / n_closed),
                 "avg_no_installments": round(sum(closed_none_ni) / n_closed),
@@ -1095,7 +1112,7 @@ def analytics_category_matrix(
             })
 
     rows_out.sort(key=lambda x: x["avg"], reverse=True)
-    grand_total = sum(month_totals.get(m, 0) for m in months)
+    grand_total = sum(month_totals.get(m, 0) for m in months_list)
     closed_total = sum(month_totals.get(m, 0) for m in closed_months)
     closed_total_no_inst = sum(month_totals_no_inst.get(m, 0) for m in closed_months)
     avg_total = round(closed_total / n_closed) if closed_months else 0
@@ -1104,12 +1121,15 @@ def analytics_category_matrix(
     median_total_no_inst = _median_int([month_totals_no_inst.get(m, 0) for m in closed_months])
 
     return {
-        "months": months,
+        "months": months_list,
+        "available_months": all_months,
+        "available_closed_months": all_closed_months,
+        "available_partial_months": all_partial_months,
         "closed_months": closed_months,
         "partial_months": partial_months,
         "current_month": current_cal_month,
         "credit_card_id": credit_card_id,
-        "month_totals": {m: month_totals.get(m, 0) for m in months},
+        "month_totals": {m: month_totals.get(m, 0) for m in months_list},
         "total_budget": total_budget,
         "grand_total": grand_total,
         "avg_total": avg_total,
