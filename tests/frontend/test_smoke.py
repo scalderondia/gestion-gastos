@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import os
 import socket
+import threading
 import time
-from pathlib import Path
+import urllib.request
 
 import pytest
 import uvicorn
-from fastapi.testclient import TestClient
 from playwright.sync_api import sync_playwright
 
 from app.main import app
@@ -22,18 +22,20 @@ def get_free_port() -> int:
 @pytest.fixture(scope="module")
 def live_server(tmp_path_factory):
     db_file = tmp_path_factory.mktemp("db") / "smoke_gastos.db"
+    env_keys = ("GASTOS_DB_PATH", "DATABASE_URL", "GASTOS_AUTH_ENABLED")
+    prev_env = {key: os.environ.get(key) for key in env_keys}
     os.environ["GASTOS_DB_PATH"] = str(db_file)
-    
+    os.environ.pop("DATABASE_URL", None)
+    os.environ.pop("GASTOS_AUTH_ENABLED", None)
+
     port = get_free_port()
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
     server = uvicorn.Server(config)
-    
-    import threading
+
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
-    
+
     # Wait for server to be responsive
-    import urllib.request
     url = f"http://127.0.0.1:{port}/"
     start_time = time.time()
     while time.time() - start_time < 10:
@@ -43,11 +45,17 @@ def live_server(tmp_path_factory):
                     break
         except Exception:
             time.sleep(0.2)
-            
-    yield url
-    
-    server.should_exit = True
-    thread.join(timeout=5)
+
+    try:
+        yield url
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+        for key, prev_val in prev_env.items():
+            if prev_val is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = prev_val
 
 
 def test_playwright_dashboard_smoke(live_server):
