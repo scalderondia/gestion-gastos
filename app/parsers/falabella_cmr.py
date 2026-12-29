@@ -11,7 +11,14 @@ from app.parsers.base import (
     StatementContext,
     extract_pdf_lines,
 )
-from app.parsers.common import has_other_bank_brand
+from app.parsers.common import (
+    has_other_bank_brand,
+    has_trailing_usd_marker,
+    is_clp_section_header,
+    is_usd_amount,
+    is_usd_section_header,
+    raise_if_usd_only,
+)
 from app.utils import (
     SPANISH_MONTHS,
     canonical_for_key,
@@ -121,10 +128,24 @@ def parse_falabella_lines(lines: list[str], metadata_text: str | None = None) ->
     raw_rows: list[tuple[str, str, str, int, int, int]] = []
     pending_lines: list[str] = []
     in_table = False
+    in_usd_section = False
+    skipped_usd_rows = 0
 
     for line in lines:
         s = " ".join(line.split()).strip()
         if not s:
+            continue
+        if is_usd_section_header(s):
+            in_usd_section = True
+            pending_lines.clear()
+            if re.search(r"^FECHA\s+DESCRIPCI[ÓO]N\b", s, re.IGNORECASE):
+                in_table = True
+            continue
+        if is_clp_section_header(s):
+            in_usd_section = False
+            pending_lines.clear()
+            if re.search(r"^FECHA\s+DESCRIPCI[ÓO]N\b", s, re.IGNORECASE):
+                in_table = True
             continue
         if re.search(r"^FECHA\s+DESCRIPCI[ÓO]N\b", s, re.IGNORECASE):
             in_table = True
@@ -134,6 +155,11 @@ def parse_falabella_lines(lines: list[str], metadata_text: str | None = None) ->
             continue
         if _is_noise_line(s):
             continue
+        if in_usd_section:
+            if DATE_RE.match(s) or TRAILING_ROW_RE.match(s):
+                skipped_usd_rows += 1
+            pending_lines.clear()
+            continue
 
         # Caso 1: La línea empieza con DD/MM/YYYY
         m_date = DATE_RE.match(s)
@@ -142,8 +168,17 @@ def parse_falabella_lines(lines: list[str], metadata_text: str | None = None) ->
             rest = s[m_date.end():].strip()
             m_full = TRAILING_ROW_RE.match(rest)
             if m_full:
-                iso_date = to_iso_date(m_date.group(1))
                 desc_raw = " ".join(m_full.group("desc").split())
+                if (
+                    has_trailing_usd_marker(desc_raw, m_full.group("monto"))
+                    or has_trailing_usd_marker(desc_raw, m_full.group("valor_cuota"))
+                    or is_usd_amount(m_full.group("monto"))
+                    or is_usd_amount(m_full.group("valor_cuota"))
+                ):
+                    skipped_usd_rows += 1
+                    pending_lines.clear()
+                    continue
+                iso_date = to_iso_date(m_date.group(1))
                 raw_rows.append((
                     iso_date,
                     desc_raw,
@@ -164,8 +199,17 @@ def parse_falabella_lines(lines: list[str], metadata_text: str | None = None) ->
                 rest = combined[m_date2.end():].strip()
                 m_full = TRAILING_ROW_RE.match(rest)
                 if m_full:
-                    iso_date = to_iso_date(m_date2.group(1))
                     desc_raw = " ".join(m_full.group("desc").split())
+                    if (
+                        has_trailing_usd_marker(desc_raw, m_full.group("monto"))
+                        or has_trailing_usd_marker(desc_raw, m_full.group("valor_cuota"))
+                        or is_usd_amount(m_full.group("monto"))
+                        or is_usd_amount(m_full.group("valor_cuota"))
+                    ):
+                        skipped_usd_rows += 1
+                        pending_lines.clear()
+                        continue
+                    iso_date = to_iso_date(m_date2.group(1))
                     raw_rows.append((
                         iso_date,
                         desc_raw,
@@ -178,6 +222,7 @@ def parse_falabella_lines(lines: list[str], metadata_text: str | None = None) ->
 
     # Omitir líneas anuladas
     raw_rows = [r for r in raw_rows if not ANULADO_PREFIX_RE.match(r[1])]
+    raise_if_usd_only(raw_rows, skipped_usd_rows, joined)
 
     if period_start and raw_rows:
         date_candidates = [r[0] for r in raw_rows if r[4] == 0] or [r[0] for r in raw_rows]
@@ -221,6 +266,7 @@ def parse_falabella_lines(lines: list[str], metadata_text: str | None = None) ->
         bank_id="falabella",
         parser_id="falabella_cmr_credit",
         account_type="credit_cmr",
+        skipped_foreign_currency_rows=skipped_usd_rows,
     )
 
 

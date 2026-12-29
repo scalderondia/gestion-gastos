@@ -12,7 +12,14 @@ from app.parsers.base import (
     StatementContext,
     extract_pdf_lines,
 )
-from app.parsers.common import has_other_bank_brand
+from app.parsers.common import (
+    has_other_bank_brand,
+    has_trailing_usd_marker,
+    is_clp_section_header,
+    is_usd_amount,
+    is_usd_section_header,
+    raise_if_usd_only,
+)
 from app.utils import (
     SPANISH_MONTHS,
     canonical_for_key,
@@ -115,6 +122,8 @@ def parse_falabella_debit_lines(
         saldo_disponible = parse_clp(m_sdisp.group(1))
 
     in_table = False
+    in_usd_section = False
+    skipped_usd_rows = 0
     raw_rows: list[tuple[str, str, int, int, int]] = []  # date, desc, monto, is_income, saldo
     pending: list[str] = []
 
@@ -122,16 +131,41 @@ def parse_falabella_debit_lines(
         s = " ".join(line.split()).strip()
         if not s:
             continue
+        if is_usd_section_header(s):
+            in_usd_section = True
+            pending.clear()
+            if re.search(r"^FECHA\s+DESCRIPCI[ÓO]N", s, re.IGNORECASE):
+                in_table = True
+            continue
+        if is_clp_section_header(s):
+            in_usd_section = False
+            pending.clear()
+            if re.search(r"^FECHA\s+DESCRIPCI[ÓO]N", s, re.IGNORECASE):
+                in_table = True
+            continue
         if re.search(r"^FECHA\s+DESCRIPCI[ÓO]N", s, re.IGNORECASE):
             in_table = True
             pending.clear()
             continue
         if not in_table or _is_noise(s):
             continue
+        if in_usd_section:
+            if DATE_RE.match(s) or ROW_RE.match(s):
+                skipped_usd_rows += 1
+            pending.clear()
+            continue
 
         m = ROW_RE.match(s)
         if m:
             date_str, desc, cargo_str, abono_str, saldo_str = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
+            if (
+                has_trailing_usd_marker(desc, cargo_str)
+                or has_trailing_usd_marker(desc, abono_str)
+                or any(is_usd_amount(v) for v in (cargo_str, abono_str, saldo_str))
+            ):
+                skipped_usd_rows += 1
+                pending.clear()
+                continue
             iso = to_iso_date(date_str)
             is_income = 1 if abono_str and abono_str != "-" else 0
             monto = abs(parse_clp(abono_str if is_income else cargo_str))
@@ -146,11 +180,21 @@ def parse_falabella_debit_lines(
                 m2 = ROW_RE.match(combined)
                 if m2:
                     date_str, desc, cargo_str, abono_str, saldo_str = m2.group(1), m2.group(2), m2.group(3), m2.group(4), m2.group(5)
+                    if (
+                        has_trailing_usd_marker(desc, cargo_str)
+                        or has_trailing_usd_marker(desc, abono_str)
+                        or any(is_usd_amount(v) for v in (cargo_str, abono_str, saldo_str))
+                    ):
+                        skipped_usd_rows += 1
+                        pending.clear()
+                        continue
                     iso = to_iso_date(date_str)
                     is_income = 1 if abono_str and abono_str != "-" else 0
                     monto = abs(parse_clp(abono_str if is_income else cargo_str))
                     raw_rows.append((iso, clean_description(desc), monto, is_income, parse_clp(saldo_str)))
                     pending.clear()
+
+    raise_if_usd_only(raw_rows, skipped_usd_rows, header_text)
 
     if saldo_disponible is None and raw_rows:
         saldo_disponible = raw_rows[0][4]
@@ -191,6 +235,7 @@ def parse_falabella_debit_lines(
         bank_id="falabella",
         parser_id="falabella_debit_checking",
         account_type="debit_checking",
+        skipped_foreign_currency_rows=skipped_usd_rows,
     )
 
 
