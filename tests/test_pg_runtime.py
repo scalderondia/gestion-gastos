@@ -201,3 +201,293 @@ def test_pg_multi_tenant_isolation_and_anti_idor(pg_app_client):
     # Anti-IDOR checks
     assert client.patch(f"/api/credit-cards/{card_a_id}", json={"name": "Hacked"}, headers=h_b).status_code == 404
     assert client.patch(f"/api/transactions/{tx_a_id}", json={"comment": "Hacked"}, headers=h_b).status_code == 404
+
+
+# ---------------- Unit tests for app/pg.py & app/db_runtime.py (no live PG required) ----------------
+
+
+def test_pg_get_database_url_normalization_and_blank(monkeypatch):
+    from app.pg import get_database_url
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert get_database_url() is None
+
+    monkeypatch.setenv("DATABASE_URL", "   ")
+    assert get_database_url() is None
+
+    monkeypatch.setenv("DATABASE_URL", "  postgres://user:pass@localhost:5432/gastos  ")
+    assert get_database_url() == "postgresql+psycopg://user:pass@localhost:5432/gastos"
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://user:pass@localhost:5432/gastos")
+    assert get_database_url() == "postgresql+psycopg://user:pass@localhost:5432/gastos"
+
+
+def test_pg_get_engine_creation_recreation_and_dispose(monkeypatch):
+    import app.pg as pg_mod
+
+    pg_mod.dispose_engine()
+    created: list[str] = []
+
+    class FakeEngine:
+        def __init__(self, url: str):
+            self.url = url
+            self.disposed = False
+
+        def dispose(self):
+            self.disposed = True
+
+    def fake_create_engine(url, **kwargs):
+        created.append(url)
+        return FakeEngine(url)
+
+    monkeypatch.setattr("sqlalchemy.create_engine", fake_create_engine)
+    monkeypatch.setenv("DATABASE_URL", "postgres://u:p@h/db1")
+    e1 = pg_mod.get_engine()
+    assert isinstance(e1, FakeEngine)
+    assert e1.url == "postgresql+psycopg://u:p@h/db1"
+    assert pg_mod.get_engine() is e1
+    assert len(created) == 1
+
+    # Changing DATABASE_URL disposes old engine and creates a new one
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@h/db2")
+    e2 = pg_mod.get_engine()
+    assert e1.disposed is True
+    assert e2 is not e1
+    assert e2.url == "postgresql+psycopg://u:p@h/db2"
+
+    pg_mod.dispose_engine()
+    assert e2.disposed is True
+    assert pg_mod._engine is None
+    assert pg_mod._engine_url is None
+
+
+def test_pg_conn_uses_get_engine_and_propagates_exceptions(monkeypatch):
+    import app.pg as pg_mod
+
+    events: list[str] = []
+
+    class FakeBeginCtx:
+        def __enter__(self):
+            events.append("begin_enter")
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            events.append("rollback" if exc_type else "commit")
+            return False
+
+    class FakeConn:
+        def begin(self):
+            return FakeBeginCtx()
+
+        def execute(self, stmt, params=None):
+            events.append(f"exec:{stmt}:{params}")
+
+    class FakeConnectCtx:
+        def __enter__(self):
+            return FakeConn()
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    class FakeEngine:
+        def connect(self):
+            return FakeConnectCtx()
+
+    monkeypatch.setattr(pg_mod, "get_engine", lambda: FakeEngine())
+
+    uid = str(uuid.uuid4())
+    with pytest.raises(RuntimeError, match="boom"):
+        with pg_mod.pg_conn(uid) as conn:
+            assert conn is not None
+            raise RuntimeError("boom")
+
+    assert "begin_enter" in events
+    assert "rollback" in events
+    assert any("set_config" in e for e in events)
+
+
+def test_check_pg_health_paths(monkeypatch):
+    import app.pg as pg_mod
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert pg_mod.check_pg_health() is False
+
+    class OkConn:
+        def execute(self, stmt):
+            return 1
+
+    class OkCtx:
+        def __enter__(self):
+            return OkConn()
+
+        def __exit__(self, *a):
+            return False
+
+    class OkEngine:
+        def connect(self):
+            return OkCtx()
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@h/db")
+    monkeypatch.setattr(pg_mod, "get_engine", lambda: OkEngine())
+    assert pg_mod.check_pg_health() is True
+
+    class FailEngine:
+        def connect(self):
+            raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(pg_mod, "get_engine", lambda: FailEngine())
+    assert pg_mod.check_pg_health() is False
+
+
+def test_translate_qmark_sql_none_mapping_empty_and_mismatch():
+    from app.db_runtime import _translate_qmark_sql
+
+    sql_no_params, p_none = _translate_qmark_sql("SELECT 1", None)
+    assert sql_no_params == "SELECT 1"
+    assert p_none == {}
+
+    sql_map, p_map = _translate_qmark_sql("SELECT * FROM t WHERE id = :id", {"id": 7})
+    assert sql_map == "SELECT * FROM t WHERE id = :id"
+    assert p_map == {"id": 7}
+
+    sql_empty, p_empty = _translate_qmark_sql("SELECT 1", ())
+    assert sql_empty == "SELECT 1"
+    assert p_empty == {}
+
+    with pytest.raises(IndexError):
+        _translate_qmark_sql("SELECT * FROM t WHERE a = ? AND b = ?", (1,))
+
+
+def test_compat_row_len_contains_repr_and_errors():
+    from app.db_runtime import CompatRow
+
+    row = CompatRow({"a": 10, "b": "hola"})
+    assert len(row) == 2
+    assert "a" in row
+    assert "missing" not in row
+    assert "CompatRow" in repr(row)
+    with pytest.raises(KeyError):
+        _ = row["missing"]
+    with pytest.raises(IndexError):
+        _ = row[5]
+
+
+def test_compat_result_and_connection_sqlite_and_pg(tmp_path, monkeypatch):
+    import sqlite3
+    from app.db_runtime import CompatConnection, CompatResult, CompatRow
+
+    # SQLite real connection
+    db_file = tmp_path / "compat.db"
+    raw = sqlite3.connect(db_file)
+    raw.row_factory = sqlite3.Row
+    cc = CompatConnection(raw, is_postgres=False)
+    cc.execute("CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")
+    new_id = cc.insert_returning_id("INSERT INTO items (name) VALUES (?)", ("uno",))
+    assert new_id == 1
+    res = cc.execute("SELECT id, name FROM items WHERE id = ?", (new_id,))
+    row = res.fetchone()
+    assert row["name"] == "uno"
+    assert cc.execute("SELECT id, name FROM items WHERE id = ?", (999,)).fetchone() is None
+    assert len(cc.execute("SELECT id, name FROM items").fetchall()) == 1
+    cc.commit()
+    raw.close()
+
+    # Mocked PG connection for CompatResult and insert_returning_id
+    executed_sql: list[tuple[str, dict]] = []
+
+    class FakePgResult:
+        def __init__(self, scalar_val=99, rowcount=1):
+            self._scalar = scalar_val
+            self.rowcount = rowcount
+
+        def mappings(self):
+            return self
+
+        def fetchone(self):
+            return {"id": self._scalar} if self._scalar is not None else None
+
+        def fetchall(self):
+            return [{"id": self._scalar}] if self._scalar is not None else []
+
+    class FakePgConn:
+        def execute(self, stmt, params=None):
+            executed_sql.append((str(stmt), params or {}))
+            return FakePgResult()
+
+    pg_cc = CompatConnection(FakePgConn(), is_postgres=True)
+    id1 = pg_cc.insert_returning_id("INSERT INTO items (name) VALUES (?);", ("dos",))
+    assert id1 == 99
+    assert executed_sql[-1][0].endswith("RETURNING id")
+    assert ";" not in executed_sql[-1][0]
+
+    id2 = pg_cc.insert_returning_id("INSERT INTO items (name) VALUES (?) RETURNING id", ("tres",))
+    assert id2 == 99
+    assert executed_sql[-1][0].count("RETURNING") == 1
+
+    # CompatResult with rowcount=None and empty fetch
+    empty_res = CompatResult(FakePgResult(scalar_val=None, rowcount=None))
+    assert empty_res.rowcount == 0
+    assert empty_res.fetchone() is None
+    assert empty_res.fetchall() == []
+
+
+def test_runtime_config_tenant_and_helpers(monkeypatch, tmp_path):
+    from app.auth import AuthUser
+    from app.db_runtime import (
+        get_tenant_user_id,
+        runtime_conn,
+        set_pg_tenant,
+        system_conn,
+        validate_runtime_config,
+    )
+
+    # validate_runtime_config success paths
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("GASTOS_AUTH_ENABLED", "0")
+    validate_runtime_config()
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@h/db")
+    monkeypatch.setenv("GASTOS_AUTH_ENABLED", "1")
+    validate_runtime_config()
+
+    # get_tenant_user_id
+    assert get_tenant_user_id(AuthUser(id="u-1", email="a@b.com", display_name="A")) == "u-1"
+    with pytest.raises(HTTPException) as exc:
+        get_tenant_user_id(None)
+    assert exc.value.status_code == 401
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert get_tenant_user_id(None) is None
+
+    # SQLite runtime_conn & system_conn
+    db_path = tmp_path / "rt.db"
+    monkeypatch.setenv("GASTOS_DB_PATH", str(db_path))
+    with runtime_conn(None) as c:
+        assert c.is_postgres is False
+        c.execute("CREATE TABLE t (x INTEGER)")
+    with system_conn() as c:
+        assert c.is_postgres is False
+        assert c.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 0
+
+    # set_pg_tenant
+    class DummyPg:
+        def __init__(self):
+            self.calls = []
+
+        def execute(self, stmt, params=None):
+            self.calls.append((str(stmt), params))
+
+    import app.db_runtime as dr_mod
+
+    dummy = DummyPg()
+    pg_wrap = dr_mod.CompatConnection(dummy, is_postgres=True)
+    valid_uid = str(uuid.uuid4())
+    set_pg_tenant(pg_wrap, valid_uid)
+    assert dummy.calls[0][1] == {"p0": valid_uid}
+
+    with pytest.raises(ValueError):
+        set_pg_tenant(pg_wrap, "not-a-uuid")
+
+    sqlite_wrap = dr_mod.CompatConnection(dummy, is_postgres=False)
+    set_pg_tenant(sqlite_wrap, "not-a-uuid")  # no-op in SQLite
+
