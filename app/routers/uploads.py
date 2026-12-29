@@ -631,7 +631,7 @@ async def upload_pdf(
                 if tx.cuotas_pendientes >= 1:
                     existing = conn.execute(
                         f"""
-                        SELECT id, cuotas_pendientes, billing_cycle FROM transactions
+                        SELECT id, cuotas_pendientes, billing_cycle, categorized_by FROM transactions
                         WHERE account_type = 'credit_cmr'
                           AND {conn.null_safe_eq_sql("credit_card_id")}
                           AND billing_cycle = ?

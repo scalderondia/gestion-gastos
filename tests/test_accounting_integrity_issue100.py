@@ -479,3 +479,64 @@ def test_split_vs_reconciliation_guards_and_unsplit_cleanup(client: TestClient):
         },
     )
     assert split_confirmed.status_code == 409
+
+
+def test_reupload_split_installment_propagates_cuotas_and_upload_id_to_children(
+    client: TestClient,
+):
+    card_resp = client.post(
+        "/api/credit-cards",
+        json={"name": "CMR Principal", "bank": "Falabella", "last4": "1111", "credit_limit": 1_000_000},
+    )
+    assert card_resp.status_code in (200, 201)
+    card_id = card_resp.json()["id"]
+
+    _upload_cmr(client, CMR_INST_LINES, credit_card_id=card_id)
+
+    txs = client.get("/api/transactions", params={"month": "all", "limit": 50}).json()["items"]
+    inst_tx = next(t for t in txs if "FALABELLA" in t["description_clean"])
+    cat_id = _get_category_id(client)
+
+    split_resp = client.post(
+        f"/api/transactions/{inst_tx['id']}/split",
+        json={
+            "parts": [
+                {"description": "Parte propia", "amount": 15000, "tx_type": "gasto", "category_id": cat_id},
+                {"description": "Parte terceros", "amount": 10000, "tx_type": "terceros", "third_party_name": "Ana"},
+            ]
+        },
+    )
+    assert split_resp.status_code == 200, split_resp.text
+    child_ids = [c["id"] for c in split_resp.json()["children"]]
+    assert len(child_ids) == 2
+
+    # Re-subir cartola en el mismo billing_cycle donde cuotas_pendientes baja de 4 a 3
+    updated_lines = [
+        line.replace("$100.000 4 $25.000", "$100.000 3 $25.000")
+        for line in CMR_INST_LINES
+    ]
+    second_upload_id = _upload_cmr(client, updated_lines, credit_card_id=card_id)
+
+    with get_conn(_db_path()) as conn:
+        parent_row = conn.execute(
+            "SELECT cuotas_pendientes, upload_id, categorized_by FROM transactions WHERE id = ?",
+            (inst_tx["id"],),
+        ).fetchone()
+        assert parent_row["categorized_by"] == "split_parent"
+        assert parent_row["cuotas_pendientes"] == 3
+        assert parent_row["upload_id"] == second_upload_id
+
+        child_rows = conn.execute(
+            "SELECT id, cuotas_pendientes, upload_id FROM transactions WHERE parent_tx_id = ? ORDER BY id",
+            (inst_tx["id"],),
+        ).fetchall()
+        assert len(child_rows) == 2
+        for child in child_rows:
+            assert child["cuotas_pendientes"] == 3
+            assert child["upload_id"] == second_upload_id
+
+    summary = client.get("/api/analytics/summary", params={"month": "2026-11"}).json()
+    card_row = next(c for c in summary["credit_cards_breakdown"] if c["credit_card_id"] == card_id)
+    assert card_row["own_installments_debt"] == 45000
+    assert card_row["third_party_installments_debt"] == 30000
+    assert card_row["used_limit"] == 95000
