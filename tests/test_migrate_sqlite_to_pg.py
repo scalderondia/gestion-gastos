@@ -877,3 +877,203 @@ def test_migrate_config_errors_and_cli_exit_codes(tmp_path, monkeypatch, capsys)
     assert rc_unexp == 1
     assert "Unexpected migration error" in capsys.readouterr().err
 
+
+def _create_sqlite_with_splits_r2_receipts(db_path: Path, id_offset: int = 0) -> None:
+    """Create a populated SQLite DB with split transactions, R2 upload metadata, and receipts."""
+    _create_populated_sqlite(db_path, id_offset=id_offset)
+    with get_conn(db_path) as conn:
+        parent_row = conn.execute(
+            "SELECT id, category_id, subcategory_id, upload_id, credit_card_id FROM transactions WHERE dedup_key = 'dedup-1'"
+        ).fetchone()
+        parent_id = parent_row[0]
+        cat_id = parent_row[1]
+        sub_id = parent_row[2]
+        upload_id = parent_row[3]
+        card_id = parent_row[4]
+
+        # Populate R2 metadata on existing upload
+        conn.execute(
+            """
+            UPDATE uploads
+            SET storage_key = 'uploads/u1/cmr_2026_02.pdf',
+                storage_bucket = 'gastos-bucket',
+                file_size_bytes = 123456,
+                file_sha256 = 'deadbeefcafebabe',
+                content_type = 'application/pdf'
+            WHERE id = ?
+            """,
+            (upload_id,),
+        )
+
+        # Insert split child transaction with parent_tx_id
+        child_id = 60 + id_offset if id_offset else None
+        if child_id:
+            conn.execute(
+                "INSERT INTO transactions (id, dedup_key, occurrence_index, account_type, purchase_date, purchase_month, billing_cycle, "
+                "description_raw, description_clean, titular_adicional, monto, saldo, is_income, cuotas_pendientes, valor_cuota, tx_type, "
+                "category_id, subcategory_id, third_party_name, notes, exclude_from_summary, categorized_by, rule_id, upload_id, credit_card_id, parent_tx_id, created_at, updated_at) "
+                "VALUES (?, 'dedup-1-split-1', 1, 'credit_cmr', '2026-02-15', '2026-02', '2026-02', "
+                "'JUMBO COSTANERA', 'Jumbo Costanera (Split)', 'Titular', 15000, NULL, 0, 1, 15000, 'gasto', "
+                "?, ?, NULL, 'Parte split', 0, 'manual', NULL, ?, ?, ?, '2026-02-15 18:05:00', '2026-02-15 18:05:00')",
+                (child_id, cat_id, sub_id, upload_id, card_id, parent_id),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO transactions (dedup_key, occurrence_index, account_type, purchase_date, purchase_month, billing_cycle, "
+                "description_raw, description_clean, titular_adicional, monto, saldo, is_income, cuotas_pendientes, valor_cuota, tx_type, "
+                "category_id, subcategory_id, third_party_name, notes, exclude_from_summary, categorized_by, rule_id, upload_id, credit_card_id, parent_tx_id, created_at, updated_at) "
+                "VALUES ('dedup-1-split-1', 1, 'credit_cmr', '2026-02-15', '2026-02', '2026-02', "
+                "'JUMBO COSTANERA', 'Jumbo Costanera (Split)', 'Titular', 15000, NULL, 0, 1, 15000, 'gasto', "
+                "?, ?, NULL, 'Parte split', 0, 'manual', NULL, ?, ?, ?, '2026-02-15 18:05:00', '2026-02-15 18:05:00')",
+                (cat_id, sub_id, upload_id, card_id, parent_id),
+            )
+
+        # Insert receipts: one linked to parent_id, one unlinked (transaction_id IS NULL)
+        r1_id = 70 + id_offset if id_offset else None
+        r2_id = 71 + id_offset if id_offset else None
+        if r1_id:
+            conn.execute(
+                "INSERT INTO receipts (id, transaction_id, filename, content_type, file_size_bytes, file_sha256, storage_key, storage_bucket, notes, uploaded_at) "
+                "VALUES (?, ?, 'boleta_jumbo.jpg', 'image/jpeg', 54321, 'abc123', 'receipts/u1/boleta_jumbo.jpg', 'gastos-bucket', 'Boleta supermercado', '2026-02-15 19:00:00')",
+                (r1_id, parent_id),
+            )
+            conn.execute(
+                "INSERT INTO receipts (id, transaction_id, filename, content_type, file_size_bytes, file_sha256, storage_key, storage_bucket, notes, uploaded_at) "
+                "VALUES (?, NULL, 'sin_tx.pdf', 'application/pdf', 9876, 'def456', 'receipts/u1/sin_tx.pdf', 'gastos-bucket', NULL, '2026-02-16 10:00:00')",
+                (r2_id,),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO receipts (transaction_id, filename, content_type, file_size_bytes, file_sha256, storage_key, storage_bucket, notes, uploaded_at) "
+                "VALUES (?, 'boleta_jumbo.jpg', 'image/jpeg', 54321, 'abc123', 'receipts/u1/boleta_jumbo.jpg', 'gastos-bucket', 'Boleta supermercado', '2026-02-15 19:00:00')",
+                (parent_id,),
+            )
+            conn.execute(
+                "INSERT INTO receipts (transaction_id, filename, content_type, file_size_bytes, file_sha256, storage_key, storage_bucket, notes, uploaded_at) "
+                "VALUES (NULL, 'sin_tx.pdf', 'application/pdf', 9876, 'def456', 'receipts/u1/sin_tx.pdf', 'gastos-bucket', NULL, '2026-02-16 10:00:00')"
+            )
+
+
+def test_splits_r2_and_receipts_snapshot_and_digest(tmp_path):
+    from app.migrate_sqlite_to_pg import TABLES, compute_snapshot_summary, extract_sqlite_snapshot
+
+    assert "receipts" in TABLES
+
+    db_a = tmp_path / "split_a.db"
+    db_b = tmp_path / "split_b.db"
+    _create_sqlite_with_splits_r2_receipts(db_a, id_offset=10)
+    _create_sqlite_with_splits_r2_receipts(db_b, id_offset=500)
+
+    snap_a = extract_sqlite_snapshot(db_a)
+    snap_b = extract_sqlite_snapshot(db_b)
+
+    split_tx = [t for t in snap_a.tables["transactions"] if t["dedup_key"] == "dedup-1-split-1"][0]
+    parent_tx = [t for t in snap_a.tables["transactions"] if t["dedup_key"] == "dedup-1"][0]
+    assert split_tx["parent_tx_id"] == parent_tx["id"]
+
+    up = snap_a.tables["uploads"][0]
+    assert up["storage_key"] == "uploads/u1/cmr_2026_02.pdf"
+    assert up["storage_bucket"] == "gastos-bucket"
+    assert up["file_size_bytes"] == 123456
+    assert up["file_sha256"] == "deadbeefcafebabe"
+    assert up["content_type"] == "application/pdf"
+
+    assert len(snap_a.tables["receipts"]) == 2
+    sum_a = compute_snapshot_summary(snap_a)
+    sum_b = compute_snapshot_summary(snap_b)
+    assert sum_a.counts["receipts"] == 2
+    assert sum_a == sum_b
+
+    # Mutate R2 metadata on uploads -> uploads digest must change
+    with get_conn(db_b) as conn:
+        conn.execute("UPDATE uploads SET file_size_bytes = 999999")
+    sum_b_r2 = compute_snapshot_summary(extract_sqlite_snapshot(db_b))
+    assert sum_a.digests["uploads"] != sum_b_r2.digests["uploads"]
+
+    # Mutate receipt notes -> receipts digest must change
+    with get_conn(db_b) as conn:
+        conn.execute("UPDATE receipts SET notes = 'Modificada' WHERE filename = 'boleta_jumbo.jpg'")
+    sum_b_rec = compute_snapshot_summary(extract_sqlite_snapshot(db_b))
+    assert sum_a.digests["receipts"] != sum_b_rec.digests["receipts"]
+
+
+def test_fk_validation_splits_and_receipts(tmp_path):
+    from app.migrate_sqlite_to_pg import ForeignKeyIntegrityError, extract_sqlite_snapshot
+
+    # 1) Dangling parent_tx_id
+    db1 = tmp_path / "dangling_parent.db"
+    _create_sqlite_with_splits_r2_receipts(db1)
+    raw = sqlite3.connect(str(db1))
+    raw.execute("PRAGMA foreign_keys = OFF;")
+    raw.execute("UPDATE transactions SET parent_tx_id = 999999 WHERE dedup_key = 'dedup-1-split-1'")
+    raw.commit()
+    raw.close()
+
+    with pytest.raises(ForeignKeyIntegrityError, match="parent_tx_id"):
+        extract_sqlite_snapshot(db1, nullify_orphans=False)
+
+    snap1 = extract_sqlite_snapshot(db1, nullify_orphans=True)
+    split_tx = [t for t in snap1.tables["transactions"] if t["dedup_key"] == "dedup-1-split-1"][0]
+    assert split_tx["parent_tx_id"] is None
+
+    # 2) Self-referencing parent_tx_id == id
+    db2 = tmp_path / "self_parent.db"
+    _create_sqlite_with_splits_r2_receipts(db2)
+    raw = sqlite3.connect(str(db2))
+    raw.execute("PRAGMA foreign_keys = OFF;")
+    raw.execute("UPDATE transactions SET parent_tx_id = id WHERE dedup_key = 'dedup-1-split-1'")
+    raw.commit()
+    raw.close()
+
+    with pytest.raises(ForeignKeyIntegrityError, match="parent_tx_id"):
+        extract_sqlite_snapshot(db2, nullify_orphans=False)
+
+    snap2 = extract_sqlite_snapshot(db2, nullify_orphans=True)
+    split_tx2 = [t for t in snap2.tables["transactions"] if t["dedup_key"] == "dedup-1-split-1"][0]
+    assert split_tx2["parent_tx_id"] is None
+
+    # 3) Dangling receipts.transaction_id
+    db3 = tmp_path / "dangling_receipt.db"
+    _create_sqlite_with_splits_r2_receipts(db3)
+    raw = sqlite3.connect(str(db3))
+    raw.execute("PRAGMA foreign_keys = OFF;")
+    raw.execute("UPDATE receipts SET transaction_id = 999999 WHERE filename = 'boleta_jumbo.jpg'")
+    raw.commit()
+    raw.close()
+
+    with pytest.raises(ForeignKeyIntegrityError, match="receipts.transaction_id"):
+        extract_sqlite_snapshot(db3, nullify_orphans=False)
+
+    snap3 = extract_sqlite_snapshot(db3, nullify_orphans=True)
+    rec = [r for r in snap3.tables["receipts"] if r["filename"] == "boleta_jumbo.jpg"][0]
+    assert rec["transaction_id"] is None
+
+
+def test_remap_receipts_and_two_pass_splits():
+    from app.migrate_sqlite_to_pg import _convert_row, _remap_row
+
+    rec_raw = {
+        "id": 5,
+        "transaction_id": 100,
+        "filename": "boleta.jpg",
+        "content_type": "image/jpeg",
+        "file_size_bytes": 1024,
+        "file_sha256": "abc",
+        "storage_key": "receipts/u/boleta.jpg",
+        "storage_bucket": "bucket",
+        "notes": "nota",
+        "uploaded_at": "2026-02-01 12:00:00",
+    }
+    rec_conv = _convert_row("receipts", rec_raw)
+    remapped_rec = _remap_row(
+        "receipts",
+        rec_conv,
+        "u-1",
+        {"transactions": {100: 900}},
+        preserve_ids=False,
+    )
+    assert "id" not in remapped_rec
+    assert remapped_rec["transaction_id"] == 900
+    assert remapped_rec["user_id"] == "u-1"
+
+

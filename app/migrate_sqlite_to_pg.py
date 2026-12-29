@@ -35,6 +35,7 @@ from sqlalchemy import (
     insert,
     select,
     text,
+    update,
 )
 from sqlalchemy.pool import NullPool
 
@@ -56,6 +57,7 @@ TABLES: tuple[str, ...] = (
     "credit_cards",
     "uploads",
     "transactions",
+    "receipts",
     "transaction_reconciliations",
     "app_settings",
     "fixed_expenses",
@@ -72,6 +74,7 @@ ID_TABLES: tuple[str, ...] = (
     "credit_cards",
     "uploads",
     "transactions",
+    "receipts",
     "transaction_reconciliations",
     "fixed_expenses",
     "pending_items",
@@ -85,6 +88,7 @@ _CANONICAL_ORDER_BY: dict[str, str] = {
     "credit_cards": "id ASC",
     "uploads": "id ASC",
     "transactions": "id ASC",
+    "receipts": "id ASC",
     "transaction_reconciliations": "id ASC",
     "app_settings": "key ASC",
     "fixed_expenses": "id ASC",
@@ -93,6 +97,20 @@ _CANONICAL_ORDER_BY: dict[str, str] = {
     "monthly_category_budgets": "month ASC, category_id ASC",
     "net_worth_snapshots": "id ASC",
 }
+
+_OPTIONAL_PG_TABLES: tuple[str, ...] = (
+    "receipts",
+    "transaction_reconciliations",
+    "net_worth_snapshots",
+)
+
+_R2_UPLOAD_COLS: tuple[str, ...] = (
+    "storage_key",
+    "storage_bucket",
+    "file_size_bytes",
+    "file_sha256",
+    "content_type",
+)
 
 
 # ---------------- Exceptions ----------------
@@ -206,6 +224,11 @@ uploads_tbl = Table(
     Column("inserted_rows", Integer, nullable=False),
     Column("updated_rows", Integer, nullable=False),
     Column("skipped_rows", Integer, nullable=False),
+    Column("storage_key", Text, nullable=True),
+    Column("storage_bucket", Text, nullable=True),
+    Column("file_size_bytes", BigInteger, nullable=True),
+    Column("file_sha256", Text, nullable=True),
+    Column("content_type", Text, nullable=True),
     Column("uploaded_at", DateTime(timezone=True), nullable=False),
 )
 
@@ -241,6 +264,22 @@ transactions_tbl = Table(
     Column("parent_tx_id", BigInteger, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+receipts_tbl = Table(
+    "receipts",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("user_id", Uuid(as_uuid=True), nullable=False),
+    Column("transaction_id", BigInteger, nullable=True),
+    Column("filename", Text, nullable=False),
+    Column("content_type", Text, nullable=False),
+    Column("file_size_bytes", BigInteger, nullable=False),
+    Column("file_sha256", Text, nullable=False),
+    Column("storage_key", Text, nullable=False),
+    Column("storage_bucket", Text, nullable=False),
+    Column("notes", Text, nullable=True),
+    Column("uploaded_at", DateTime(timezone=True), nullable=False),
 )
 
 app_settings_tbl = Table(
@@ -347,6 +386,7 @@ TABLE_MAP: dict[str, Table] = {
     "credit_cards": credit_cards_tbl,
     "uploads": uploads_tbl,
     "transactions": transactions_tbl,
+    "receipts": receipts_tbl,
     "transaction_reconciliations": transaction_reconciliations_tbl,
     "app_settings": app_settings_tbl,
     "fixed_expenses": fixed_expenses_tbl,
@@ -673,6 +713,11 @@ def _convert_row(table: str, row: dict[str, Any]) -> dict[str, Any]:
             "inserted_rows": i32("inserted_rows"),
             "updated_rows": i32("updated_rows"),
             "skipped_rows": i32("skipped_rows"),
+            "storage_key": txt("storage_key", nullable=True),
+            "storage_bucket": txt("storage_bucket", nullable=True),
+            "file_size_bytes": i64("file_size_bytes", nullable=True),
+            "file_sha256": txt("file_sha256", nullable=True),
+            "content_type": txt("content_type", nullable=True),
             "uploaded_at": dt_ts("uploaded_at"),
         }
     if table == "transactions":
@@ -702,8 +747,22 @@ def _convert_row(table: str, row: dict[str, Any]) -> dict[str, Any]:
             "rule_id": i64("rule_id", nullable=True),
             "upload_id": i64("upload_id", nullable=True),
             "credit_card_id": i64("credit_card_id", nullable=True),
+            "parent_tx_id": i64("parent_tx_id", nullable=True),
             "created_at": dt_ts("created_at"),
             "updated_at": dt_ts("updated_at"),
+        }
+    if table == "receipts":
+        return {
+            "id": i64("id"),
+            "transaction_id": i64("transaction_id", nullable=True),
+            "filename": txt("filename"),
+            "content_type": txt("content_type"),
+            "file_size_bytes": i64("file_size_bytes"),
+            "file_sha256": txt("file_sha256"),
+            "storage_key": txt("storage_key"),
+            "storage_bucket": txt("storage_bucket"),
+            "notes": txt("notes", nullable=True),
+            "uploaded_at": dt_ts("uploaded_at"),
         }
     if table == "transaction_reconciliations":
         return {
@@ -872,20 +931,25 @@ def _validate_and_fix_fks(
         ("transactions", "rule_id", "rules"),
         ("transactions", "upload_id", "uploads"),
         ("transactions", "credit_card_id", "credit_cards"),
+        ("transactions", "parent_tx_id", "transactions"),
+        ("receipts", "transaction_id", "transactions"),
     ]
     nullified = 0
     for table, fk_col, parent_table in nullable_fk_specs:
         valid_ids = id_sets[parent_table]
-        for row in tables[table]:
-            val = row[fk_col]
-            if val is not None and val not in valid_ids:
+        for row in tables.get(table, ()):
+            val = row.get(fk_col)
+            is_self_ref = table == "transactions" and fk_col == "parent_tx_id" and val == row["id"]
+            if val is not None and (val not in valid_ids or is_self_ref):
+                reason = "Self-referencing" if is_self_ref else "Dangling"
                 if not nullify_orphans:
                     raise ForeignKeyIntegrityError(
-                        f"Dangling FK in {table}.{fk_col}={val} (row={row['id']}). "
+                        f"{reason} FK in {table}.{fk_col}={val} (row={row['id']}). "
                         "Pass --nullify-orphans to coerce dangling nullable FKs to NULL."
                     )
                 logger.warning(
-                    "Nullifying dangling FK %s.%s=%s on row %s",
+                    "Nullifying %s FK %s.%s=%s on row %s",
+                    reason.lower(),
                     table,
                     fk_col,
                     val,
@@ -950,6 +1014,7 @@ def _compute_summary_from_tables(tables: dict[str, list[dict[str, Any]]]) -> Mig
         for r in tables["subcategories"]
     }
     card_name_by_id = {r["id"]: r["name"] for r in tables["credit_cards"]}
+    tx_dedup_by_id = {r["id"]: r["dedup_key"] for r in tables["transactions"]}
     rule_canon_by_id = {
         r["id"]: {
             "pattern": r["pattern"],
@@ -982,6 +1047,11 @@ def _compute_summary_from_tables(tables: dict[str, list[dict[str, Any]]]) -> Mig
             "inserted_rows": r["inserted_rows"],
             "updated_rows": r["updated_rows"],
             "skipped_rows": r["skipped_rows"],
+            "storage_key": r["storage_key"],
+            "storage_bucket": r["storage_bucket"],
+            "file_size_bytes": r["file_size_bytes"],
+            "file_sha256": r["file_sha256"],
+            "content_type": r["content_type"],
             "uploaded_at": _fmt_ts(r["uploaded_at"]),
         }
         for r in tables["uploads"]
@@ -1046,10 +1116,27 @@ def _compute_summary_from_tables(tables: dict[str, list[dict[str, Any]]]) -> Mig
                 "rule": rule_canon_by_id.get(r["rule_id"]) if r["rule_id"] is not None else None,
                 "upload": upload_canon_by_id.get(r["upload_id"]) if r["upload_id"] is not None else None,
                 "credit_card": card_name_by_id.get(r["credit_card_id"]) if r["credit_card_id"] is not None else None,
+                "parent_dedup_key": tx_dedup_by_id.get(r["parent_tx_id"]) if r["parent_tx_id"] is not None else None,
                 "created_at": _fmt_ts(r["created_at"]),
                 "updated_at": _fmt_ts(r["updated_at"]),
             }
             for r in tables["transactions"]
+        ],
+        "receipts": [
+            {
+                "transaction_dedup_key": (
+                    tx_dedup_by_id.get(r["transaction_id"]) if r["transaction_id"] is not None else None
+                ),
+                "filename": r["filename"],
+                "content_type": r["content_type"],
+                "file_size_bytes": r["file_size_bytes"],
+                "file_sha256": r["file_sha256"],
+                "storage_key": r["storage_key"],
+                "storage_bucket": r["storage_bucket"],
+                "notes": r["notes"],
+                "uploaded_at": _fmt_ts(r["uploaded_at"]),
+            }
+            for r in tables.get("receipts", ())
         ],
         "app_settings": [
             {"key": r["key"], "value": r["value"]}
@@ -1093,14 +1180,8 @@ def _compute_summary_from_tables(tables: dict[str, list[dict[str, Any]]]) -> Mig
         ],
         "transaction_reconciliations": [
             {
-                "source_dedup_key": next(
-                    (t["dedup_key"] for t in tables["transactions"] if t["id"] == r["source_tx_id"]),
-                    None,
-                ),
-                "target_dedup_key": next(
-                    (t["dedup_key"] for t in tables["transactions"] if t["id"] == r["target_tx_id"]),
-                    None,
-                ),
+                "source_dedup_key": tx_dedup_by_id.get(r["source_tx_id"]),
+                "target_dedup_key": tx_dedup_by_id.get(r["target_tx_id"]),
                 "kind": r["kind"],
                 "status": r["status"],
                 "confidence": r["confidence"],
@@ -1139,7 +1220,7 @@ def _compute_summary_from_tables(tables: dict[str, list[dict[str, Any]]]) -> Mig
         ],
     }
 
-    counts = {t: len(tables[t]) for t in TABLES}
+    counts = {t: len(tables.get(t, ())) for t in TABLES}
     digests = {t: _sha256_canonical_rows(canonical_rows[t]) for t in TABLES}
 
     txs = tables["transactions"]
@@ -1201,17 +1282,19 @@ def _pg_table_exists(conn: Any, table: str) -> bool:
 
 
 def compute_pg_summary(conn: Any, user_id: uuid.UUID) -> MigrationSummary:
-    """Read back all 11 tenant tables from PostgreSQL under RLS and compute summary."""
+    """Read back all tenant tables from PostgreSQL under RLS and compute summary."""
     tables: dict[str, list[dict[str, Any]]] = {}
     has_parent_tx_id = _pg_column_exists(conn, "transactions", "parent_tx_id")
+    has_upload_r2 = _pg_column_exists(conn, "uploads", "storage_key")
     for table in TABLES:
-        if table in ("transaction_reconciliations", "net_worth_snapshots") and not _pg_table_exists(conn, table):
+        if table in _OPTIONAL_PG_TABLES and not _pg_table_exists(conn, table):
             tables[table] = []
             continue
         tbl = TABLE_MAP[table]
         col_names = [
             c for c in EXPECTED_SQLITE_COLUMNS[table]
             if not (table == "transactions" and c == "parent_tx_id" and not has_parent_tx_id)
+            and not (table == "uploads" and c in _R2_UPLOAD_COLS and not has_upload_r2)
         ]
         cols = [tbl.c[c] for c in col_names]
         order_cols = (
@@ -1223,6 +1306,9 @@ def compute_pg_summary(conn: Any, user_id: uuid.UUID) -> MigrationSummary:
         rows = conn.execute(stmt).mappings().all()
         if table == "transactions" and not has_parent_tx_id:
             tables[table] = [{**dict(r), "parent_tx_id": None} for r in rows]
+        elif table == "uploads" and not has_upload_r2:
+            r2_nulls = {c: None for c in _R2_UPLOAD_COLS}
+            tables[table] = [{**dict(r), **r2_nulls} for r in rows]
         else:
             tables[table] = [dict(r) for r in rows]
     return _compute_summary_from_tables(tables)
@@ -1326,7 +1412,7 @@ def _resolve_or_provision_user(
 def _check_existing_tenant_rows(conn: Any, user_id: uuid.UUID) -> dict[str, int]:
     existing: dict[str, int] = {}
     for table in TABLES:
-        if table in ("transaction_reconciliations", "net_worth_snapshots") and not _pg_table_exists(conn, table):
+        if table in _OPTIONAL_PG_TABLES and not _pg_table_exists(conn, table):
             continue
         tbl = TABLE_MAP[table]
         cnt = conn.execute(
@@ -1391,6 +1477,9 @@ def _remap_row(
             payload["upload_id"] = id_map["uploads"][row["upload_id"]]
         if row["credit_card_id"] is not None:
             payload["credit_card_id"] = id_map["credit_cards"][row["credit_card_id"]]
+    elif table == "receipts":
+        if row["transaction_id"] is not None:
+            payload["transaction_id"] = id_map["transactions"][row["transaction_id"]]
     elif table == "monthly_category_budgets":
         payload["category_id"] = id_map["categories"][row["category_id"]]
     elif table == "transaction_reconciliations":
@@ -1402,7 +1491,7 @@ def _remap_row(
 
 def _sync_sequences(conn: Any) -> None:
     for table in ID_TABLES:
-        if table in ("transaction_reconciliations", "net_worth_snapshots") and not _pg_table_exists(conn, table):
+        if table in _OPTIONAL_PG_TABLES and not _pg_table_exists(conn, table):
             continue
         seq_name = conn.execute(
             text("SELECT pg_get_serial_sequence(:t, 'id')"), {"t": table}
@@ -1548,18 +1637,19 @@ def migrate_sqlite_to_pg(config: MigrationConfig) -> MigrationReport:
                 replaced = False
                 if existing and config.replace:
                     for table in reversed(TABLES):
-                        if table in ("transaction_reconciliations", "net_worth_snapshots") and not _pg_table_exists(conn, table):
+                        if table in _OPTIONAL_PG_TABLES and not _pg_table_exists(conn, table):
                             continue
                         tbl = TABLE_MAP[table]
                         conn.execute(delete(tbl).where(tbl.c.user_id == target_user_id))
                     replaced = True
 
                 has_parent_tx_id = _pg_column_exists(conn, "transactions", "parent_tx_id")
+                has_upload_r2 = _pg_column_exists(conn, "uploads", "storage_key")
                 id_map: dict[str, dict[int, int]] = {t: {} for t in ID_TABLES}
                 for table in TABLES:
                     tbl = TABLE_MAP[table]
                     src_rows = snapshot.tables[table]
-                    if table in ("transaction_reconciliations", "net_worth_snapshots") and not _pg_table_exists(conn, table):
+                    if table in _OPTIONAL_PG_TABLES and not _pg_table_exists(conn, table):
                         if src_rows:
                             raise SchemaValidationError(
                                 f"PostgreSQL schema missing table '{table}'; run 'alembic upgrade head'."
@@ -1575,13 +1665,26 @@ def migrate_sqlite_to_pg(config: MigrationConfig) -> MigrationReport:
                         )
                         for r in src_rows
                     ]
-                    if table == "transactions" and not has_parent_tx_id:
-                        if any(p.get("parent_tx_id") is not None for p in payloads):
+                    if table == "uploads" and not has_upload_r2:
+                        if any(p.get(col) is not None for p in payloads for col in _R2_UPLOAD_COLS):
                             raise SchemaValidationError(
-                                "PostgreSQL schema missing column 'transactions.parent_tx_id'; run 'alembic upgrade head'."
+                                "PostgreSQL schema missing R2 columns on 'uploads'; run 'alembic upgrade head'."
                             )
                         for p in payloads:
-                            p.pop("parent_tx_id", None)
+                            for col in _R2_UPLOAD_COLS:
+                                p.pop(col, None)
+                    if table == "transactions":
+                        if not has_parent_tx_id:
+                            if any(p.get("parent_tx_id") is not None for p in payloads):
+                                raise SchemaValidationError(
+                                    "PostgreSQL schema missing column 'transactions.parent_tx_id'; run 'alembic upgrade head'."
+                                )
+                            for p in payloads:
+                                p.pop("parent_tx_id", None)
+                        else:
+                            # Pass 1: insert with parent_tx_id=None so all PG transaction IDs exist in id_map
+                            for p in payloads:
+                                p["parent_tx_id"] = None
                     if table in ID_TABLES and not config.preserve_ids:
                         pg_ids = _insert_batches(
                             conn, tbl, payloads, batch_size=config.batch_size, returning_id=True
@@ -1595,6 +1698,18 @@ def migrate_sqlite_to_pg(config: MigrationConfig) -> MigrationReport:
                         if table in ID_TABLES:
                             for src_r in src_rows:
                                 id_map[table][src_r["id"]] = src_r["id"]
+
+                    if table == "transactions" and has_parent_tx_id:
+                        # Pass 2: remap and update parent_tx_id using populated id_map["transactions"]
+                        for src_r in src_rows:
+                            if src_r["parent_tx_id"] is not None:
+                                new_id = id_map["transactions"][src_r["id"]]
+                                new_parent_id = id_map["transactions"][src_r["parent_tx_id"]]
+                                conn.execute(
+                                    update(tbl)
+                                    .where(tbl.c.id == new_id, tbl.c.user_id == target_user_id)
+                                    .values(parent_tx_id=new_parent_id)
+                                )
 
                 if config.preserve_ids:
                     _sync_sequences(conn)
