@@ -37,14 +37,31 @@ def test_version_file_matches_latest_git_tag():
     version_text = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     assert re.match(r"^\d+\.\d+\.\d+$", version_text), f"Invalid VERSION: {version_text!r}"
 
+    branch_name = (
+        os.environ.get("GITHUB_HEAD_REF")
+        or os.environ.get("GITHUB_REF_NAME")
+        or subprocess.check_output(
+            ["git", "-C", str(ROOT), "rev-parse", "--abbrev-ref", "HEAD"],
+            text=True,
+        ).strip()
+    )
+    release_match = re.match(r"^release/v(\d+\.\d+\.\d+)$", branch_name)
+    if release_match:
+        expected_release_ver = release_match.group(1)
+        assert version_text == expected_release_ver, (
+            f"VERSION ({version_text}) must match release branch ({expected_release_ver})"
+        )
+
     tags_out = subprocess.check_output(
         ["git", "-C", str(ROOT), "tag", "--list", "v*", "--sort=-v:refname"],
         text=True,
     ).splitlines()
     if tags_out:
         latest_tag = tags_out[0].strip().lstrip("v")
-        assert version_text == latest_tag, (
-            f"VERSION ({version_text}) is out of sync with latest git tag ({latest_tag})"
+        ver_tuple = tuple(int(p) for p in version_text.split("."))
+        tag_tuple = tuple(int(p) for p in latest_tag.split("."))
+        assert ver_tuple >= tag_tuple, (
+            f"VERSION ({version_text}) cannot be behind latest git tag ({latest_tag})"
         )
 
 

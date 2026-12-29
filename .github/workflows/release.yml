@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   release:
@@ -93,7 +94,20 @@ jobs:
           git add VERSION
           if ! git diff --cached --quiet; then
             git commit -m "chore: bump VERSION to ${NEXT_TAG} [skip ci]"
-            git push origin HEAD:main
+            if ! git push origin HEAD:main; then
+              # Protected main branch: tag current main and open a bump PR instead of failing
+              git reset --hard origin/main
+              bump_branch="chore/bump-version-${NEXT_VERSION}"
+              git checkout -b "$bump_branch"
+              printf '%s\n' "$NEXT_VERSION" > VERSION
+              git add VERSION
+              git commit -m "chore: bump VERSION to ${NEXT_TAG} [skip release]"
+              git push -u origin "$bump_branch" --force
+              gh pr create --base main --head "$bump_branch" \
+                --title "chore: bump VERSION to ${NEXT_VERSION}" \
+                --body "Actualiza VERSION a ${NEXT_VERSION} tras release ${NEXT_TAG} (fallback por rama protegida)." || true
+              git checkout main
+            fi
           fi
 
           git tag -a "$NEXT_TAG" -m "Release ${NEXT_TAG}"
