@@ -1779,9 +1779,10 @@ select.input {
   background: #fff;
   width: 100%;
   max-width: 490px;
+  max-height: 92vh;
   border-radius: 16px;
   box-shadow: 0 20px 48px rgba(15, 23, 42, 0.25);
-  overflow: hidden;
+  overflow-y: auto;
 }
 
 .modal-header {

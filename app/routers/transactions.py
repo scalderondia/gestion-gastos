@@ -672,7 +672,13 @@ def create_manual_transaction(
     tenant_id: str | None = Depends(get_tenant_user_id),
 ):
     monto_val = payload.monto
-    valor_cuota = payload.valor_cuota if payload.valor_cuota is not None else monto_val
+    cuotas_pendientes = payload.cuotas_pendientes if payload.account_type == "credit_cmr" else 0
+    if payload.valor_cuota is not None:
+        valor_cuota = payload.valor_cuota
+    elif payload.account_type == "credit_cmr" and cuotas_pendientes > 1:
+        valor_cuota = round(monto_val / cuotas_pendientes)
+    else:
+        valor_cuota = monto_val
     if payload.account_type in ("debit_checking", "mercado_pago", "cash"):
         monto_val = abs(monto_val)
         valor_cuota = abs(valor_cuota)
@@ -683,6 +689,14 @@ def create_manual_transaction(
     desc_clean = clean_description(desc_raw)
     purchase_month = payload.purchase_date[:7]
     is_income_val = bool(payload.is_income) if payload.is_income is not None else (payload.tx_type == "ingreso")
+    if payload.tx_type in ("pago_tarjeta", "pago_anticipado", "ahorro_inversion", "traspaso_propio", "terceros"):
+        category_id = None
+        subcategory_id = None
+    else:
+        category_id = payload.category_id
+        subcategory_id = payload.subcategory_id
+    third_party_name = (payload.third_party_name or "").strip() or None if payload.tx_type == "terceros" else None
+    notes = (payload.notes or "").strip() or None
 
     with runtime_conn(tenant_id) as conn:
         if payload.account_type == "credit_cmr":
@@ -728,7 +742,7 @@ def create_manual_transaction(
             occ,
             credit_card_id=resolved_card_id,
         )
-        cat_by = "manual" if (payload.category_id or payload.tx_type != "gasto") else "uncategorized"
+        cat_by = "manual" if (category_id or payload.tx_type != "gasto") else "uncategorized"
         tx_id = conn.insert_returning_id(
             """
             INSERT INTO transactions (
@@ -750,13 +764,13 @@ def create_manual_transaction(
                 payload.titular_adicional,
                 monto_val,
                 is_income_val,
-                payload.cuotas_pendientes,
+                cuotas_pendientes,
                 valor_cuota,
                 payload.tx_type,
-                payload.category_id,
-                payload.subcategory_id,
-                payload.third_party_name,
-                payload.notes,
+                category_id,
+                subcategory_id,
+                third_party_name,
+                notes,
                 cat_by,
             ),
         )
