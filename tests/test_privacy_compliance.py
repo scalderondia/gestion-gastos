@@ -100,8 +100,8 @@ def _seed_all_domain_tables() -> None:
         )
         card_id = conn.execute("SELECT id FROM credit_cards WHERE name = 'CMR Priv'").fetchone()["id"]
         conn.execute(
-            "INSERT INTO uploads (filename, account_type, credit_card_id, billing_cycle, total_rows, inserted_rows) VALUES (?, ?, ?, ?, ?, ?)",
-            ("cartola_priv.pdf", "credit_cmr", card_id, "2026-11", 1, 1),
+            "INSERT INTO uploads (filename, account_type, credit_card_id, billing_cycle, total_rows, inserted_rows, storage_key, storage_bucket) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("cartola_priv.pdf", "credit_cmr", card_id, "2026-11", 1, 1, "local/statements/cartola_priv.pdf", "test-bucket"),
         )
         upload_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
         conn.execute(
@@ -113,6 +113,14 @@ def _seed_all_domain_tables() -> None:
             ) VALUES (?, 1, 'credit_cmr', '2026-11-05', '2026-11', '2026-11', 'SUPERMERCADO PRIV', 'Supermercado Priv', 'Titular', 45900, 45900, 'gasto', ?, ?, ?, ?)
             """,
             ("priv-dedup-1", cat_id, sub_id, upload_id, card_id),
+        )
+        tx_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute(
+            """
+            INSERT INTO receipts (transaction_id, filename, content_type, file_size_bytes, file_sha256, storage_key, storage_bucket)
+            VALUES (?, 'boleta_priv.pdf', 'application/pdf', 1234, 'deadbeef', 'local/receipts/boleta_priv.pdf', 'test-bucket')
+            """,
+            (tx_id,),
         )
         conn.execute(
             "INSERT INTO rules (pattern, match_type, tx_type, category_id, subcategory_id, priority) VALUES (?, 'contains', 'gasto', ?, ?, 50)",
@@ -299,9 +307,9 @@ def test_purge_deletes_all_tenant_data_user_tokens_and_backups(privacy_auth_env)
         assert "gg_access_token=" in set_cookies
         assert "gg_refresh_token=" in set_cookies
 
-        # DB completely empty across all 11 domain tables + users + refresh_tokens
+        # DB completely empty across all domain tables + receipts + subscriptions + users + refresh_tokens
         with get_conn() as conn:
-            for table in (*ALL_DOMAIN_TABLES, "users", "refresh_tokens"):
+            for table in (*ALL_DOMAIN_TABLES, "receipts", "subscriptions", "users", "refresh_tokens"):
                 count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                 assert count == 0, f"Expected 0 rows in {table}, found {count}"
 
@@ -331,7 +339,7 @@ def test_purge_local_mode_without_auth(privacy_local_env):
         assert not backup_file.exists()
 
         with get_conn() as conn:
-            for table in ALL_DOMAIN_TABLES:
+            for table in (*ALL_DOMAIN_TABLES, "receipts", "subscriptions"):
                 count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                 assert count == 0
 
@@ -404,6 +412,49 @@ def test_pg_export_and_purge_strict_tenant_isolation(tmp_path, monkeypatch):
                     text("INSERT INTO fixed_expenses (user_id, name, amount) VALUES (:uid, :name, 50000)"),
                     {"uid": uid, "name": f"Fix-{uid[:6]}"},
                 )
+                c.execute(
+                    text(
+                        "INSERT INTO uploads (user_id, filename, account_type, total_rows, inserted_rows, storage_key, storage_bucket) "
+                        "VALUES (:uid, 'stmt.pdf', 'credit_cmr', 1, 1, :skey, 'test-bucket')"
+                    ),
+                    {"uid": uid, "skey": f"tenants/{uid}/statements/stmt.pdf"},
+                )
+                c.execute(
+                    text(
+                        "INSERT INTO receipts (user_id, filename, content_type, file_size_bytes, file_sha256, storage_key, storage_bucket) "
+                        "VALUES (:uid, 'rcpt.pdf', 'application/pdf', 100, 'abc', :rkey, 'test-bucket')"
+                    ),
+                    {"uid": uid, "rkey": f"tenants/{uid}/receipts/rcpt.pdf"},
+                )
+                c.execute(
+                    text(
+                        "INSERT INTO subscriptions (user_id, stripe_customer_id, stripe_subscription_id, stripe_price_id, plan_code, status) "
+                        "VALUES (:uid, :cus, :sub, 'price_123', 'pro_monthly', 'active')"
+                    ),
+                    {"uid": uid, "cus": f"cus_{uid[:8]}", "sub": f"sub_{uid[:8]}"},
+                )
+
+        # Mock R2 & Stripe so PG isolation test verifies tenant-scoped external cleanup
+        deleted_r2_keys: list[str] = []
+        canceled_subs: list[str] = []
+
+        class _FakePgR2:
+            def delete_object(self, key: str) -> None:
+                deleted_r2_keys.append(key)
+
+        class _FakePgStripeSubs:
+            def cancel(self, sub_id: str, *, options=None):
+                canceled_subs.append(sub_id)
+                return {"id": sub_id, "status": "canceled"}
+
+        class _FakePgStripe:
+            subscriptions = _FakePgStripeSubs()
+
+        monkeypatch.setattr("app.privacy.is_r2_enabled", lambda: True)
+        monkeypatch.setattr("app.privacy.get_storage_client", lambda: _FakePgR2())
+        monkeypatch.setattr("app.privacy.is_billing_enabled", lambda: True)
+        monkeypatch.setattr("app.billing.is_billing_enabled", lambda: True)
+        monkeypatch.setattr("app.billing.get_stripe_client", lambda: _FakePgStripe())
 
         # Run export and purge as the non-superuser gastos_app role so RLS is enforced.
         dispose_engine()
@@ -419,12 +470,24 @@ def test_pg_export_and_purge_strict_tenant_isolation(tmp_path, monkeypatch):
         purge_res = purge_account(auth_a)
         assert purge_res["backend"] == "postgres"
         assert purge_res["deleted_counts"]["categories"] == 1
+        assert purge_res["deleted_counts"]["receipts"] == 1
+        assert purge_res["deleted_counts"]["subscriptions"] == 1
         assert purge_res["deleted_counts"]["users"] == 1
+        assert purge_res["stripe_subscriptions_canceled"] == 1
+        assert purge_res["r2_objects_deleted"] == 2
+        assert purge_res["r2_objects_failed"] == 0
+        assert set(deleted_r2_keys) == {
+            f"tenants/{user_a}/statements/stmt.pdf",
+            f"tenants/{user_a}/receipts/rcpt.pdf",
+        }
+        assert canceled_subs == [f"sub_{user_a[:8]}"]
 
         with admin.connect() as c:
             assert c.execute(text("SELECT COUNT(*) FROM users WHERE id = :id"), {"id": user_a}).scalar() == 0
             assert c.execute(text("SELECT COUNT(*) FROM users WHERE id = :id"), {"id": user_b}).scalar() == 1
             assert c.execute(text("SELECT COUNT(*) FROM categories WHERE user_id = :id"), {"id": user_b}).scalar() == 1
+            assert c.execute(text("SELECT COUNT(*) FROM receipts WHERE user_id = :id"), {"id": user_b}).scalar() == 1
+            assert c.execute(text("SELECT COUNT(*) FROM subscriptions WHERE user_id = :id"), {"id": user_b}).scalar() == 1
     finally:
         dispose_engine()
         with admin.begin() as c:
@@ -640,4 +703,249 @@ def test_privacy_router_validation_and_security_edge_cases(privacy_auth_env, pri
         for _ in range(5):
             assert client.post("/api/privacy/purge", json={"confirmation": "ELIMINAR"}).status_code == 200
         assert client.post("/api/privacy/purge", json={"confirmation": "ELIMINAR"}).status_code == 429
+
+
+# ---------------- Issue #99: Stripe cancel + R2/receipts purge ----------------
+
+
+def test_purge_deletes_receipts_and_r2_objects(privacy_auth_env, monkeypatch):
+    deleted_keys: list[str] = []
+
+    class _FakeR2Client:
+        def delete_object(self, key: str) -> None:
+            deleted_keys.append(key)
+
+    monkeypatch.setattr("app.privacy.is_r2_enabled", lambda: True)
+    monkeypatch.setattr("app.privacy.get_storage_client", lambda: _FakeR2Client())
+
+    with TestClient(app) as client:
+        _register(client, password="R2PurgePass123!")
+        _seed_all_domain_tables()
+
+        res = client.post(
+            "/api/privacy/purge",
+            json={"confirmation": "ELIMINAR", "password": "R2PurgePass123!"},
+            headers=_csrf_headers(client),
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["deleted_counts"]["receipts"] >= 1
+        assert body["r2_objects_deleted"] == 2
+        assert body["r2_objects_failed"] == 0
+        assert set(deleted_keys) == {
+            "local/statements/cartola_priv.pdf",
+            "local/receipts/boleta_priv.pdf",
+        }
+        with get_conn() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM uploads").fetchone()[0] == 0
+
+
+def test_purge_continues_when_single_r2_delete_fails(privacy_auth_env, monkeypatch):
+    from app.storage import StorageError
+
+    attempted_keys: list[str] = []
+
+    class _PartialFailR2Client:
+        def delete_object(self, key: str) -> None:
+            attempted_keys.append(key)
+            if "boleta_priv" in key:
+                raise StorageError("simulated R2 500")
+
+    monkeypatch.setattr("app.privacy.is_r2_enabled", lambda: True)
+    monkeypatch.setattr("app.privacy.get_storage_client", lambda: _PartialFailR2Client())
+
+    with TestClient(app) as client:
+        _register(client, password="R2PartialPass123!")
+        _seed_all_domain_tables()
+
+        res = client.post(
+            "/api/privacy/purge",
+            json={"confirmation": "ELIMINAR", "password": "R2PartialPass123!"},
+            headers=_csrf_headers(client),
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["purged"] is True
+        assert body["r2_objects_deleted"] == 1
+        assert body["r2_objects_failed"] == 1
+        assert len(attempted_keys) == 2
+        with get_conn() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+
+
+def test_purge_cancels_active_stripe_subscription(privacy_auth_env, monkeypatch):
+    cancel_calls: list[tuple[str, dict | None]] = []
+
+    class _FakeSubs:
+        def cancel(self, sub_id: str, *, options=None):
+            cancel_calls.append((sub_id, options))
+            return {"id": sub_id, "status": "canceled"}
+
+    class _FakeStripe:
+        subscriptions = _FakeSubs()
+
+    monkeypatch.setenv("GASTOS_BILLING_ENABLED", "1")
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_dummy_key")
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_dummy_secret")
+    monkeypatch.setenv("STRIPE_PRICE_PRO_MONTHLY", "price_dummy_monthly")
+    monkeypatch.setattr("app.billing.get_stripe_client", lambda: _FakeStripe())
+
+    with TestClient(app) as client:
+        user = _register(client, password="StripePurge123!")
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO subscriptions (user_id, stripe_customer_id, stripe_subscription_id, stripe_price_id, plan_code, status)
+                VALUES (?, 'cus_1', 'sub_active_1', 'price_dummy_monthly', 'pro_monthly', 'active')
+                """,
+                (user["id"],),
+            )
+            conn.execute(
+                """
+                INSERT INTO subscriptions (user_id, stripe_customer_id, stripe_subscription_id, stripe_price_id, plan_code, status)
+                VALUES (?, 'cus_1', 'sub_old_canceled', 'price_dummy_monthly', 'pro_monthly', 'canceled')
+                """,
+                (user["id"],),
+            )
+
+        res = client.post(
+            "/api/privacy/purge",
+            json={"confirmation": "ELIMINAR", "password": "StripePurge123!"},
+            headers=_csrf_headers(client),
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["stripe_subscriptions_canceled"] == 1
+        assert body["deleted_counts"]["subscriptions"] == 2
+        assert cancel_calls == [
+            ("sub_active_1", {"idempotency_key": f"purge_cancel_sub:{user['id']}:sub_active_1"})
+        ]
+        with get_conn() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM subscriptions").fetchone()[0] == 0
+
+
+def test_purge_treats_already_canceled_stripe_subscription_idempotently(privacy_auth_env, monkeypatch):
+    import stripe
+
+    class _AlreadyGoneSubs:
+        def cancel(self, sub_id: str, *, options=None):
+            raise stripe.InvalidRequestError("No such subscription: sub_gone", param="subscription", code="resource_missing")
+
+    class _FakeStripe:
+        subscriptions = _AlreadyGoneSubs()
+
+    monkeypatch.setenv("GASTOS_BILLING_ENABLED", "1")
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_dummy_key")
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_dummy_secret")
+    monkeypatch.setenv("STRIPE_PRICE_PRO_MONTHLY", "price_dummy_monthly")
+    monkeypatch.setattr("app.billing.get_stripe_client", lambda: _FakeStripe())
+
+    with TestClient(app) as client:
+        user = _register(client, password="StripeGone123!")
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO subscriptions (user_id, stripe_customer_id, stripe_subscription_id, stripe_price_id, plan_code, status)
+                VALUES (?, 'cus_2', 'sub_gone', 'price_dummy_monthly', 'pro_monthly', 'trialing')
+                """,
+                (user["id"],),
+            )
+
+        res = client.post(
+            "/api/privacy/purge",
+            json={"confirmation": "ELIMINAR", "password": "StripeGone123!"},
+            headers=_csrf_headers(client),
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["purged"] is True
+        with get_conn() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM subscriptions").fetchone()[0] == 0
+
+
+def test_purge_aborts_with_502_if_stripe_cancel_fails(privacy_auth_env, monkeypatch):
+    import stripe
+
+    deleted_r2_keys: list[str] = []
+
+    class _FakeR2:
+        def delete_object(self, key: str) -> None:
+            deleted_r2_keys.append(key)
+
+    class _FailingSubs:
+        def cancel(self, sub_id: str, *, options=None):
+            raise stripe.APIConnectionError("Stripe unreachable")
+
+    class _FakeStripe:
+        subscriptions = _FailingSubs()
+
+    monkeypatch.setenv("GASTOS_BILLING_ENABLED", "1")
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_dummy_key")
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_dummy_secret")
+    monkeypatch.setenv("STRIPE_PRICE_PRO_MONTHLY", "price_dummy_monthly")
+    monkeypatch.setattr("app.billing.get_stripe_client", lambda: _FakeStripe())
+    monkeypatch.setattr("app.privacy.is_r2_enabled", lambda: True)
+    monkeypatch.setattr("app.privacy.get_storage_client", lambda: _FakeR2())
+
+    with TestClient(app) as client:
+        user = _register(client, password="StripeFail123!")
+        _seed_all_domain_tables()
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO subscriptions (user_id, stripe_customer_id, stripe_subscription_id, stripe_price_id, plan_code, status)
+                VALUES (?, 'cus_3', 'sub_fail_1', 'price_dummy_monthly', 'pro_monthly', 'active')
+                """,
+                (user["id"],),
+            )
+
+        res = client.post(
+            "/api/privacy/purge",
+            json={"confirmation": "ELIMINAR", "password": "StripeFail123!"},
+            headers=_csrf_headers(client),
+        )
+        assert res.status_code == 502, res.text
+        set_cookies = "\n".join(res.headers.get_list("set-cookie")).lower()
+        assert "gg_access_token=" not in set_cookies
+        assert deleted_r2_keys == []
+        with get_conn() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM users WHERE id = ?", (user["id"],)).fetchone()[0] == 1
+            assert conn.execute("SELECT COUNT(*) FROM subscriptions WHERE user_id = ?", (user["id"],)).fetchone()[0] == 1
+            assert conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0] >= 1
+            assert conn.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] >= 1
+
+
+def test_purge_skips_stripe_and_r2_when_disabled(privacy_auth_env, monkeypatch):
+    monkeypatch.setenv("GASTOS_BILLING_ENABLED", "0")
+    monkeypatch.setenv("GASTOS_R2_ENABLED", "0")
+
+    with TestClient(app) as client:
+        user = _register(client, password="DisabledExt123!")
+        _seed_all_domain_tables()
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO subscriptions (user_id, stripe_customer_id, stripe_subscription_id, stripe_price_id, plan_code, status)
+                VALUES (?, 'cus_4', 'sub_local_1', 'price_dummy_monthly', 'pro_monthly', 'active')
+                """,
+                (user["id"],),
+            )
+
+        res = client.post(
+            "/api/privacy/purge",
+            json={"confirmation": "ELIMINAR", "password": "DisabledExt123!"},
+            headers=_csrf_headers(client),
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["stripe_subscriptions_canceled"] == 0
+        assert body["r2_objects_deleted"] == 0
+        assert body["r2_objects_failed"] == 0
+        assert body["deleted_counts"]["receipts"] >= 1
+        assert body["deleted_counts"]["subscriptions"] == 1
+        with get_conn() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM subscriptions").fetchone()[0] == 0
 

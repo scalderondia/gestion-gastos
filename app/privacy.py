@@ -12,8 +12,10 @@ from uuid import UUID
 import zipfile
 
 from app.auth import AuthUser
+from app.billing import BillingPurgeError, cancel_subscriptions_for_purge, is_billing_enabled
 from app.db import get_conn, get_db_path
 from app.pg import is_postgres_enabled, pg_conn
+from app.storage import get_storage_client, is_r2_enabled
 from app.utils import sanitize_csv_cell
 
 logger = logging.getLogger("gestion_gastos.privacy")
@@ -138,6 +140,7 @@ PURGE_TABLE_ORDER: tuple[str, ...] = (
     "pending_items",
     "fixed_expenses",
     "app_settings",
+    "receipts",
     "transaction_reconciliations",
     "transactions",
     "uploads",
@@ -284,22 +287,94 @@ def build_user_export_zip(user: AuthUser | None) -> tuple[bytes, str]:
     return buf.getvalue(), f"gestion-gastos-export-{stamp}.zip"
 
 
+def _collect_r2_keys_pg(conn: Any) -> list[str]:
+    from sqlalchemy import text
+
+    keys: list[str] = []
+    seen: set[str] = set()
+    for table_name in ("receipts", "uploads"):
+        rows = conn.execute(
+            text(f"SELECT DISTINCT storage_key FROM {table_name} WHERE storage_key IS NOT NULL AND storage_key != ''")
+        ).fetchall()
+        for row in rows:
+            key = str(row[0]).strip()
+            if key and key not in seen:
+                seen.add(key)
+                keys.append(key)
+    return keys
+
+
+def _collect_r2_keys_sqlite(conn: sqlite3.Connection) -> list[str]:
+    keys: list[str] = []
+    seen: set[str] = set()
+    for table_name in ("receipts", "uploads"):
+        rows = conn.execute(
+            f"SELECT DISTINCT storage_key FROM {table_name} WHERE storage_key IS NOT NULL AND storage_key != ''"
+        ).fetchall()
+        for row in rows:
+            key = str(row[0]).strip()
+            if key and key not in seen:
+                seen.add(key)
+                keys.append(key)
+    return keys
+
+
 def purge_account(user: AuthUser | None) -> dict[str, Any]:
-    """Atomically purge all tenant data, refresh tokens, user record, and local SQLite backups."""
+    """Atomically purge all tenant data, Stripe subscriptions, R2 objects, user record, and local backups."""
     use_pg = is_postgres_enabled() and user is not None
     backend = "postgres" if use_pg else "sqlite"
     purged_at = datetime.now(timezone.utc).isoformat()
     deleted_counts: dict[str, int] = {}
     backups_removed = 0
+    stripe_subscriptions_canceled = 0
+    r2_keys: list[str] = []
+    r2_objects_deleted = 0
+    r2_objects_failed = 0
 
+    actor_hash = (
+        hashlib.sha256(user.id.encode("utf-8")).hexdigest()[:16]
+        if user is not None
+        else "local-single-tenant"
+    )
+
+    # Phase 1: Cancel active Stripe subscriptions before any DB deletion (no long-held DB tx during HTTP).
+    if user is not None and is_billing_enabled():
+        sub_ids: list[str] = []
+        if use_pg:
+            from sqlalchemy import text
+
+            with pg_conn(user.id) as conn:
+                rows = conn.execute(
+                    text(
+                        "SELECT DISTINCT stripe_subscription_id FROM subscriptions "
+                        "WHERE status NOT IN ('canceled', 'incomplete_expired')"
+                    )
+                ).fetchall()
+                sub_ids = [str(r[0]) for r in rows if r[0]]
+        else:
+            db_path = get_db_path()
+            with get_conn(db_path) as conn:
+                rows = conn.execute(
+                    "SELECT DISTINCT stripe_subscription_id FROM subscriptions "
+                    "WHERE user_id = ? AND status NOT IN ('canceled', 'incomplete_expired')",
+                    (user.id,),
+                ).fetchall()
+                sub_ids = [str(r[0]) for r in rows if r[0]]
+
+        stripe_subscriptions_canceled = cancel_subscriptions_for_purge(sub_ids, user_id=user.id)
+
+    # Phase 2: Atomic DB purge + collect R2 storage keys.
     if use_pg:
         from sqlalchemy import text
 
         assert user is not None
         with pg_conn(user.id) as conn:
+            r2_keys = _collect_r2_keys_pg(conn)
             for table_name in PURGE_TABLE_ORDER:
                 res = conn.execute(text(f"DELETE FROM {table_name}"))
                 deleted_counts[table_name] = max(int(res.rowcount or 0), 0)
+            sub_res = conn.execute(text("DELETE FROM subscriptions"))
+            deleted_counts["subscriptions"] = max(int(sub_res.rowcount or 0), 0)
             tok_res = conn.execute(
                 text("DELETE FROM refresh_tokens WHERE user_id = :uid"),
                 {"uid": user.id},
@@ -313,14 +388,20 @@ def purge_account(user: AuthUser | None) -> dict[str, Any]:
     else:
         db_path = get_db_path()
         with get_conn(db_path) as conn:
+            r2_keys = _collect_r2_keys_sqlite(conn)
             for table_name in PURGE_TABLE_ORDER:
                 cur = conn.execute(f"DELETE FROM {table_name}")
                 deleted_counts[table_name] = max(int(cur.rowcount or 0), 0)
             if user is not None:
+                sub_cur = conn.execute("DELETE FROM subscriptions WHERE user_id = ?", (user.id,))
+                deleted_counts["subscriptions"] = max(int(sub_cur.rowcount or 0), 0)
                 tok_cur = conn.execute("DELETE FROM refresh_tokens WHERE user_id = ?", (user.id,))
                 deleted_counts["refresh_tokens"] = max(int(tok_cur.rowcount or 0), 0)
                 usr_cur = conn.execute("DELETE FROM users WHERE id = ?", (user.id,))
                 deleted_counts["users"] = max(int(usr_cur.rowcount or 0), 0)
+            else:
+                sub_cur = conn.execute("DELETE FROM subscriptions")
+                deleted_counts["subscriptions"] = max(int(sub_cur.rowcount or 0), 0)
 
         if db_path.exists():
             vac_conn = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
@@ -338,17 +419,42 @@ def purge_account(user: AuthUser | None) -> dict[str, Any]:
                 except OSError:
                     pass
 
-    actor_hash = (
-        hashlib.sha256(user.id.encode("utf-8")).hexdigest()[:16]
-        if user is not None
-        else "local-single-tenant"
-    )
+    # Phase 3: Post-commit R2 object deletion (best-effort per key).
+    if r2_keys and is_r2_enabled():
+        try:
+            storage_client = get_storage_client()
+        except Exception as exc:
+            logger.warning(
+                "privacy_r2_client_init_failed actor_hash=%s keys=%d err=%s",
+                actor_hash,
+                len(r2_keys),
+                exc,
+            )
+            r2_objects_failed = len(r2_keys)
+        else:
+            for key in r2_keys:
+                try:
+                    storage_client.delete_object(key)
+                    r2_objects_deleted += 1
+                except Exception as exc:
+                    r2_objects_failed += 1
+                    logger.warning(
+                        "privacy_r2_delete_failed actor_hash=%s key=%s err=%s",
+                        actor_hash,
+                        key,
+                        exc,
+                    )
+
     logger.info(
-        "privacy_account_purged actor_hash=%s backend=%s deleted=%s backups_removed=%d",
+        "privacy_account_purged actor_hash=%s backend=%s deleted=%s backups_removed=%d "
+        "stripe_subscriptions_canceled=%d r2_objects_deleted=%d r2_objects_failed=%d",
         actor_hash,
         backend,
         deleted_counts,
         backups_removed,
+        stripe_subscriptions_canceled,
+        r2_objects_deleted,
+        r2_objects_failed,
     )
 
     return {
@@ -357,4 +463,7 @@ def purge_account(user: AuthUser | None) -> dict[str, Any]:
         "backend": backend,
         "deleted_counts": deleted_counts,
         "backups_removed": backups_removed,
+        "stripe_subscriptions_canceled": stripe_subscriptions_canceled,
+        "r2_objects_deleted": r2_objects_deleted,
+        "r2_objects_failed": r2_objects_failed,
     }
