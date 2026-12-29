@@ -3,7 +3,7 @@ from __future__ import annotations
 import calendar
 import sqlite3
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime
 
 from app.projections import build_installment_projections
 
@@ -221,3 +221,155 @@ def suggest_rules_from_manual(conn: sqlite3.Connection, min_count: int = 2, limi
 
     suggestions.sort(key=lambda x: (x["count"], x["total_amount"]), reverse=True)
     return suggestions[:limit]
+
+
+def _snapshot_row_to_dict(row) -> dict:
+    d = dict(row)
+    d["emergency_months"] = float(d.get("emergency_months") or 0.0)
+    return d
+
+
+def upsert_net_worth_snapshot(
+    conn: sqlite3.Connection,
+    month: str | None = None,
+    notes: str | None = None,
+    source: str = "manual",
+) -> dict:
+    """
+    Captura y persiste una instantánea mensual global del Patrimonio Neto.
+    """
+    target_month = (month or datetime.now().strftime("%Y-%m")).strip()
+    nw = compute_net_worth(conn, credit_card_id=None)
+    assets = nw["assets"]
+    liabilities = nw["liabilities"]
+    clean_notes = notes.strip() if isinstance(notes, str) and notes.strip() else None
+    src = "auto" if source == "auto" else "manual"
+    conflict_cols = conn.upsert_conflict_cols("month") if hasattr(conn, "upsert_conflict_cols") else "month"
+
+    conn.execute(
+        f"""
+        INSERT INTO net_worth_snapshots (
+            month, debit_balance, mercado_pago_balance, cash_balance, fintual_balance,
+            liquid_cash, third_party_receivable, total_assets,
+            own_installments_debt, third_party_installments_debt, cmr_current_1c,
+            total_liabilities, net_worth, monthly_base_burn, emergency_months,
+            source, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        ON CONFLICT({conflict_cols}) DO UPDATE SET
+            debit_balance = excluded.debit_balance,
+            mercado_pago_balance = excluded.mercado_pago_balance,
+            cash_balance = excluded.cash_balance,
+            fintual_balance = excluded.fintual_balance,
+            liquid_cash = excluded.liquid_cash,
+            third_party_receivable = excluded.third_party_receivable,
+            total_assets = excluded.total_assets,
+            own_installments_debt = excluded.own_installments_debt,
+            third_party_installments_debt = excluded.third_party_installments_debt,
+            cmr_current_1c = excluded.cmr_current_1c,
+            total_liabilities = excluded.total_liabilities,
+            net_worth = excluded.net_worth,
+            monthly_base_burn = excluded.monthly_base_burn,
+            emergency_months = excluded.emergency_months,
+            source = excluded.source,
+            notes = COALESCE(excluded.notes, net_worth_snapshots.notes),
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        (
+            target_month,
+            int(assets["debit_balance"]),
+            int(assets["mercado_pago_balance"]),
+            int(assets["cash_balance"]),
+            int(assets["fintual_balance"]),
+            int(assets["liquid_cash"]),
+            int(assets["third_party_receivable"]),
+            int(assets["total_assets"]),
+            int(liabilities["own_installments_debt"]),
+            int(liabilities["third_party_installments_debt"]),
+            int(liabilities["cmr_current_1c"]),
+            int(liabilities["total_liabilities"]),
+            int(nw["net_worth"]),
+            int(nw["monthly_base_burn"]),
+            float(nw["emergency_months"]),
+            src,
+            clean_notes,
+        ),
+    )
+    row = conn.execute(
+        "SELECT * FROM net_worth_snapshots WHERE month = ?",
+        (target_month,),
+    ).fetchone()
+    return _snapshot_row_to_dict(row)
+
+
+def ensure_current_month_net_worth_snapshot(conn: sqlite3.Connection) -> None:
+    """
+    Captura automática idempotente del mes actual (source='auto') cuando existen
+    transacciones o saldos registrados y aún no hay snapshot para el mes.
+    """
+    current_ym = datetime.now().strftime("%Y-%m")
+    exists = conn.execute(
+        "SELECT 1 FROM net_worth_snapshots WHERE month = ?",
+        (current_ym,),
+    ).fetchone()
+    if exists is not None:
+        return
+
+    has_tx = conn.execute("SELECT 1 FROM transactions LIMIT 1").fetchone() is not None
+    has_upload = conn.execute("SELECT 1 FROM uploads LIMIT 1").fetchone() is not None
+    has_balance_setting = (
+        conn.execute(
+            """
+            SELECT 1 FROM app_settings
+            WHERE key IN ('investment_balance_fintual', 'initial_balance_mercado_pago', 'initial_balance_cash')
+              AND CAST(COALESCE(NULLIF(value, ''), '0') AS INTEGER) != 0
+            LIMIT 1
+            """
+        ).fetchone()
+        is not None
+    )
+    if has_tx or has_upload or has_balance_setting:
+        upsert_net_worth_snapshot(conn, month=current_ym, source="auto")
+
+
+def list_net_worth_snapshots(conn: sqlite3.Connection, limit: int = 24) -> dict:
+    """
+    Retorna los snapshots mensuales ordenados ascendentemente para graficar,
+    junto con métricas de variación MoM y del período.
+    """
+    rows = conn.execute(
+        "SELECT * FROM net_worth_snapshots ORDER BY month DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    items = [_snapshot_row_to_dict(r) for r in reversed(rows)]
+    count = len(items)
+    latest_month = items[-1]["month"] if count else None
+
+    mom_delta: int | None = None
+    mom_pct: float | None = None
+    if count >= 2:
+        prev_nw = int(items[-2]["net_worth"])
+        curr_nw = int(items[-1]["net_worth"])
+        mom_delta = curr_nw - prev_nw
+        if prev_nw != 0:
+            mom_pct = round((mom_delta / abs(prev_nw)) * 100, 1)
+
+    period_delta: int | None = None
+    if count >= 2:
+        period_delta = int(items[-1]["net_worth"]) - int(items[0]["net_worth"])
+    elif count == 1:
+        period_delta = 0
+
+    return {
+        "items": items,
+        "count": count,
+        "latest_month": latest_month,
+        "mom_delta": mom_delta,
+        "mom_pct": mom_pct,
+        "period_delta": period_delta,
+    }
+
+
+def delete_net_worth_snapshot(conn: sqlite3.Connection, month: str) -> bool:
+    cur = conn.execute("DELETE FROM net_worth_snapshots WHERE month = ?", (month,))
+    return int(cur.rowcount or 0) > 0
+

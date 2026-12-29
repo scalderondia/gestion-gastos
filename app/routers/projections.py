@@ -15,9 +15,10 @@ from app.helpers import (
 from app.projections import (
     add_months,
     build_installment_projections,
+    simulate_what_if_projections,
     sync_variable_expenses_from_history,
 )
-from app.schemas import PartnerIncomeSet, PendingItemCreate, PendingItemPatch
+from app.schemas import PartnerIncomeSet, PendingItemCreate, PendingItemPatch, ProjectionSimulateRequest
 
 router = APIRouter(tags=["projections", "pending-items"], dependencies=[Depends(require_auth)])
 
@@ -48,6 +49,27 @@ def get_projections(
             scenario=scenario,
             credit_card_id=credit_card_id,
         )
+
+
+@router.post("/api/projections/simulate")
+def simulate_projections(
+    payload: ProjectionSimulateRequest,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
+        baseline = build_installment_projections(
+            conn,
+            reference_cycle=payload.reference_cycle,
+            months_ahead=payload.months_ahead,
+            titular_filter=payload.titular,
+            scenario=payload.scenario,
+            credit_card_id=payload.credit_card_id,
+        )
+    return simulate_what_if_projections(
+        baseline,
+        new_purchases=[p.model_dump() for p in payload.new_purchases],
+        prepayments=[p.model_dump() for p in payload.prepayments],
+    )
 
 
 @router.put("/api/projections/partner-income/{month}")

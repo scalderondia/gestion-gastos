@@ -31,6 +31,7 @@ EXPORT_TABLES: tuple[tuple[str, str], ...] = (
     ("pending_items", "month DESC, id ASC"),
     ("projection_partner_incomes", "month DESC"),
     ("monthly_category_budgets", "month DESC, category_id ASC"),
+    ("net_worth_snapshots", "month DESC"),
 )
 
 _TABLE_SELECTS: dict[str, tuple[list[str], str]] = {
@@ -118,9 +119,20 @@ _TABLE_SELECTS: dict[str, tuple[list[str], str]] = {
         ],
         "SELECT id, source_tx_id, target_tx_id, kind, status, confidence, match_reason, prev_source_tx_type, prev_target_tx_type, created_by, created_at, updated_at FROM transaction_reconciliations ORDER BY id ASC",
     ),
+    "net_worth_snapshots": (
+        [
+            "id", "month", "debit_balance", "mercado_pago_balance", "cash_balance",
+            "fintual_balance", "liquid_cash", "third_party_receivable", "total_assets",
+            "own_installments_debt", "third_party_installments_debt", "cmr_current_1c",
+            "total_liabilities", "net_worth", "monthly_base_burn", "emergency_months",
+            "source", "notes", "created_at", "updated_at",
+        ],
+        "SELECT id, month, debit_balance, mercado_pago_balance, cash_balance, fintual_balance, liquid_cash, third_party_receivable, total_assets, own_installments_debt, third_party_installments_debt, cmr_current_1c, total_liabilities, net_worth, monthly_base_burn, emergency_months, source, notes, created_at, updated_at FROM net_worth_snapshots ORDER BY month DESC",
+    ),
 }
 
 PURGE_TABLE_ORDER: tuple[str, ...] = (
+    "net_worth_snapshots",
     "monthly_category_budgets",
     "projection_partner_incomes",
     "pending_items",

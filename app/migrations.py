@@ -4,7 +4,7 @@ from pathlib import Path
 from app.db import get_conn
 
 
-CURRENT_SCHEMA_VERSION = 11
+CURRENT_SCHEMA_VERSION = 12
 
 
 def migrate(db_path: Path | None = None) -> None:
@@ -473,6 +473,35 @@ def migrate(db_path: Path | None = None) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tr_rec_status ON transaction_reconciliations(status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tr_rec_source ON transaction_reconciliations(source_tx_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tr_rec_target ON transaction_reconciliations(target_tx_id)")
+
+        # v12: Historial mensual de Patrimonio Neto (snapshots)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS net_worth_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                month TEXT NOT NULL UNIQUE,
+                debit_balance INTEGER NOT NULL DEFAULT 0,
+                mercado_pago_balance INTEGER NOT NULL DEFAULT 0,
+                cash_balance INTEGER NOT NULL DEFAULT 0,
+                fintual_balance INTEGER NOT NULL DEFAULT 0,
+                liquid_cash INTEGER NOT NULL DEFAULT 0,
+                third_party_receivable INTEGER NOT NULL DEFAULT 0,
+                total_assets INTEGER NOT NULL DEFAULT 0,
+                own_installments_debt INTEGER NOT NULL DEFAULT 0,
+                third_party_installments_debt INTEGER NOT NULL DEFAULT 0,
+                cmr_current_1c INTEGER NOT NULL DEFAULT 0,
+                total_liabilities INTEGER NOT NULL DEFAULT 0,
+                net_worth INTEGER NOT NULL DEFAULT 0,
+                monthly_base_burn INTEGER NOT NULL DEFAULT 0,
+                emergency_months REAL NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT 'manual',
+                notes TEXT,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_nw_snapshots_month ON net_worth_snapshots(month)")
 
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 

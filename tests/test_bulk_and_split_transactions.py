@@ -201,7 +201,7 @@ def test_migration_v10_to_v11_adds_parent_tx_id_and_preserves_legacy(tmp_path: P
     with TestClient(app) as client:
         with get_conn(db_file) as conn:
             ver = conn.execute("PRAGMA user_version").fetchone()[0]
-            assert ver == 11
+            assert ver >= 11
             cols = {r[1] for r in conn.execute("PRAGMA table_info(transactions)").fetchall()}
             assert "parent_tx_id" in cols
             idxs = {r[1] for r in conn.execute("PRAGMA index_list(transactions)").fetchall()}

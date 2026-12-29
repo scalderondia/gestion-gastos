@@ -113,6 +113,15 @@ function createInitialTxPagination() {
   };
 }
 
+function createInitialWhatIf() {
+  return {
+    active: false,
+    newPurchases: [],
+    prepayments: [],
+    result: null,
+  };
+}
+
 export function resetSessionState() {
   abortAllRequests();
   state.tab = "dashboard";
@@ -131,6 +140,8 @@ export function resetSessionState() {
   state.projCreditCardId = "all";
   state.projVarCatsExpanded = false;
   state.netWorth = null;
+  state.netWorthHistory = null;
+  state.whatIf = createInitialWhatIf();
   state.selectedProjMonth = null;
   state.activePlansFilter = "all";
   state.activePlansPerson = null;
@@ -212,6 +223,8 @@ export const state = {
   projCreditCardId: "all",
   projVarCatsExpanded: false,
   netWorth: null,
+  netWorthHistory: null,
+  whatIf: createInitialWhatIf(),
   selectedProjMonth: null,
   activePlansFilter: "all",
   activePlansPerson: null,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 TxType = Literal[
@@ -465,5 +465,44 @@ class ReconciliationManualCreate(BaseModel):
 class ReconciliationRunOut(BaseModel):
     auto_confirmed: int
     suggested: int
+
+
+class NetWorthSnapshotCreate(BaseModel):
+    month: str | None = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    notes: str | None = Field(default=None, max_length=240)
+
+
+class WhatIfNewPurchase(BaseModel):
+    label: str = Field(..., min_length=1, max_length=120)
+    total_amount: int = Field(..., gt=0)
+    installments: int = Field(..., ge=1, le=60)
+    start_month: str | None = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    monthly_interest_rate_pct: float = Field(default=0.0, ge=0.0, le=15.0)
+    credit_card_id: int | None = None
+
+
+class WhatIfPrepayment(BaseModel):
+    transaction_id: int = Field(..., ge=1)
+    prepay_month: str = Field(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    mode: Literal["full", "partial"] = "full"
+    extra_amount: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _validate_partial_amount(self) -> WhatIfPrepayment:
+        if self.mode == "partial" and self.extra_amount is None:
+            raise ValueError("extra_amount es requerido cuando mode='partial'")
+        return self
+
+
+class ProjectionSimulateRequest(BaseModel):
+    months_ahead: int = Field(default=12, ge=1, le=36)
+    titular: Literal["all", "Titular", "Adicional"] = "all"
+    reference_cycle: str | None = None
+    scenario: Literal["plan", "history"] = "plan"
+    credit_card_id: int | None = None
+    new_purchases: list[WhatIfNewPurchase] = Field(default_factory=list, max_length=20)
+    prepayments: list[WhatIfPrepayment] = Field(default_factory=list, max_length=20)
+
+
 
 
