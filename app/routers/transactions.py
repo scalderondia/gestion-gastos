@@ -141,6 +141,7 @@ def _annotate_tx_reconciliations(conn, rows: list[dict]) -> list[dict]:
 @router.get("/api/transactions")
 def list_transactions(
     month: str | None = None,
+    months: str | None = None,
     month_mode: Literal["billing_cycle", "purchase_month"] = "billing_cycle",
     account_type: AccountFilter = "all",
     credit_card_id: int | None = None,
@@ -173,7 +174,20 @@ def list_transactions(
     if not include_split_parents:
         clauses.append("COALESCE(t.categorized_by, '') != 'split_parent'")
 
-    if month and month != "all":
+    if months is not None and months.strip():
+        req_months = [
+            m.strip()
+            for m in months.split(",")
+            if len(m.strip()) == 7 and m.strip()[4] == "-" and m.strip()[:4].isdigit() and m.strip()[5:].isdigit()
+        ]
+        if req_months:
+            col = "t.billing_cycle" if month_mode == "billing_cycle" else "t.purchase_month"
+            placeholders = ",".join("?" for _ in req_months)
+            clauses.append(f"{col} IN ({placeholders})")
+            params.extend(req_months)
+        else:
+            clauses.append("1=0")
+    elif month and month != "all":
         col = "t.billing_cycle" if month_mode == "billing_cycle" else "t.purchase_month"
         clauses.append(f"{col} = ?")
         params.append(month)

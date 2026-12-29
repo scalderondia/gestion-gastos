@@ -1114,12 +1114,13 @@ test("Frontend Unit Tests - Historical Category Filter & Median (Issue #88)", as
     assert.strictEqual(none.topCat, null);
   });
 
-  test("drillDownToTransactions with month='all' preserves month='all' without overriding from dash.month", () => {
+  test("drillDownToTransactions with eligible months preserves months filter and passes months query param", () => {
     const prevFetch = global.fetch;
     const prevQuerySel = global.document.querySelector;
     const prevGetEl = global.document.getElementById;
     const prevScrollTo = global.window.scrollTo;
     const els = new Map();
+    const fetchedUrls = [];
     global.document.getElementById = (id) => {
       if (!els.has(id)) {
         els.set(id, { ...prevGetEl(id), id, value: "", checked: false, disabled: false, innerHTML: "", textContent: "", querySelector: () => null, classList: { toggle() {}, add() {}, remove() {} } });
@@ -1128,12 +1129,14 @@ test("Frontend Unit Tests - Historical Category Filter & Median (Issue #88)", as
     };
     global.document.querySelector = () => null;
     global.window.scrollTo = () => {};
-    global.fetch = (_url, opts = {}) =>
-      new Promise((_resolve, reject) => {
+    global.fetch = (url, opts = {}) => {
+      fetchedUrls.push(String(url));
+      return new Promise((_resolve, reject) => {
         opts?.signal?.addEventListener("abort", () => {
           reject(new DOMException("Aborted", "AbortError"));
         });
       });
+    };
     try {
       state.tab = "history";
       state.dash.month = "2026-12";
@@ -1141,6 +1144,7 @@ test("Frontend Unit Tests - Historical Category Filter & Median (Issue #88)", as
 
       drillDownToTransactions({
         month: "all",
+        months: ["2026-08", "2026-10"],
         txType: "gasto",
         categoryId: "1",
         subcategoryId: "2",
@@ -1149,12 +1153,15 @@ test("Frontend Unit Tests - Historical Category Filter & Median (Issue #88)", as
 
       assert.strictEqual(state.tab, "transactions");
       assert.strictEqual(state.txFilters.month, "all");
+      assert.deepStrictEqual(state.txFilters.months, ["2026-08", "2026-10"]);
       assert.strictEqual(state.txFilters.categoryId, "1");
       assert.strictEqual(state.txFilters.subcategoryId, "2");
+      assert.ok(fetchedUrls[0].includes("months=2026-08%2C2026-10"));
 
       // Direct tab switch (without fromDash/fromHistory) still syncs "all" to dash.month
       state.tab = "dashboard";
       state.txFilters.month = "all";
+      state.txFilters.months = null;
       switchTab("transactions");
       assert.strictEqual(state.txFilters.month, "2026-12");
     } finally {

@@ -1,9 +1,8 @@
 import { updateUncategorizedBadge } from "./dashboard.js";
 import { renderCategoryAverages, renderCategoryMatrix } from "./matrix.js";
 import { drillDownToTransactions, switchTab } from "./navigation.js";
-import { MONTH_SHORT } from "./state.js";
+import { MONTH_SHORT, readPref, state, writePref } from "./state.js";
 import { syncMonthSelects, syncSharedFilterButtons } from "./selects.js";
-import { state } from "./state.js";
 import { api, beginRequest, esc, fmtCLP, fmtMonth, fmtShortCLP, hideTooltip, isAbortError, safeColor, showTooltip, toast } from "./utils.js";
 
 export async function loadHistory() {
@@ -23,6 +22,22 @@ export async function loadHistory() {
     titular,
     account_type: accountType || "all",
   });
+  if (state.dash.historyMonths === null) {
+    const savedMonthsRaw = readPref("history_eligible_months", null);
+    if (savedMonthsRaw) {
+      try {
+        const parsed = JSON.parse(savedMonthsRaw);
+        if (Array.isArray(parsed)) {
+          state.dash.historyMonths = parsed.map(String);
+        }
+      } catch {
+        state.dash.historyMonths = null;
+      }
+    }
+  }
+  if (Array.isArray(state.dash.historyMonths)) {
+    mqs.set("months", state.dash.historyMonths.join(","));
+  }
   if (creditCardId && creditCardId !== "all") {
     qs.set("credit_card_id", creditCardId);
     mqs.set("credit_card_id", creditCardId);
@@ -45,10 +60,97 @@ export async function loadHistory() {
   state.dash.matrix = matrix;
   syncMonthSelects(data.available_months || [], data.selected_month, { preserveTxMonth: true });
   updateUncategorizedBadge(data.kpis?.total_uncategorized_count ?? data.kpis?.uncategorized_count ?? 0);
+  renderHistoryMonthsBar(matrix);
   renderCategoryAverages(matrix);
   populateHistoryCategorySelect(matrix);
   populateMatrixSubcatSelect(matrix);
   renderCategoryMatrix(matrix, data.selected_month);
+}
+
+export function renderHistoryMonthsBar(matrix) {
+  const bar = document.getElementById("historyMonthsBar");
+  const subEl = document.getElementById("historyMonthsSub");
+  if (!bar) return;
+
+  const avail = matrix?.available_months || matrix?.months || [];
+  const availClosed = matrix?.available_closed_months || matrix?.closed_months || [];
+  const availPartial = new Set(matrix?.available_partial_months || matrix?.partial_months || []);
+
+  if (avail.length === 0) {
+    bar.innerHTML = `<span class="card-sub">Sin meses con gastos registrados.</span>`;
+    if (subEl) subEl.textContent = "";
+    return;
+  }
+
+  let activeSet;
+  if (Array.isArray(state.dash.historyMonths)) {
+    const valid = state.dash.historyMonths.filter((m) => avail.includes(m));
+    activeSet = new Set(valid);
+  } else {
+    activeSet = new Set(availClosed);
+  }
+
+  if (subEl) {
+    subEl.textContent = `${activeSet.size} de ${avail.length} seleccionados`;
+  }
+
+  const formatChipLabel = (ym) => {
+    const [y, m] = String(ym).split("-");
+    const mName = MONTH_SHORT[Number(m)] || m;
+    return `${mName} ${y}`;
+  };
+
+  const chipsHtml = avail
+    .map((m) => {
+      const isOn = activeSet.has(m);
+      const isPart = availPartial.has(m);
+      return `<button type="button" class="cat-chip-toggle ${isOn ? "active" : "inactive"}" data-hist-month="${esc(m)}" aria-pressed="${isOn ? "true" : "false"}" style="--chip-color:#3b82f6" title="Incluir o excluir ${esc(fmtMonth(m))}"><span>${esc(formatChipLabel(m))}${isPart ? " (en curso)" : ""}</span></button>`;
+    })
+    .join("");
+
+  bar.innerHTML = `${chipsHtml}
+    <button type="button" class="chip-quick-btn" id="histMonthsClosedBtn">Todos cerrados</button>
+    <button type="button" class="chip-quick-btn" id="histMonthsLast3Btn">Últimos 3</button>
+    <button type="button" class="chip-quick-btn" id="histMonthsLast6Btn">Últimos 6</button>
+    <button type="button" class="chip-quick-btn" id="histMonthsAllBtn">Todos</button>
+    <button type="button" class="chip-quick-btn" id="histMonthsNoneBtn">Ninguno</button>
+  `;
+
+  const applyMonths = (nextListOrNull) => {
+    if (nextListOrNull === null) {
+      state.dash.historyMonths = null;
+      writePref("history_eligible_months", "");
+    } else {
+      const ordered = avail.filter((m) => nextListOrNull.includes(m));
+      const sameAsDefault =
+        ordered.length === availClosed.length &&
+        ordered.every((m, idx) => m === availClosed[idx]);
+      if (sameAsDefault) {
+        state.dash.historyMonths = null;
+        writePref("history_eligible_months", "");
+      } else {
+        state.dash.historyMonths = ordered;
+        writePref("history_eligible_months", JSON.stringify(ordered));
+      }
+    }
+    loadHistory();
+  };
+
+  bar.querySelectorAll("[data-hist-month]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = btn.dataset.histMonth;
+      const next = new Set(activeSet);
+      if (next.has(m)) next.delete(m);
+      else next.add(m);
+      applyMonths([...next]);
+    });
+  });
+
+  document.getElementById("histMonthsClosedBtn")?.addEventListener("click", () => applyMonths(null));
+  document.getElementById("histMonthsLast3Btn")?.addEventListener("click", () => applyMonths(availClosed.slice(-3)));
+  document.getElementById("histMonthsLast6Btn")?.addEventListener("click", () => applyMonths(availClosed.slice(-6)));
+  document.getElementById("histMonthsAllBtn")?.addEventListener("click", () => applyMonths([...avail]));
+  document.getElementById("histMonthsNoneBtn")?.addEventListener("click", () => applyMonths([]));
 }
 
 export function renderMonthForecastBand(month, closingBalance, forecast) {

@@ -443,9 +443,14 @@ export function renderCategoryAverages(matrix) {
   const closedMonths = matrix?.closed_months || matrix?.months || [];
   const allRows = matrix?.rows || [];
   if (closedMonths.length === 0 || allRows.length === 0) {
+    if (subEl && closedMonths.length === 0) {
+      subEl.textContent = "Selecciona al menos un mes arriba para calcular el promedio.";
+    }
     if (filterBarEl) filterBarEl.innerHTML = "";
     if (summaryEl) summaryEl.innerHTML = "";
-    container.innerHTML = `<p class="card-sub">No hay meses cerrados suficientes para calcular promedios.</p>`;
+    container.innerHTML = closedMonths.length === 0
+      ? `<p class="card-sub">Selecciona al menos un mes elegible arriba para calcular promedios.</p>`
+      : `<p class="card-sub">No hay gastos registrados en los meses seleccionados.</p>`;
     return;
   }
 
@@ -640,6 +645,8 @@ export function renderCategoryAverages(matrix) {
     });
   });
 
+  const drillMonths = closedMonths.length > 0 ? [...closedMonths] : null;
+
   container.querySelectorAll(".avg-subcat-chip").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -647,6 +654,7 @@ export function renderCategoryAverages(matrix) {
       const subKey = btn.dataset.subKey;
       drillDownToTransactions({
         month: "all",
+        months: drillMonths,
         txType: "gasto",
         categoryId: catKey,
         subcategoryId: catKey === "none" ? "" : subKey,
@@ -661,6 +669,7 @@ export function renderCategoryAverages(matrix) {
       const catKey = btn.dataset.catKey;
       drillDownToTransactions({
         month: "all",
+        months: drillMonths,
         txType: "gasto",
         categoryId: catKey,
         subcategoryId: "",
