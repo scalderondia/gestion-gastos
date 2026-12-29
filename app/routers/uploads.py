@@ -32,7 +32,7 @@ from app.schemas import (
     UploadRollbackOut,
     UploadTransactionItemOut,
 )
-from app.reconciliation import reconcile_transactions
+from app.reconciliation import cleanup_reconciliations_for_deleted_txs, reconcile_transactions
 from app.storage import (
     StorageError,
     StorageValidationError,
@@ -457,6 +457,7 @@ def _cleanup_stale_pending_cmr_transactions(
     if not stale_ids:
         return 0
 
+    cleanup_reconciliations_for_deleted_txs(conn, [int(x) for x in stale_ids])
     placeholders = ",".join("?" for _ in stale_ids)
     conn.execute(f"DELETE FROM transactions WHERE id IN ({placeholders})", stale_ids)
     return len(stale_ids)
@@ -663,7 +664,7 @@ async def upload_pdf(
                 else:
                     existing = conn.execute(
                         f"""
-                        SELECT id, cuotas_pendientes, billing_cycle FROM transactions
+                        SELECT id, cuotas_pendientes, billing_cycle, categorized_by FROM transactions
                         WHERE dedup_key = ? OR (dedup_key = ? AND {conn.null_safe_eq_sql("credit_card_id")})
                         LIMIT 1
                         """,
@@ -685,6 +686,15 @@ async def upload_pdf(
                             """,
                             (tx.cuotas_pendientes, upload_id, existing["id"]),
                         )
+                        if dict(existing).get("categorized_by") == "split_parent":
+                            conn.execute(
+                                """
+                                UPDATE transactions
+                                SET cuotas_pendientes = ?, upload_id = ?, updated_at = CURRENT_TIMESTAMP
+                                WHERE parent_tx_id = ?
+                                """,
+                                (tx.cuotas_pendientes, upload_id, existing["id"]),
+                            )
                         updated_rows += 1
                     else:
                         skipped_rows += 1
@@ -1154,6 +1164,7 @@ def list_uploads(
                     SUM(CASE WHEN categorized_by = 'manual' OR notes IS NOT NULL THEN 1 ELSE 0 END) AS manual_edited_count
                 FROM transactions
                 WHERE upload_id IS NOT NULL
+                  AND COALESCE(categorized_by, '') != 'split_parent'
                 GROUP BY upload_id
             ) tx_agg ON tx_agg.upload_id = u.id
             WHERE {where_sql}
@@ -1203,6 +1214,7 @@ def get_upload_detail(
             LEFT JOIN categories c ON c.id = t.category_id
             LEFT JOIN subcategories s ON s.id = t.subcategory_id
             WHERE t.upload_id = ?
+              AND COALESCE(t.categorized_by, '') != 'split_parent'
             ORDER BY t.purchase_date DESC, t.id DESC
             """,
             (upload_id,),
@@ -1331,7 +1343,8 @@ def reassign_upload_credit_card(
         tx_rows = conn.execute(
             """
             SELECT id, purchase_date, billing_cycle, description_raw, titular_adicional,
-                   monto, valor_cuota, cuotas_pendientes, occurrence_index
+                   monto, valor_cuota, cuotas_pendientes, occurrence_index,
+                   parent_tx_id, dedup_key
             FROM transactions
             WHERE upload_id = ? AND account_type = 'credit_cmr'
             ORDER BY id ASC
@@ -1345,6 +1358,11 @@ def reassign_upload_credit_card(
         conflicts = 0
 
         for r in tx_rows:
+            if r["parent_tx_id"] is not None:
+                new_key = r["dedup_key"]
+                seen_new_keys.add(new_key)
+                updates.append((int(r["id"]), new_key))
+                continue
             new_key = make_dedup_key(
                 r["purchase_date"],
                 r["description_raw"],
@@ -1424,7 +1442,7 @@ def rollback_upload(
             """
             SELECT
                 COUNT(*) AS total_tx,
-                SUM(CASE WHEN categorized_by = 'manual' OR notes IS NOT NULL THEN 1 ELSE 0 END) AS manual_cnt
+                SUM(CASE WHEN categorized_by IN ('manual', 'split_parent') OR parent_tx_id IS NOT NULL OR notes IS NOT NULL THEN 1 ELSE 0 END) AS manual_cnt
             FROM transactions
             WHERE upload_id = ?
             """,
@@ -1460,6 +1478,19 @@ def rollback_upload(
     still_referenced = False
 
     with runtime_conn(tenant_id) as conn:
+        up_tx_rows = conn.execute(
+            "SELECT id FROM transactions WHERE upload_id = ?",
+            (upload_id,),
+        ).fetchall()
+        up_tx_ids = [int(r["id"]) for r in up_tx_rows]
+        if up_tx_ids:
+            ph = ",".join("?" for _ in up_tx_ids)
+            child_rows = conn.execute(
+                f"SELECT id FROM transactions WHERE parent_tx_id IN ({ph})",
+                up_tx_ids,
+            ).fetchall()
+            all_tx_ids = list(dict.fromkeys([*up_tx_ids, *(int(c["id"]) for c in child_rows)]))
+            cleanup_reconciliations_for_deleted_txs(conn, all_tx_ids)
         conn.execute("DELETE FROM transactions WHERE upload_id = ?", (upload_id,))
         conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
         if storage_key:
