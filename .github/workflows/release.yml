@@ -114,19 +114,55 @@ jobs:
           git push origin "$NEXT_TAG"
           gh release create "$NEXT_TAG" --title "$NEXT_TAG" --generate-notes
 
+  back_merge:
+    needs: release
+    if: always() && github.event_name == 'push' && (needs.release.result == 'success' || needs.release.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Back-merge main into develop
-        if: github.event_name == 'push'
-        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git ls-remote --exit-code --heads origin develop >/dev/null 2>&1; then
-            git fetch origin develop main
-            git checkout -B develop origin/develop
-            if git merge --no-edit origin/main; then
-              git push origin develop
+          if ! git ls-remote --exit-code --heads origin develop >/dev/null 2>&1; then
+            echo "develop branch not found; skipping back-merge."
+            exit 0
+          fi
+
+          git fetch origin develop main
+          if git merge-base --is-ancestor origin/main origin/develop; then
+            echo "origin/develop already contains origin/main."
+            exit 0
+          fi
+
+          git checkout -B develop origin/develop
+          if ! git merge --no-edit origin/main; then
+            unmerged="$(git diff --name-only --diff-filter=U)"
+            if [ "$unmerged" = "VERSION" ]; then
+              git checkout --ours VERSION
+              git add VERSION
+              git commit --no-edit
             else
-              echo "::warning::Back-merge from main to develop had conflicts; resolve manually."
+              echo "::warning::Back-merge from main to develop had conflicts ($unmerged); aborting."
               git merge --abort || true
+              exit 0
             fi
+          fi
+
+          if git push origin develop; then
+            echo "Back-merged origin/main into develop."
+          else
+            short_sha="$(git rev-parse --short origin/main)"
+            bm_branch="chore/back-merge-main-${short_sha}"
+            git checkout -B "$bm_branch"
+            git push -u origin "$bm_branch" --force
+            gh pr create --base develop --head "$bm_branch" \
+              --title "chore: back-merge main (${short_sha}) into develop" \
+              --body "Back-merge automático de \`main\` hacia \`develop\` (fallback por rama protegida)." || true
           fi
