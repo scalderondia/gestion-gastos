@@ -2,7 +2,7 @@ import { loadDashboard, updateUncategorizedBadge } from "./dashboard.js";
 import { closeModal, openModal } from "./navigation.js";
 import { getSubcategories, syncSubcategorySelect } from "./selects.js";
 import { state } from "./state.js";
-import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, suggestPattern, toast } from "./utils.js";
+import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, safeColor, suggestPattern, toast } from "./utils.js";
 
 export function distributeEqualSplit(totalAmount, count) {
   const total = Math.abs(Math.round(Number(totalAmount) || 0));
@@ -504,11 +504,11 @@ export function renderTxRowHtml(tx) {
   const dispMonto = (!isDebit && Number(tx.valor_cuota) < 0 && Number(tx.monto) > 0) ? -Number(tx.monto) : Number(tx.monto);
   let acctPill = `<span class="pill pill-info">CMR</span>`;
   if (tx.account_type === "credit_cmr" && tx.credit_card_name) {
-    const ccColor = tx.credit_card_color || "#4338ca";
+    const ccColor = safeColor(tx.credit_card_color, "#4338ca");
     const ccLabel = tx.credit_card_last4
       ? `${tx.credit_card_name} #${tx.credit_card_last4}`
       : tx.credit_card_name;
-    acctPill = `<span class="card-badge" style="--card-color:${esc(ccColor)}"><span class="card-badge-dot"></span>${esc(ccLabel)}</span>`;
+    acctPill = `<span class="card-badge" style="--card-color:${ccColor}"><span class="card-badge-dot"></span>${esc(ccLabel)}</span>`;
   } else if (tx.account_type === "debit_checking") {
     acctPill = `<span class="pill ${isIncome ? "pill-ok" : "pill-over"}">${isIncome ? "Débito · Abono" : "Débito · Cargo"}</span>`;
   } else if (tx.account_type === "mercado_pago") {

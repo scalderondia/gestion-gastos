@@ -164,7 +164,7 @@ export function renderNetWorthHistory(history) {
       const d = pt.dataset;
       showTooltip(
         e,
-        `<strong>${fmtMonth(d.m)}</strong><br>
+        `<strong>${esc(fmtMonth(d.m))}</strong><br>
         Patrimonio Neto: <strong>${fmtCLP(Number(d.nw))}</strong><br>
         Activos: ${fmtCLP(Number(d.assets))} · Pasivos: −${fmtCLP(Number(d.liab))}<br>
         Fondo Emergencia: ${Number(d.ef).toFixed(1)} meses`
@@ -258,10 +258,10 @@ export function renderProjCreditCardsBreakdown(byCard) {
       const used = Number(c.used_limit || 0);
       const titleLabel = c.last4 ? `${c.name} (#${c.last4})` : c.name;
       return `
-        <div class="cc-breakdown-card" style="--cc-color:${esc(color)};cursor:default;">
+        <div class="cc-breakdown-card" style="--cc-color:${color};cursor:default;">
           <div class="cc-breakdown-head">
             <div class="cc-breakdown-title">
-              <span class="cc-dot" style="background:${esc(color)}"></span>
+              <span class="cc-dot" style="background:${color}"></span>
               <div>
                 <div class="cc-name">${esc(titleLabel)}</div>
                 ${c.bank ? `<div class="cc-bank">${esc(c.bank)}</div>` : ""}
@@ -711,7 +711,7 @@ export function renderProjectionChart(months, baselineOverlay = null) {
       const vars = Number(d.var);
       showTooltip(
         e,
-        `<strong>${fmtMonth(d.m)}</strong><br>
+        `<strong>${esc(fmtMonth(d.m))}</strong><br>
         <span style="color:#6ee7b7">● Saldo Libre Mensual: <strong>${bal >= 0 ? "+" : ""}${fmtCLP(bal)}</strong></span><br>
         <span style="color:#7dd3fc">● Ahorro Acumulado: <strong>${fmtCLP(cum)}</strong></span><br>
         <span style="color:#c4b5fd">● Cuotas CMR Activas: <strong>${fmtCLP(cmr)}</strong></span><br>
