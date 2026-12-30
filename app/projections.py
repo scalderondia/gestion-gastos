@@ -5,6 +5,8 @@ import sqlite3
 from collections import defaultdict
 from datetime import date, datetime
 
+FUTURE_SUMMARY_MONTHS = 12
+
 
 def add_months(ym: str, offset: int) -> str:
     year, month = map(int, ym.split("-"))

@@ -246,16 +246,30 @@ export function syncSharedFilterButtons() {
   });
 }
 
-export function syncMonthSelects(months, selectedMonth, { preserveTxMonth = false } = {}) {
+export function buildMonthOptionsHtml(months, selectedMonth, currentMonth = null) {
+  if (!months || months.length === 0) {
+    return `<option value="latest">Sin datos</option>`;
+  }
+  const renderOption = (m) =>
+    `<option value="${esc(m)}" ${m === selectedMonth ? "selected" : ""}>${esc(fmtMonth(m))}</option>`;
+
+  if (currentMonth) {
+    const future = months.filter((m) => m > currentMonth);
+    const pastOrCurrent = months.filter((m) => m <= currentMonth);
+    if (future.length > 0 && pastOrCurrent.length > 0) {
+      return (
+        `<optgroup label="Meses futuros">${future.map(renderOption).join("")}</optgroup>` +
+        `<optgroup label="Mes actual e histórico">${pastOrCurrent.map(renderOption).join("")}</optgroup>`
+      );
+    }
+  }
+  return months.map(renderOption).join("");
+}
+
+export function syncMonthSelects(months, selectedMonth, { preserveTxMonth = false, currentMonth = null } = {}) {
   const dashMonthSel = document.getElementById("dashMonthSelect");
   if (dashMonthSel) {
-    if (!months || months.length === 0) {
-      dashMonthSel.innerHTML = `<option value="latest">Sin datos</option>`;
-    } else {
-      dashMonthSel.innerHTML = months
-        .map((m) => `<option value="${m}" ${m === selectedMonth ? "selected" : ""}>${fmtMonth(m)}</option>`)
-        .join("");
-    }
+    dashMonthSel.innerHTML = buildMonthOptionsHtml(months, selectedMonth, currentMonth);
   }
   if (selectedMonth) {
     state.dash.month = selectedMonth;

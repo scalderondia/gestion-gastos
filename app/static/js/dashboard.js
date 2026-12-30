@@ -46,7 +46,7 @@ export async function loadDashboard() {
 
   const months = data.available_months || [];
   if (months.length === 0) {
-    syncMonthSelects([], null);
+    syncMonthSelects([], null, { currentMonth: data.current_month });
     document.getElementById("dashEmptyState").classList.remove("hidden");
     document.getElementById("dashContent").classList.add("hidden");
     updateUncategorizedBadge(0);
@@ -56,7 +56,10 @@ export async function loadDashboard() {
   document.getElementById("dashEmptyState").classList.add("hidden");
   document.getElementById("dashContent").classList.remove("hidden");
 
-  syncMonthSelects(months, data.selected_month, { preserveTxMonth: state.tab === "transactions" });
+  syncMonthSelects(months, data.selected_month, {
+    preserveTxMonth: state.tab === "transactions",
+    currentMonth: data.current_month,
+  });
   if (state.tab === "dashboard" && !state.openModal) {
     replaceHistoryState(null);
   }

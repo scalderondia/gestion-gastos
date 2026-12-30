@@ -62,7 +62,10 @@ export async function loadHistory() {
   }
   state.dash.data = data;
   state.dash.matrix = matrix;
-  syncMonthSelects(data.available_months || [], data.selected_month, { preserveTxMonth: true });
+  syncMonthSelects(data.available_months || [], data.selected_month, {
+    preserveTxMonth: true,
+    currentMonth: data.current_month,
+  });
   updateUncategorizedBadge(data.kpis?.total_uncategorized_count ?? data.kpis?.uncategorized_count ?? 0);
   renderHistoryMonthsBar(matrix);
   renderCategoryAverages(matrix);

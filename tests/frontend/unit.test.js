@@ -58,7 +58,7 @@ let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeader
   drillDownToTransactions, switchTab,
   formatWhatIfDelta, buildWhatIfSimulationPayload, summarizeNetWorthHistoryDelta,
   fmtShortCLP, suggestPattern, formatActiveMonths, isGenericThirdPartyName, appliesToMonth,
-  formatCreditCardLabel, getSubcategories,
+  formatCreditCardLabel, getSubcategories, buildMonthOptionsHtml,
   renderSubOptionsHtml, renderTxBudgetTagHtml, renderTxRowHtml,
   getMatrixSeriesContext, getDefaultActiveMatrixKeys, ensureActiveMatrixSeries,
   renderMatrixLineChart, renderMatrixStackedChart, renderHistoryChart;
@@ -83,7 +83,7 @@ test.before(async () => {
   ({ validateSplitParts, distributeEqualSplit, computeManualValorCuota, buildManualTransactionPayload, renderSubOptionsHtml, renderTxBudgetTagHtml, renderTxRowHtml, renderTxReconciliationBadgeHtml } = await load("transactions.js"));
   ({ renderReconciliationCardHtml, formatAccountLabel } = await load("reconciliations.js"));
   ({ formatWhatIfDelta, buildWhatIfSimulationPayload, summarizeNetWorthHistoryDelta } = await load("whatif.js"));
-  ({ formatCreditCardLabel, getSubcategories } = await load("selects.js"));
+  ({ formatCreditCardLabel, getSubcategories, buildMonthOptionsHtml } = await load("selects.js"));
   ({ getMatrixSeriesContext, getDefaultActiveMatrixKeys, ensureActiveMatrixSeries, renderMatrixLineChart, renderMatrixStackedChart } = await load("matrix.js"));
 });
 
@@ -1799,5 +1799,46 @@ test.describe("Frontend Unit Tests - Security UI Regressions (Issue #102)", () =
       global.window.innerWidth = prevInnerWidth;
       global.window.innerHeight = prevInnerHeight;
     }
+  });
+});
+
+test.describe("Frontend Unit Tests - buildMonthOptionsHtml", () => {
+  test("groups future and current/historical months with optgroup", () => {
+    const html = buildMonthOptionsHtml(
+      ["2027-02", "2027-01", "2026-12", "2026-11"],
+      "2026-12",
+      "2026-12"
+    );
+    assert.ok(html.includes('<optgroup label="Meses futuros">'));
+    assert.ok(html.includes('<optgroup label="Mes actual e histórico">'));
+    assert.ok(html.indexOf('value="2027-02"') < html.indexOf('value="2027-01"'));
+    assert.ok(html.indexOf('value="2027-01"') < html.indexOf('Mes actual e histórico'));
+    assert.ok(html.includes('<option value="2026-12" selected>Diciembre 2026</option>'));
+    assert.ok(!html.includes('<option value="2027-01" selected>'));
+  });
+
+  test("marks selected future month properly", () => {
+    const html = buildMonthOptionsHtml(
+      ["2027-03", "2026-12"],
+      "2027-03",
+      "2026-12"
+    );
+    assert.ok(html.includes('<option value="2027-03" selected>Marzo 2027</option>'));
+    assert.ok(html.includes('<option value="2026-12" >Diciembre 2026</option>'));
+  });
+
+  test("renders flat list without currentMonth or single group", () => {
+    const noCurrent = buildMonthOptionsHtml(["2026-12", "2026-11"], "2026-11", null);
+    assert.ok(!noCurrent.includes("<optgroup"));
+    assert.ok(noCurrent.includes('<option value="2026-11" selected>Noviembre 2026</option>'));
+
+    const allPast = buildMonthOptionsHtml(["2026-12", "2026-11"], "2026-12", "2026-12");
+    assert.ok(!allPast.includes("<optgroup"));
+    assert.ok(allPast.includes('<option value="2026-12" selected>Diciembre 2026</option>'));
+  });
+
+  test("renders empty placeholder when no months exist", () => {
+    assert.strictEqual(buildMonthOptionsHtml([], null, "2026-12"), '<option value="latest">Sin datos</option>');
+    assert.strictEqual(buildMonthOptionsHtml(null, null, "2026-12"), '<option value="latest">Sin datos</option>');
   });
 });
