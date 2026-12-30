@@ -853,11 +853,14 @@ def compute_credit_cards_usage(
     def _card_current_cycle_1c_parts(cid: int | None) -> tuple[int, int, str | None]:
         cid_sql = "AND credit_card_id IS NULL" if cid is None else "AND credit_card_id = ?"
         cid_params: tuple = () if cid is None else (cid,)
-        cycle_row = conn.execute(
-            f"SELECT MAX(billing_cycle) FROM transactions WHERE account_type = 'credit_cmr' {cid_sql}",
-            cid_params,
-        ).fetchone()
-        card_cycle = cycle_row[0] if cycle_row and cycle_row[0] else reference_cycle
+        if reference_cycle:
+            card_cycle = reference_cycle
+        else:
+            cycle_row = conn.execute(
+                f"SELECT MAX(billing_cycle) FROM transactions WHERE account_type = 'credit_cmr' {cid_sql}",
+                cid_params,
+            ).fetchone()
+            card_cycle = cycle_row[0] if cycle_row and cycle_row[0] else None
         if not card_cycle:
             return 0, 0, None
         c1 = conn.execute(
