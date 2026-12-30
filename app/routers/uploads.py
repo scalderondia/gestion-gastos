@@ -213,26 +213,43 @@ def _ingest_debit_statement(
     for tx in statement.transactions:
         norm_monto = abs(int(tx.monto or 0))
         norm_income = 1 if tx.is_income else 0
-        legacy_key = tx.dedup_key
-        effective_dedup_key = make_debit_dedup_key(
+        base_key = make_debit_dedup_key(
             tx.purchase_date,
             tx.description_raw,
             norm_monto,
             norm_income,
             tx.occurrence_index,
-            bank_account_id=resolved_bank_account_id,
         )
+        legacy_key = tx.dedup_key or base_key
+        if not tx.dedup_key or tx.dedup_key == base_key:
+            effective_dedup_key = make_debit_dedup_key(
+                tx.purchase_date,
+                tx.description_raw,
+                norm_monto,
+                norm_income,
+                tx.occurrence_index,
+                bank_account_id=resolved_bank_account_id,
+            )
+        else:
+            effective_dedup_key = tx.dedup_key
         legacy_neg_key = make_legacy_signed_debit_dedup_key(
             tx.purchase_date, tx.description_raw, -norm_monto, norm_income, tx.occurrence_index
         )
+
+        if resolved_bank_account_id is not None:
+            same_or_legacy_ba_sql = "(bank_account_id = ? OR bank_account_id IS NULL)"
+            ba_match_params: tuple = (resolved_bank_account_id,)
+        else:
+            same_or_legacy_ba_sql = "bank_account_id IS NULL"
+            ba_match_params = ()
 
         existing = conn.execute(
             f"""
             SELECT id, saldo, monto, valor_cuota FROM transactions
             WHERE dedup_key = ?
-               OR (dedup_key = ? AND {conn.null_safe_eq_sql("bank_account_id")})
+               OR (dedup_key = ? AND {same_or_legacy_ba_sql})
             """,
-            (effective_dedup_key, legacy_key, resolved_bank_account_id),
+            (effective_dedup_key, legacy_key, *ba_match_params),
         ).fetchone()
 
         if not existing and legacy_neg_key not in (effective_dedup_key, legacy_key):
@@ -240,9 +257,9 @@ def _ingest_debit_statement(
                 f"""
                 SELECT id, saldo, monto, valor_cuota FROM transactions
                 WHERE dedup_key = ? AND account_type = 'debit_checking'
-                  AND {conn.null_safe_eq_sql("bank_account_id")}
+                  AND {same_or_legacy_ba_sql}
                 """,
-                (legacy_neg_key, resolved_bank_account_id),
+                (legacy_neg_key, *ba_match_params),
             ).fetchone()
             if legacy_existing:
                 collision = conn.execute(

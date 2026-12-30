@@ -142,6 +142,20 @@ def compute_bank_accounts_balances(
                 """,
                 (*ba_params, selected_month),
             ).fetchone()
+            if tx_bal_row is None and month_col != "t.purchase_month":
+                tx_bal_row = conn.execute(
+                    f"""
+                    SELECT t.id, t.upload_id, t.purchase_date, t.saldo
+                    FROM transactions t
+                    WHERE t.account_type = 'debit_checking'
+                      AND {ba_where_t}
+                      AND t.saldo IS NOT NULL
+                      AND t.purchase_month <= ?
+                    ORDER BY t.purchase_date DESC, COALESCE(t.upload_id, 0) DESC, t.id ASC
+                    LIMIT 1
+                    """,
+                    (*ba_params, selected_month),
+                ).fetchone()
         else:
             tx_bal_row = conn.execute(
                 f"""

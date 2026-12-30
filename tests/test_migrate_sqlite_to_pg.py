@@ -39,9 +39,16 @@ def _create_populated_sqlite(db_path: Path, id_offset: int = 0) -> None:
             conn.execute("DELETE FROM transactions")
             conn.execute("DELETE FROM uploads")
             conn.execute("DELETE FROM credit_cards")
+            conn.execute("DELETE FROM bank_accounts")
             conn.execute("DELETE FROM rules")
             conn.execute("DELETE FROM subcategories")
             conn.execute("DELETE FROM categories")
+
+            conn.execute(
+                "INSERT INTO bank_accounts (id, name, bank, account_type, account_number, last4, initial_balance, color, is_active, created_at) "
+                "VALUES (?, 'Cuenta Corriente Principal', 'Falabella', 'checking', NULL, NULL, 0, '#0f766e', 1, '2026-01-01 00:00:00')",
+                (35 + id_offset,),
+            )
 
             conn.execute(
                 "INSERT INTO categories (id, name, color, monthly_budget, sort_order) VALUES (?, ?, ?, ?, ?)",
