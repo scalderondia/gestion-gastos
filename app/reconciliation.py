@@ -165,7 +165,7 @@ def reconcile_transactions(
             SELECT id, account_type, purchase_date, purchase_month, billing_cycle,
                    description_raw, description_clean, monto, valor_cuota,
                    is_income, tx_type, category_id, categorized_by,
-                   credit_card_id, COALESCE(exclude_from_summary, FALSE) AS exclude_from_summary
+                   credit_card_id, bank_account_id, COALESCE(exclude_from_summary, FALSE) AS exclude_from_summary
             FROM transactions
             WHERE COALESCE(exclude_from_summary, FALSE) = FALSE
               AND COALESCE(categorized_by, '') != 'split_parent'
@@ -251,7 +251,10 @@ def reconcile_transactions(
         src_date = _to_date(src["purchase_date"])
         for tgt in targets_non_credit_in:
             if tgt["account_type"] == src["account_type"]:
-                continue
+                if src["account_type"] != "debit_checking":
+                    continue
+                if src.get("bank_account_id") == tgt.get("bank_account_id"):
+                    continue
             if not _in_scope(src, tgt):
                 continue
             tgt_amt = abs(int(tgt["monto"] or 0))

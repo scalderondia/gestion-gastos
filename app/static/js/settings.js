@@ -3,7 +3,7 @@ import { loadDashboard } from "./dashboard.js";
 import { confirmDialog } from "./dialogs.js";
 import { closeModal, drillDownToTransactions, openModal } from "./navigation.js";
 import { loadWorkspace } from "./onboarding.js";
-import { loadCategories, loadCreditCards } from "./selects.js";
+import { loadBankAccounts, loadCategories, loadCreditCards } from "./selects.js";
 import { state } from "./state.js";
 import { loadTransactions } from "./transactions.js";
 import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, safeColor, toast } from "./utils.js";
@@ -66,9 +66,10 @@ export async function loadSettings() {
       openUploadDetailModal(Number(btn.dataset.uploadId));
     });
   });
-  await loadCreditCards();
+  await Promise.all([loadCreditCards(), loadBankAccounts()]);
   if (signal.aborted) return;
   renderCreditCardsManager();
+  renderBankAccountsManager();
   renderCategoriesManager();
   await loadBillingSection();
 }
@@ -176,6 +177,111 @@ export function openCreditCardModal(card = null) {
   openModal("creditCardModal");
 }
 
+export function renderBankAccountsManager() {
+  const tbody = document.getElementById("bankAccountsTableBody");
+  if (!tbody) return;
+  const accounts = state.bankAccounts || [];
+  if (accounts.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#64748b;padding:16px;">No hay cuentas bancarias registradas.</td></tr>`;
+    return;
+  }
+
+  const typeLabels = { checking: "Corriente", vista: "Vista", savings: "Ahorro" };
+  tbody.innerHTML = accounts
+    .map((a) => {
+      const isActive = Number(a.is_active) === 1;
+      const color = safeColor(a.color, "#0f766e");
+      const numInfo = a.last4 ? `•••• ${esc(a.last4)}` : (a.account_number ? esc(a.account_number) : "<span style='color:#94a3b8'>--</span>");
+      return `
+        <tr data-ba-id="${a.id}" class="${isActive ? "" : "cc-row-archived"}">
+          <td data-label="Cuenta">
+            <span class="card-badge" style="--card-color:${esc(color)}">
+              <span class="card-badge-dot"></span>${esc(a.name)}
+            </span>
+          </td>
+          <td data-label="Banco">${esc(a.bank || "Falabella")}</td>
+          <td data-label="Tipo">${esc(typeLabels[a.account_type] || a.account_type || "Corriente")}</td>
+          <td data-label="N° / Últ. 4">${numInfo}</td>
+          <td data-label="Estado">
+            <span class="pill ${isActive ? "pill-ok" : "pill-warn"}">${isActive ? "Activa" : "Archivada"}</span>
+          </td>
+          <td class="col-actions" style="text-align:right;white-space:nowrap;">
+            <button type="button" class="btn btn-secondary btn-sm btn-edit-ba">Editar</button>
+            <button type="button" class="btn btn-secondary btn-sm btn-toggle-ba">${isActive ? "Archivar" : "Activar"}</button>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  tbody.querySelectorAll("tr[data-ba-id]").forEach((tr) => {
+    const baId = Number(tr.dataset.baId);
+    const acct = accounts.find((a) => a.id === baId);
+    if (!acct) return;
+
+    tr.querySelector(".btn-edit-ba").addEventListener("click", () => {
+      openBankAccountModal(acct);
+    });
+
+    tr.querySelector(".btn-toggle-ba").addEventListener("click", async () => {
+      const nextActive = Number(acct.is_active) === 1 ? 0 : 1;
+      try {
+        await api(`/api/bank-accounts/${baId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_active: nextActive }),
+        });
+        toast(nextActive ? "Cuenta bancaria activada" : "Cuenta bancaria archivada");
+        await loadBankAccounts();
+        renderBankAccountsManager();
+      } catch (err) {
+        toast(err.message || "Error al actualizar cuenta bancaria", true);
+      }
+    });
+  });
+}
+
+export function openBankAccountModal(acct = null) {
+  const titleEl = document.getElementById("bankAccountModalTitle");
+  const idEl = document.getElementById("baId");
+  const nameEl = document.getElementById("baName");
+  const bankEl = document.getElementById("baBank");
+  const typeEl = document.getElementById("baType");
+  const numEl = document.getElementById("baAccountNumber");
+  const last4El = document.getElementById("baLast4");
+  const initBalEl = document.getElementById("baInitialBalance");
+  const colorEl = document.getElementById("baColor");
+
+  if (acct) {
+    titleEl.textContent = "Editar Cuenta Bancaria";
+    idEl.value = String(acct.id);
+    nameEl.value = acct.name || "";
+    if (![...bankEl.options].some((o) => o.value === acct.bank)) {
+      const opt = document.createElement("option");
+      opt.value = acct.bank;
+      opt.textContent = acct.bank;
+      bankEl.appendChild(opt);
+    }
+    bankEl.value = acct.bank || "Falabella";
+    typeEl.value = acct.account_type || "checking";
+    numEl.value = acct.account_number || "";
+    last4El.value = acct.last4 || "";
+    initBalEl.value = acct.initial_balance ?? 0;
+    colorEl.value = acct.color || "#0f766e";
+  } else {
+    titleEl.textContent = "Nueva Cuenta Bancaria";
+    idEl.value = "";
+    nameEl.value = "";
+    bankEl.value = "Falabella";
+    typeEl.value = "checking";
+    numEl.value = "";
+    last4El.value = "";
+    initBalEl.value = "0";
+    colorEl.value = "#0f766e";
+  }
+  openModal("bankAccountModal");
+}
+
 export function renderCategoriesManager() {
   const wrap = document.getElementById("categoriesManagerList");
   wrap.innerHTML = state.categories
@@ -267,6 +373,8 @@ export async function handlePdfUpload(file) {
   if (pwd) formData.append("password", pwd);
   const cardId = document.getElementById("uploadCreditCardSelect")?.value;
   if (cardId) formData.append("credit_card_id", cardId);
+  const baId = document.getElementById("uploadBankAccountSelect")?.value;
+  if (baId) formData.append("bank_account_id", baId);
 
   try {
     toast(`Procesando ${file.name}...`);
@@ -351,9 +459,11 @@ export function renderUploadDetailModal(detail) {
 
   const cardBadge = detail.credit_card_name
     ? `<span class="card-badge" style="--card-color:${esc(safeColor(detail.credit_card_color, "#ef4444"))}"><span class="card-badge-dot"></span>${esc(detail.credit_card_name)}</span>`
-    : detail.account_type === "debit_checking"
-      ? `<span class="pill pill-ok">Débito</span>`
-      : `<span class="pill pill-info">CMR (sin tarjeta)</span>`;
+    : detail.bank_account_name
+      ? `<span class="card-badge" style="--card-color:${esc(safeColor(detail.bank_account_color, "#0f766e"))}"><span class="card-badge-dot"></span>${esc(detail.bank_account_name)}</span>`
+      : detail.account_type === "debit_checking"
+        ? `<span class="pill pill-ok">Débito</span>`
+        : `<span class="pill pill-info">CMR (sin tarjeta)</span>`;
 
   document.getElementById("uploadDetailMeta").innerHTML = `
     ${cardBadge}
@@ -381,6 +491,22 @@ export function renderUploadDetailModal(detail) {
       .join("");
   } else {
     reassignBox.classList.add("hidden");
+  }
+
+  const reassignBaBox = document.getElementById("uploadReassignBankBox");
+  const baSel = document.getElementById("uploadReassignBankSelect");
+  if (reassignBaBox && baSel) {
+    if (detail.can_reassign_bank_account && (state.bankAccounts || []).length > 0) {
+      reassignBaBox.classList.remove("hidden");
+      baSel.innerHTML = (state.bankAccounts || [])
+        .map(
+          (a) =>
+            `<option value="${a.id}" ${a.id === detail.bank_account_id ? "selected" : ""}>${esc(a.name)}${a.last4 ? ` (•••• ${esc(a.last4)})` : ""}</option>`
+        )
+        .join("");
+    } else {
+      reassignBaBox.classList.add("hidden");
+    }
   }
 
   const dlBtn = document.getElementById("uploadDownloadPdfBtn");
@@ -451,6 +577,30 @@ export async function handleUploadCardReassign() {
     if (state.tab === "transactions") await loadTransactions();
   } catch (err) {
     toast(err.message || "Error al reasignar tarjeta", true);
+  }
+}
+
+export async function handleUploadBankAccountReassign() {
+  const uploadId = Number(document.getElementById("uploadDetailId").value);
+  const targetBaId = Number(document.getElementById("uploadReassignBankSelect").value);
+  if (!uploadId || !targetBaId) return;
+  try {
+    const res = await api(`/api/uploads/${uploadId}/bank-account`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bank_account_id: targetBaId }),
+    });
+    toast(
+      res.updated_transactions > 0
+        ? `Cuenta reasignada a ${res.bank_account_name} (${res.updated_transactions} mov.)`
+        : "La cartola ya estaba asociada a esa cuenta"
+    );
+    await openUploadDetailModal(uploadId);
+    await loadSettings();
+    await loadDashboard();
+    if (state.tab === "transactions") await loadTransactions();
+  } catch (err) {
+    toast(err.message || "Error al reasignar cuenta bancaria", true);
   }
 }
 

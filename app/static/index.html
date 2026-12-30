@@ -95,6 +95,12 @@
                 <option value="all">Todas las tarjetas</option>
               </select>
             </div>
+            <div class="filter-group">
+              <label for="dashBankAccountSelect">Cuenta Débito</label>
+              <select id="dashBankAccountSelect" class="input">
+                <option value="all">Todas las cuentas</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -171,6 +177,16 @@
               </div>
             </div>
             <div id="dashCreditCardsGrid" class="cc-breakdown-grid"></div>
+          </div>
+
+          <div class="card card-compact hidden" id="dashBankAccountsCard">
+            <div class="card-header" style="margin-bottom:10px;align-items:center;gap:8px;">
+              <div>
+                <h3 style="font-size:14.5px;">Desglose por Cuenta Bancaria (Débito / Vista)</h3>
+                <p class="card-sub">Haz clic en una cuenta para filtrar el resumen y análisis</p>
+              </div>
+            </div>
+            <div id="dashBankAccountsGrid" class="cc-breakdown-grid"></div>
           </div>
 
           <div class="card card-compact" id="monthHealthCard">
@@ -269,6 +285,12 @@
             <label for="histCreditCardSelect">Tarjeta Crédito</label>
             <select id="histCreditCardSelect" class="input">
               <option value="all">Todas las tarjetas</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="histBankAccountSelect">Cuenta Débito</label>
+            <select id="histBankAccountSelect" class="input">
+              <option value="all">Todas las cuentas</option>
             </select>
           </div>
         </div>
@@ -376,6 +398,12 @@
           <div class="filter-group">
             <label for="txCreditCardSelect">Tarjeta Crédito</label>
             <select id="txCreditCardSelect" class="input">
+              <option value="all">Todas</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="txBankAccountSelect">Cuenta Débito</label>
+            <select id="txBankAccountSelect" class="input">
               <option value="all">Todas</option>
             </select>
           </div>
@@ -824,6 +852,9 @@
               <select id="uploadCreditCardSelect" class="input" title="Tarjeta de crédito destino para cartolas CMR">
                 <option value="">Detección automática (por últimos 4 dígitos)</option>
               </select>
+              <select id="uploadBankAccountSelect" class="input" title="Cuenta bancaria destino para cartolas débito/vista">
+                <option value="">Detección automática (por N° cuenta / banco)</option>
+              </select>
               <input type="password" id="pdfPasswordInput" class="input"
                 placeholder="Contraseña del PDF (opcional, si tiene)" />
             </div>
@@ -902,6 +933,31 @@
                 </tr>
               </thead>
               <tbody id="creditCardsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:18px;">
+          <div class="card-header">
+            <div>
+              <h3>Cuentas Bancarias (Débito / Vista)</h3>
+              <p class="card-sub">Administra tus cuentas corrientes, vista y ahorro para separar saldos y evitar colisiones</p>
+            </div>
+            <button type="button" id="openBankAccountModalBtn" class="btn btn-primary">+ Nueva Cuenta Bancaria</button>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table compact table-bank-accounts">
+              <thead>
+                <tr>
+                  <th>Cuenta</th>
+                  <th>Banco</th>
+                  <th>Tipo</th>
+                  <th>N° / Últ. 4</th>
+                  <th>Estado</th>
+                  <th style="text-align:right;">Acciones</th>
+                </tr>
+              </thead>
+              <tbody id="bankAccountsTableBody"></tbody>
             </table>
           </div>
         </div>
@@ -1036,6 +1092,67 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" id="cancelCreditCardModal">Cancelar</button>
           <button type="submit" class="btn btn-primary" id="saveCreditCardBtn">Guardar tarjeta</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="bankAccountModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="bankAccountModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="bankAccountModalTitle">Nueva Cuenta Bancaria</h3>
+        <button type="button" class="icon-btn" id="closeBankAccountModal" aria-label="Cerrar">✕</button>
+      </div>
+      <form id="bankAccountForm" class="modal-form">
+        <input type="hidden" id="baId" />
+        <label for="baName">Nombre de la cuenta</label>
+        <input type="text" id="baName" class="input" placeholder="Ej. Cuenta Corriente Chile" required maxlength="100" />
+        <div class="grid-2-tight">
+          <div>
+            <label for="baBank">Banco</label>
+            <select id="baBank" class="input">
+              <option value="Falabella">Falabella</option>
+              <option value="Banco de Chile">Banco de Chile</option>
+              <option value="Santander">Santander</option>
+              <option value="BCI">BCI</option>
+              <option value="BancoEstado">BancoEstado</option>
+              <option value="Scotiabank">Scotiabank</option>
+              <option value="Itaú">Itaú</option>
+              <option value="Otro">Otro</option>
+            </select>
+          </div>
+          <div>
+            <label for="baType">Tipo de cuenta</label>
+            <select id="baType" class="input">
+              <option value="checking">Corriente</option>
+              <option value="vista">Vista / RUT</option>
+              <option value="savings">Ahorro</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2-tight">
+          <div>
+            <label for="baAccountNumber">N° de cuenta (opcional)</label>
+            <input type="text" id="baAccountNumber" class="input" placeholder="Para auto-matching PDF" maxlength="64" />
+          </div>
+          <div>
+            <label for="baLast4">Últimos 4 dígitos (opc.)</label>
+            <input type="text" id="baLast4" class="input" placeholder="Ej. 1234" maxlength="4" pattern="\d{4}" inputmode="numeric" />
+          </div>
+        </div>
+        <div class="grid-2-tight">
+          <div>
+            <label for="baInitialBalance">Saldo inicial ($ CLP, manual)</label>
+            <input type="number" id="baInitialBalance" class="input" value="0" step="1" />
+          </div>
+          <div>
+            <label for="baColor">Color identificador</label>
+            <input type="color" id="baColor" class="input-color" value="#0f766e" style="width:100%;height:38px;" />
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="cancelBankAccountModal">Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="saveBankAccountBtn">Guardar cuenta</button>
         </div>
       </form>
     </div>
@@ -1240,6 +1357,10 @@
         <div id="manCreditCardWrap">
           <label for="manCreditCard">Tarjeta de Crédito</label>
           <select id="manCreditCard" class="input"></select>
+        </div>
+        <div id="manBankAccountWrap" class="hidden">
+          <label for="manBankAccount">Cuenta Bancaria</label>
+          <select id="manBankAccount" class="input"></select>
         </div>
         <label for="manDesc">Descripción</label>
         <input type="text" id="manDesc" class="input" placeholder="Ej. Arriendo, La Vega, etc." required />
@@ -1587,6 +1708,15 @@
             <button type="button" id="uploadReassignBtn" class="btn btn-secondary">Reasignar tarjeta</button>
           </div>
           <p class="card-sub" style="margin:4px 0 0;">Actualiza la tarjeta asociada y recalcula la deduplicación de sus movimientos.</p>
+        </div>
+
+        <div id="uploadReassignBankBox" class="upload-detail-section hidden">
+          <label for="uploadReassignBankSelect">Reasignar cuenta bancaria</label>
+          <div class="upload-reassign-row">
+            <select id="uploadReassignBankSelect" class="input"></select>
+            <button type="button" id="uploadReassignBankBtn" class="btn btn-secondary">Reasignar cuenta</button>
+          </div>
+          <p class="card-sub" style="margin:4px 0 0;">Actualiza la cuenta bancaria asociada y recalcula la deduplicación de sus movimientos.</p>
         </div>
 
         <div class="upload-detail-section">

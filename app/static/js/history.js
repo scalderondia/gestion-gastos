@@ -8,7 +8,7 @@ import { api, beginRequest, esc, fmtCLP, fmtMonth, fmtShortCLP, hideTooltip, isA
 export async function loadHistory() {
   syncSharedFilterButtons();
   const { signal, isCurrent, release } = beginRequest("history");
-  const { month, monthMode, amountMode, titular, accountType, creditCardId } = state.dash;
+  const { month, monthMode, amountMode, titular, accountType, creditCardId, bankAccountId } = state.dash;
   const qs = new URLSearchParams({
     month: month || "latest",
     month_mode: monthMode,
@@ -41,6 +41,10 @@ export async function loadHistory() {
   if (creditCardId && creditCardId !== "all") {
     qs.set("credit_card_id", creditCardId);
     mqs.set("credit_card_id", creditCardId);
+  }
+  if (bankAccountId && bankAccountId !== "all") {
+    qs.set("bank_account_id", bankAccountId);
+    mqs.set("bank_account_id", bankAccountId);
   }
   let data, matrix;
   try {

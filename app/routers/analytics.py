@@ -9,6 +9,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.analytics import (
+    compute_bank_accounts_balances,
     compute_month_pacing,
     compute_net_worth,
     delete_net_worth_snapshot,
@@ -99,6 +100,7 @@ def analytics_summary(
     titular: Literal["all", "Titular", "Adicional"] = "all",
     account_type: AccountFilter = "all",
     credit_card_id: int | None = None,
+    bank_account_id: int | None = None,
     tenant_id: str | None = Depends(get_tenant_user_id),
 ):
     month_col = "t.billing_cycle" if month_mode == "billing_cycle" else "t.purchase_month"
@@ -112,6 +114,9 @@ def analytics_summary(
     if credit_card_id is not None:
         acct_sql += " AND t.credit_card_id = ?"
         acct_params.append(credit_card_id)
+    if bank_account_id is not None:
+        acct_sql += " AND t.bank_account_id = ?"
+        acct_params.append(bank_account_id)
 
     with runtime_conn(tenant_id) as conn:
         months_rows = conn.execute(
@@ -673,86 +678,32 @@ def analytics_summary(
         )[:8]
         total_budget = sum(month_overrides.get(c["id"], int(c["monthly_budget"])) for c in categories)
 
-        tx_bal_row = conn.execute(
-            f"""
-            SELECT t.id, t.upload_id, t.purchase_date, t.saldo FROM transactions t
-            WHERE t.account_type = 'debit_checking'
-              AND t.saldo IS NOT NULL
-              AND {month_col} <= ?
-            ORDER BY {month_col} DESC, t.purchase_date DESC, COALESCE(t.upload_id, 0) DESC, t.id ASC
-            LIMIT 1
-            """,
-            (selected_month,),
-        ).fetchone()
-        debit_raw_balance = tx_bal_row["saldo"] if tx_bal_row else None
-        if debit_raw_balance is None:
-            debit_balance_row = conn.execute(
-                """
-                SELECT saldo_disponible FROM uploads
-                WHERE account_type = 'debit_checking' AND saldo_disponible IS NOT NULL
-                ORDER BY id DESC LIMIT 1
-                """
-            ).fetchone()
-            debit_raw_balance = debit_balance_row["saldo_disponible"] if debit_balance_row else None
-
-        debit_future_income = 0
-        debit_future_expense = 0
-        if debit_raw_balance is not None and tx_bal_row and selected_month:
-            future_rows = conn.execute(
-                """
-                SELECT id, upload_id, purchase_date, monto, is_income, tx_type
-                FROM transactions
-                WHERE account_type = 'debit_checking'
-                  AND billing_cycle > ?
-                  AND purchase_date <= ?
-                  AND COALESCE(categorized_by, '') != 'split_parent'
-                """,
-                (selected_month, tx_bal_row["purchase_date"]),
-            ).fetchall()
-
-            upload_is_desc: dict[int, bool] = {}
-
-            def _is_upload_newest_first(up_id: int) -> bool:
-                if up_id not in upload_is_desc:
-                    bounds = conn.execute(
-                        """
-                        SELECT
-                            (SELECT purchase_date FROM transactions WHERE upload_id = ? ORDER BY id ASC LIMIT 1) AS first_dt,
-                            (SELECT purchase_date FROM transactions WHERE upload_id = ? ORDER BY id DESC LIMIT 1) AS last_dt
-                        """,
-                        (up_id, up_id),
-                    ).fetchone()
-                    upload_is_desc[up_id] = bool(
-                        bounds and bounds["first_dt"] and bounds["last_dt"] and bounds["first_dt"] > bounds["last_dt"]
-                    )
-                return upload_is_desc[up_id]
-
-            for fr in future_rows:
-                already_in_balance = False
-                if tx_bal_row["purchase_date"] > fr["purchase_date"]:
-                    already_in_balance = True
-                elif tx_bal_row["purchase_date"] == fr["purchase_date"]:
-                    bal_up = tx_bal_row["upload_id"] or 0
-                    fr_up = fr["upload_id"] or 0
-                    if bal_up > fr_up:
-                        already_in_balance = True
-                    elif bal_up == fr_up:
-                        if bal_up > 0 and _is_upload_newest_first(bal_up):
-                            already_in_balance = tx_bal_row["id"] <= fr["id"]
-                        else:
-                            already_in_balance = tx_bal_row["id"] >= fr["id"]
-
-                if already_in_balance:
-                    if fr["is_income"] == 1 or fr["tx_type"] == "ingreso":
-                        debit_future_income += int(fr["monto"])
-                    else:
-                        debit_future_expense += int(fr["monto"])
-
-        debit_balance = (
-            debit_raw_balance - debit_future_income + debit_future_expense
-            if debit_raw_balance is not None
-            else None
+        ba_balances = compute_bank_accounts_balances(
+            conn,
+            selected_month=selected_month,
+            month_col=month_col,
+            bank_account_id=bank_account_id,
         )
+        has_debit_data = bool(ba_balances["has_debit_data"])
+        debit_balance = int(ba_balances["debit_balance"]) if has_debit_data else None
+        debit_raw_balance = int(ba_balances["debit_raw_balance"]) if has_debit_data else None
+        debit_future_income = int(ba_balances["debit_future_income"])
+        debit_future_expense = int(ba_balances["debit_future_expense"])
+        by_bank_account = ba_balances["by_bank_account"]
+
+        period_spent_by_ba: dict[int | None, int] = defaultdict(int)
+        period_income_by_ba: dict[int | None, int] = defaultdict(int)
+        for r in tx_rows:
+            if r["account_type"] != "debit_checking" or r["exclude_from_summary"]:
+                continue
+            r_ba_id = r["bank_account_id"] if "bank_account_id" in r.keys() else None
+            if r["is_income"] == 1 or r["tx_type"] == "ingreso":
+                period_income_by_ba[r_ba_id] += abs(int(r["effective_amount"] or 0))
+            elif r["tx_type"] == "gasto":
+                period_spent_by_ba[r_ba_id] += abs(int(r["effective_amount"] or 0))
+        for ba in by_bank_account:
+            ba["period_spent"] = period_spent_by_ba.get(ba["bank_account_id"], 0)
+            ba["period_income"] = period_income_by_ba.get(ba["bank_account_id"], 0)
 
         total_uncategorized_count = conn.execute(
             "SELECT COUNT(*) FROM transactions WHERE categorized_by = 'uncategorized' AND COALESCE(exclude_from_summary, FALSE) = FALSE"
@@ -883,6 +834,7 @@ def analytics_summary(
             "current_month": current_ym_now,
             "top_expenses": top_expenses,
             "credit_cards_breakdown": by_card,
+            "bank_accounts_breakdown": by_bank_account,
         }
 
 
@@ -893,6 +845,7 @@ def analytics_category_matrix(
     titular: Literal["all", "Titular", "Adicional"] = "all",
     account_type: AccountFilter = "all",
     credit_card_id: int | None = None,
+    bank_account_id: int | None = None,
     months: str | None = None,
     tenant_id: str | None = Depends(get_tenant_user_id),
 ):
@@ -914,6 +867,9 @@ def analytics_category_matrix(
     if credit_card_id is not None:
         acct_sql += " AND t.credit_card_id = ?"
         params.append(credit_card_id)
+    if bank_account_id is not None:
+        acct_sql += " AND t.bank_account_id = ?"
+        params.append(bank_account_id)
 
     with runtime_conn(tenant_id) as conn:
         categories = conn.execute(
@@ -1141,6 +1097,7 @@ def analytics_category_matrix(
         "partial_months": partial_months,
         "current_month": current_cal_month,
         "credit_card_id": credit_card_id,
+        "bank_account_id": bank_account_id,
         "month_totals": {m: month_totals.get(m, 0) for m in months_list},
         "total_budget": total_budget,
         "grand_total": grand_total,
@@ -1157,10 +1114,11 @@ def analytics_category_matrix(
 @router.get("/api/analytics/net-worth")
 def get_net_worth(
     credit_card_id: int | None = None,
+    bank_account_id: int | None = None,
     tenant_id: str | None = Depends(get_tenant_user_id),
 ):
     with runtime_conn(tenant_id) as conn:
-        return compute_net_worth(conn, credit_card_id=credit_card_id)
+        return compute_net_worth(conn, credit_card_id=credit_card_id, bank_account_id=bank_account_id)
 
 
 @router.get("/api/analytics/net-worth/history")

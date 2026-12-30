@@ -15,6 +15,75 @@ export async function loadCreditCards() {
   populateCreditCardSelects();
 }
 
+export async function loadBankAccounts() {
+  try {
+    state.bankAccounts = await api("/api/bank-accounts");
+  } catch (err) {
+    state.bankAccounts = [];
+  }
+  populateBankAccountSelects();
+}
+
+export function formatBankAccountLabel(acct) {
+  return acct.last4 ? `${acct.name} (#${acct.last4})` : acct.name;
+}
+
+export function populateBankAccountSelects() {
+  const accounts = state.bankAccounts || [];
+  const activeAccounts = accounts.filter((a) => Number(a.is_active) === 1);
+
+  const filterOpts = `<option value="all">Todas las cuentas</option>` +
+    accounts.map((a) => `<option value="${a.id}">${esc(formatBankAccountLabel(a))}${Number(a.is_active) ? "" : " (Archivada)"}</option>`).join("");
+
+  const dashBa = document.getElementById("dashBankAccountSelect");
+  if (dashBa) {
+    dashBa.innerHTML = filterOpts;
+    dashBa.value = [...dashBa.options].some((o) => o.value === String(state.dash.bankAccountId))
+      ? String(state.dash.bankAccountId)
+      : "all";
+  }
+
+  const histBa = document.getElementById("histBankAccountSelect");
+  if (histBa) {
+    histBa.innerHTML = filterOpts;
+    histBa.value = [...histBa.options].some((o) => o.value === String(state.dash.bankAccountId))
+      ? String(state.dash.bankAccountId)
+      : "all";
+  }
+
+  const txBa = document.getElementById("txBankAccountSelect");
+  if (txBa) {
+    txBa.innerHTML = `<option value="all">Todas</option>` +
+      accounts.map((a) => `<option value="${a.id}">${esc(formatBankAccountLabel(a))}${Number(a.is_active) ? "" : " (Archivada)"}</option>`).join("");
+    txBa.value = [...txBa.options].some((o) => o.value === String(state.txFilters.bankAccountId))
+      ? String(state.txFilters.bankAccountId)
+      : "all";
+  }
+
+  const uploadBa = document.getElementById("uploadBankAccountSelect");
+  if (uploadBa) {
+    const prev = uploadBa.value;
+    uploadBa.innerHTML = `<option value="">Detección automática (por N° cuenta / banco)</option>` +
+      activeAccounts.map((a) => `<option value="${a.id}">${esc(formatBankAccountLabel(a))} · ${esc(a.bank)}</option>`).join("");
+    if (prev && [...uploadBa.options].some((o) => o.value === prev)) {
+      uploadBa.value = prev;
+    } else if (activeAccounts.length > 0) {
+      uploadBa.value = String(activeAccounts[0].id);
+    }
+  }
+
+  const manBa = document.getElementById("manBankAccount");
+  if (manBa) {
+    const prev = manBa.value;
+    manBa.innerHTML = activeAccounts.length > 0
+      ? activeAccounts.map((a) => `<option value="${a.id}">${esc(formatBankAccountLabel(a))}</option>`).join("")
+      : `<option value="">Sin cuentas activas</option>`;
+    if (prev && [...manBa.options].some((o) => o.value === prev)) {
+      manBa.value = prev;
+    }
+  }
+}
+
 export function formatCreditCardLabel(card) {
   return card.last4 ? `${card.name} (#${card.last4})` : card.name;
 }
@@ -166,6 +235,13 @@ export function syncSharedFilterButtons() {
     const el = document.getElementById(id);
     if (el && [...el.options].some((o) => o.value === ccVal)) {
       el.value = ccVal;
+    }
+  });
+  const baVal = String(state.dash.bankAccountId || "all");
+  ["dashBankAccountSelect", "histBankAccountSelect"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && [...el.options].some((o) => o.value === baVal)) {
+      el.value = baVal;
     }
   });
 }

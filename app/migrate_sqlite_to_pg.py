@@ -55,6 +55,7 @@ TABLES: tuple[str, ...] = (
     "subcategories",
     "rules",
     "credit_cards",
+    "bank_accounts",
     "uploads",
     "transactions",
     "receipts",
@@ -72,6 +73,7 @@ ID_TABLES: tuple[str, ...] = (
     "subcategories",
     "rules",
     "credit_cards",
+    "bank_accounts",
     "uploads",
     "transactions",
     "receipts",
@@ -86,6 +88,7 @@ _CANONICAL_ORDER_BY: dict[str, str] = {
     "subcategories": "id ASC",
     "rules": "id ASC",
     "credit_cards": "id ASC",
+    "bank_accounts": "id ASC",
     "uploads": "id ASC",
     "transactions": "id ASC",
     "receipts": "id ASC",
@@ -206,6 +209,22 @@ credit_cards_tbl = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
 )
 
+bank_accounts_tbl = Table(
+    "bank_accounts",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("user_id", Uuid(as_uuid=True), nullable=False),
+    Column("name", Text, nullable=False),
+    Column("bank", Text, nullable=False),
+    Column("account_type", Text, nullable=False),
+    Column("account_number", Text, nullable=True),
+    Column("last4", Text, nullable=True),
+    Column("initial_balance", BigInteger, nullable=False),
+    Column("color", Text, nullable=False),
+    Column("is_active", Boolean, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
 uploads_tbl = Table(
     "uploads",
     metadata,
@@ -214,6 +233,7 @@ uploads_tbl = Table(
     Column("filename", Text, nullable=False),
     Column("account_type", Text, nullable=False),
     Column("credit_card_id", BigInteger, nullable=True),
+    Column("bank_account_id", BigInteger, nullable=True),
     Column("statement_date", Date, nullable=True),
     Column("next_billing_date", Date, nullable=True),
     Column("billing_cycle", Text, nullable=True),
@@ -261,6 +281,7 @@ transactions_tbl = Table(
     Column("rule_id", BigInteger, nullable=True),
     Column("upload_id", BigInteger, nullable=True),
     Column("credit_card_id", BigInteger, nullable=True),
+    Column("bank_account_id", BigInteger, nullable=True),
     Column("parent_tx_id", BigInteger, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
@@ -384,6 +405,7 @@ TABLE_MAP: dict[str, Table] = {
     "subcategories": subcategories_tbl,
     "rules": rules_tbl,
     "credit_cards": credit_cards_tbl,
+    "bank_accounts": bank_accounts_tbl,
     "uploads": uploads_tbl,
     "transactions": transactions_tbl,
     "receipts": receipts_tbl,
@@ -697,12 +719,26 @@ def _convert_row(table: str, row: dict[str, Any]) -> dict[str, Any]:
             "is_active": b("is_active", default=True),
             "created_at": dt_ts("created_at"),
         }
+    if table == "bank_accounts":
+        return {
+            "id": i64("id"),
+            "name": txt("name"),
+            "bank": txt("bank"),
+            "account_type": txt("account_type"),
+            "account_number": txt("account_number", nullable=True),
+            "last4": txt("last4", nullable=True),
+            "initial_balance": i64("initial_balance"),
+            "color": txt("color"),
+            "is_active": b("is_active", default=True),
+            "created_at": dt_ts("created_at"),
+        }
     if table == "uploads":
         return {
             "id": i64("id"),
             "filename": txt("filename"),
             "account_type": txt("account_type"),
             "credit_card_id": i64("credit_card_id", nullable=True),
+            "bank_account_id": i64("bank_account_id", nullable=True),
             "statement_date": dt_d("statement_date", nullable=True),
             "next_billing_date": dt_d("next_billing_date", nullable=True),
             "billing_cycle": txt("billing_cycle", nullable=True),
@@ -747,6 +783,7 @@ def _convert_row(table: str, row: dict[str, Any]) -> dict[str, Any]:
             "rule_id": i64("rule_id", nullable=True),
             "upload_id": i64("upload_id", nullable=True),
             "credit_card_id": i64("credit_card_id", nullable=True),
+            "bank_account_id": i64("bank_account_id", nullable=True),
             "parent_tx_id": i64("parent_tx_id", nullable=True),
             "created_at": dt_ts("created_at"),
             "updated_at": dt_ts("updated_at"),
@@ -896,7 +933,7 @@ def _validate_and_fix_fks(
     """Verify FK integrity across extracted rows. Hard FKs always fail fast."""
     id_sets: dict[str, set[int]] = {
         t: {r["id"] for r in tables[t]}
-        for t in ("categories", "subcategories", "rules", "credit_cards", "uploads", "transactions")
+        for t in ("categories", "subcategories", "rules", "credit_cards", "bank_accounts", "uploads", "transactions")
     }
 
     # Hard NOT NULL FKs
@@ -926,11 +963,13 @@ def _validate_and_fix_fks(
         ("rules", "category_id", "categories"),
         ("rules", "subcategory_id", "subcategories"),
         ("uploads", "credit_card_id", "credit_cards"),
+        ("uploads", "bank_account_id", "bank_accounts"),
         ("transactions", "category_id", "categories"),
         ("transactions", "subcategory_id", "subcategories"),
         ("transactions", "rule_id", "rules"),
         ("transactions", "upload_id", "uploads"),
         ("transactions", "credit_card_id", "credit_cards"),
+        ("transactions", "bank_account_id", "bank_accounts"),
         ("transactions", "parent_tx_id", "transactions"),
         ("receipts", "transaction_id", "transactions"),
     ]
@@ -1014,6 +1053,7 @@ def _compute_summary_from_tables(tables: dict[str, list[dict[str, Any]]]) -> Mig
         for r in tables["subcategories"]
     }
     card_name_by_id = {r["id"]: r["name"] for r in tables["credit_cards"]}
+    bank_account_name_by_id = {r["id"]: r["name"] for r in tables["bank_accounts"]}
     tx_dedup_by_id = {r["id"]: r["dedup_key"] for r in tables["transactions"]}
     rule_canon_by_id = {
         r["id"]: {
@@ -1037,6 +1077,7 @@ def _compute_summary_from_tables(tables: dict[str, list[dict[str, Any]]]) -> Mig
             "filename": r["filename"],
             "account_type": r["account_type"],
             "credit_card": card_name_by_id.get(r["credit_card_id"]) if r["credit_card_id"] is not None else None,
+            "bank_account": bank_account_name_by_id.get(r["bank_account_id"]) if r["bank_account_id"] is not None else None,
             "statement_date": _fmt_date(r["statement_date"]),
             "next_billing_date": _fmt_date(r["next_billing_date"]),
             "billing_cycle": r["billing_cycle"],
@@ -1089,6 +1130,20 @@ def _compute_summary_from_tables(tables: dict[str, list[dict[str, Any]]]) -> Mig
             }
             for r in tables["credit_cards"]
         ],
+        "bank_accounts": [
+            {
+                "name": r["name"],
+                "bank": r["bank"],
+                "account_type": r["account_type"],
+                "account_number": r["account_number"],
+                "last4": r["last4"],
+                "initial_balance": r["initial_balance"],
+                "color": r["color"],
+                "is_active": r["is_active"],
+                "created_at": _fmt_ts(r["created_at"]),
+            }
+            for r in tables["bank_accounts"]
+        ],
         "uploads": list(upload_canon_by_id.values()),
         "transactions": [
             {
@@ -1116,6 +1171,7 @@ def _compute_summary_from_tables(tables: dict[str, list[dict[str, Any]]]) -> Mig
                 "rule": rule_canon_by_id.get(r["rule_id"]) if r["rule_id"] is not None else None,
                 "upload": upload_canon_by_id.get(r["upload_id"]) if r["upload_id"] is not None else None,
                 "credit_card": card_name_by_id.get(r["credit_card_id"]) if r["credit_card_id"] is not None else None,
+                "bank_account": bank_account_name_by_id.get(r["bank_account_id"]) if r["bank_account_id"] is not None else None,
                 "parent_dedup_key": tx_dedup_by_id.get(r["parent_tx_id"]) if r["parent_tx_id"] is not None else None,
                 "created_at": _fmt_ts(r["created_at"]),
                 "updated_at": _fmt_ts(r["updated_at"]),
@@ -1466,6 +1522,8 @@ def _remap_row(
     elif table == "uploads":
         if row["credit_card_id"] is not None:
             payload["credit_card_id"] = id_map["credit_cards"][row["credit_card_id"]]
+        if row["bank_account_id"] is not None:
+            payload["bank_account_id"] = id_map["bank_accounts"][row["bank_account_id"]]
     elif table == "transactions":
         if row["category_id"] is not None:
             payload["category_id"] = id_map["categories"][row["category_id"]]
@@ -1477,6 +1535,8 @@ def _remap_row(
             payload["upload_id"] = id_map["uploads"][row["upload_id"]]
         if row["credit_card_id"] is not None:
             payload["credit_card_id"] = id_map["credit_cards"][row["credit_card_id"]]
+        if row["bank_account_id"] is not None:
+            payload["bank_account_id"] = id_map["bank_accounts"][row["bank_account_id"]]
     elif table == "receipts":
         if row["transaction_id"] is not None:
             payload["transaction_id"] = id_map["transactions"][row["transaction_id"]]

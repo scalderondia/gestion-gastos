@@ -211,6 +211,13 @@ export function renderNetWorth(nw) {
       <div class="closing-box-label">Activos Líquidos</div>
       <div class="closing-box-val">${fmtCLP(a.liquid_cash || 0)}</div>
       <div class="closing-box-sub">Débito ${fmtCLP(a.debit_balance)} · MP ${fmtCLP(a.mercado_pago_balance)} · Fintual ${fmtCLP(a.fintual_balance)}${(a.cash_balance || 0) !== 0 ? ` · Efec. ${fmtCLP(a.cash_balance)}` : ""}</div>
+      ${(a.by_bank_account || []).length > 1
+        ? `<div class="nw-card-breakdown">${a.by_bank_account.map((b) => `
+            <div class="nw-card-row">
+              <span><i class="cc-dot" style="background:${safeColor(b.color, "#0f766e")}"></i>${esc(b.last4 ? `${b.name} #${b.last4}` : b.name)}</span>
+              <strong>${fmtCLP(b.balance || 0)}</strong>
+            </div>`).join("")}</div>`
+        : ""}
     </div>
     <div class="closing-box closing-box--danger">
       <div class="closing-box-label">Pasivos Tarjetas</div>

@@ -11,7 +11,7 @@ from app.categorizer import load_ordered_rules, match_transaction
 from app.db import backup_database
 from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.debit_parser import parse_falabella_debit_pdf
-from app.helpers import _resolve_credit_card_id, ensure_month_pending_items_seeded
+from app.helpers import _resolve_bank_account_id, _resolve_credit_card_id, ensure_month_pending_items_seeded
 from app.parsers import (
     ParserError,
     PasswordProtectedPDFError,
@@ -20,11 +20,13 @@ from app.parsers import (
 )
 from app.pdf_parser import make_dedup_key, parse_falabella_pdf
 from app.pg import is_postgres_enabled
-from app.utils import make_legacy_signed_debit_dedup_key
+from app.utils import make_debit_dedup_key, make_legacy_signed_debit_dedup_key
 from app.projections import add_months, resolve_salary_billing_cycle
 from app.schemas import (
     ReceiptDownloadUrlOut,
     ReceiptOut,
+    UploadBankAccountReassignOut,
+    UploadBankAccountReassignRequest,
     UploadCardReassignOut,
     UploadCardReassignRequest,
     UploadDetailOut,
@@ -165,18 +167,32 @@ def _resolve_pdf_parser(
     )
 
 
-def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject | None = None) -> dict:
+def _ingest_debit_statement(
+    conn,
+    filename: str,
+    statement,
+    stored: StoredObject | None = None,
+    bank_account_id: int | None = None,
+) -> dict:
+    resolved_bank_account_id = _resolve_bank_account_id(
+        conn,
+        explicit_account_id=bank_account_id,
+        account_number=getattr(statement, "account_number", None),
+        bank_id=getattr(statement, "bank_id", None),
+    )
+
     upload_id = conn.insert_returning_id(
         """
         INSERT INTO uploads (
-            filename, account_type, statement_date, billing_cycle, account_number,
+            filename, account_type, bank_account_id, statement_date, billing_cycle, account_number,
             saldo_disponible, total_rows, storage_key, storage_bucket, file_size_bytes,
             file_sha256, content_type
         )
-        VALUES (?, 'debit_checking', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, 'debit_checking', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             filename,
+            resolved_bank_account_id,
             statement.statement_date,
             statement.billing_cycle,
             statement.account_number,
@@ -197,19 +213,36 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
     for tx in statement.transactions:
         norm_monto = abs(int(tx.monto or 0))
         norm_income = 1 if tx.is_income else 0
-        effective_dedup_key = tx.dedup_key
+        legacy_key = tx.dedup_key
+        effective_dedup_key = make_debit_dedup_key(
+            tx.purchase_date,
+            tx.description_raw,
+            norm_monto,
+            norm_income,
+            tx.occurrence_index,
+            bank_account_id=resolved_bank_account_id,
+        )
         legacy_neg_key = make_legacy_signed_debit_dedup_key(
             tx.purchase_date, tx.description_raw, -norm_monto, norm_income, tx.occurrence_index
         )
 
         existing = conn.execute(
-            "SELECT id, saldo, monto, valor_cuota FROM transactions WHERE dedup_key = ?", (effective_dedup_key,)
+            f"""
+            SELECT id, saldo, monto, valor_cuota FROM transactions
+            WHERE dedup_key = ?
+               OR (dedup_key = ? AND {conn.null_safe_eq_sql("bank_account_id")})
+            """,
+            (effective_dedup_key, legacy_key, resolved_bank_account_id),
         ).fetchone()
 
-        if not existing and legacy_neg_key != effective_dedup_key:
+        if not existing and legacy_neg_key not in (effective_dedup_key, legacy_key):
             legacy_existing = conn.execute(
-                "SELECT id, saldo, monto, valor_cuota FROM transactions WHERE dedup_key = ? AND account_type = 'debit_checking'",
-                (legacy_neg_key,)
+                f"""
+                SELECT id, saldo, monto, valor_cuota FROM transactions
+                WHERE dedup_key = ? AND account_type = 'debit_checking'
+                  AND {conn.null_safe_eq_sql("bank_account_id")}
+                """,
+                (legacy_neg_key, resolved_bank_account_id),
             ).fetchone()
             if legacy_existing:
                 collision = conn.execute(
@@ -261,14 +294,14 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
         tx_id = conn.insert_returning_id(
             """
             INSERT INTO transactions (
-                dedup_key, occurrence_index, account_type, purchase_date, purchase_month,
+                dedup_key, occurrence_index, account_type, bank_account_id, purchase_date, purchase_month,
                 billing_cycle, description_raw, description_clean, titular_adicional, monto,
                 saldo, is_income, cuotas_pendientes, valor_cuota, tx_type, category_id, subcategory_id,
                 categorized_by, rule_id, exclude_from_summary, upload_id
-            ) VALUES (?, ?, 'debit_checking', ?, ?, ?, ?, ?, 'Titular', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, 'debit_checking', ?, ?, ?, ?, ?, ?, 'Titular', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                effective_dedup_key, tx.occurrence_index, tx.purchase_date, tx.purchase_month,
+                effective_dedup_key, tx.occurrence_index, resolved_bank_account_id, tx.purchase_date, tx.purchase_month,
                 effective_cycle, tx.description_raw, tx.description_clean, norm_monto,
                 tx.saldo, bool(norm_income), norm_monto, tx_type, cat_id, sub_id, cat_by, rule_id, excl_sum, upload_id,
             ),
@@ -305,6 +338,7 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
         "upload_id": upload_id,
         "filename": filename,
         "account_type": "debit_checking",
+        "bank_account_id": resolved_bank_account_id,
         "statement_date": statement.statement_date,
         "billing_cycle": statement.billing_cycle,
         "account_number": statement.account_number,
@@ -469,6 +503,7 @@ async def upload_pdf(
     file: UploadFile = File(...),
     password: str | None = Form(default=None),
     credit_card_id: int | None = Form(default=None),
+    bank_account_id: int | None = Form(default=None),
     parser_id: str | None = Form(default=None),
     bank_id: str | None = Form(default=None),
     current_user: AuthUser | None = Depends(require_auth),
@@ -543,7 +578,13 @@ async def upload_pdf(
         )
         try:
             with runtime_conn(tenant_id) as conn:
-                result = _ingest_debit_statement(conn, file.filename, statement, stored=stored)
+                result = _ingest_debit_statement(
+                    conn,
+                    file.filename,
+                    statement,
+                    stored=stored,
+                    bank_account_id=bank_account_id,
+                )
         except Exception:
             _cleanup_r2_orphan(stored)
             raise
@@ -1134,6 +1175,7 @@ def list_uploads(
     limit: int = Query(default=30, ge=1, le=100),
     account_type: str | None = None,
     credit_card_id: int | None = None,
+    bank_account_id: int | None = None,
     tenant_id: str | None = Depends(get_tenant_user_id),
 ):
     clauses = ["1=1"]
@@ -1144,6 +1186,9 @@ def list_uploads(
     if credit_card_id is not None:
         clauses.append("u.credit_card_id = ?")
         params.append(credit_card_id)
+    if bank_account_id is not None:
+        clauses.append("u.bank_account_id = ?")
+        params.append(bank_account_id)
     params.append(limit)
     where_sql = " AND ".join(clauses)
 
@@ -1155,10 +1200,14 @@ def list_uploads(
                 cc.name AS credit_card_name,
                 cc.color AS credit_card_color,
                 cc.last4 AS credit_card_last4,
+                ba.name AS bank_account_name,
+                ba.color AS bank_account_color,
+                ba.last4 AS bank_account_last4,
                 COALESCE(tx_agg.current_tx_count, 0) AS current_tx_count,
                 COALESCE(tx_agg.manual_edited_count, 0) AS manual_edited_count
             FROM uploads u
             LEFT JOIN credit_cards cc ON cc.id = u.credit_card_id
+            LEFT JOIN bank_accounts ba ON ba.id = u.bank_account_id
             LEFT JOIN (
                 SELECT
                     upload_id,
@@ -1195,9 +1244,13 @@ def get_upload_detail(
                 u.*,
                 cc.name AS credit_card_name,
                 cc.color AS credit_card_color,
-                cc.last4 AS credit_card_last4
+                cc.last4 AS credit_card_last4,
+                ba.name AS bank_account_name,
+                ba.color AS bank_account_color,
+                ba.last4 AS bank_account_last4
             FROM uploads u
             LEFT JOIN credit_cards cc ON cc.id = u.credit_card_id
+            LEFT JOIN bank_accounts ba ON ba.id = u.bank_account_id
             WHERE u.id = ?
             """,
             (upload_id,),
@@ -1211,7 +1264,7 @@ def get_upload_detail(
                 t.id, t.purchase_date, t.billing_cycle, t.description_clean,
                 t.monto, t.valor_cuota, t.cuotas_pendientes, t.tx_type,
                 c.name AS category_name, s.name AS subcategory_name,
-                t.categorized_by, t.exclude_from_summary, t.credit_card_id, t.notes
+                t.categorized_by, t.exclude_from_summary, t.credit_card_id, t.bank_account_id, t.notes
             FROM transactions t
             LEFT JOIN categories c ON c.id = t.category_id
             LEFT JOIN subcategories s ON s.id = t.subcategory_id
@@ -1265,6 +1318,7 @@ def get_upload_detail(
                 categorized_by=r["categorized_by"],
                 exclude_from_summary=int(r["exclude_from_summary"] or 0),
                 credit_card_id=r["credit_card_id"],
+                bank_account_id=r["bank_account_id"],
                 is_manual_edited=is_manual,
             )
         )
@@ -1284,6 +1338,10 @@ def get_upload_detail(
         credit_card_name=up.get("credit_card_name"),
         credit_card_color=up.get("credit_card_color"),
         credit_card_last4=up.get("credit_card_last4"),
+        bank_account_id=up.get("bank_account_id"),
+        bank_account_name=up.get("bank_account_name"),
+        bank_account_color=up.get("bank_account_color"),
+        bank_account_last4=up.get("bank_account_last4"),
         total_rows=int(up.get("total_rows") or 0),
         inserted_rows=int(up.get("inserted_rows") or 0),
         updated_rows=int(up.get("updated_rows") or 0),
@@ -1299,6 +1357,7 @@ def get_upload_detail(
         min_date=min(dates) if dates else None,
         max_date=max(dates) if dates else None,
         can_reassign_card=(up["account_type"] == "credit_cmr"),
+        can_reassign_bank_account=(up["account_type"] == "debit_checking"),
         transactions=tx_items,
     )
 
@@ -1426,6 +1485,107 @@ def reassign_upload_credit_card(
     )
 
 
+@router.patch("/api/uploads/{upload_id}/bank-account", response_model=UploadBankAccountReassignOut)
+def reassign_upload_bank_account(
+    upload_id: int,
+    payload: UploadBankAccountReassignRequest,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
+        up_row = conn.execute(
+            "SELECT id, account_type, bank_account_id FROM uploads WHERE id = ?",
+            (upload_id,),
+        ).fetchone()
+        if not up_row:
+            raise HTTPException(status_code=404, detail="Cartola no encontrada.")
+        if up_row["account_type"] != "debit_checking":
+            raise HTTPException(
+                status_code=400,
+                detail="Solo se pueden reasignar cartolas de cuenta bancaria (débito/vista).",
+            )
+        target_ba = conn.execute(
+            "SELECT id, name FROM bank_accounts WHERE id = ?",
+            (payload.bank_account_id,),
+        ).fetchone()
+        if not target_ba:
+            raise HTTPException(status_code=404, detail="Cuenta bancaria destino no encontrada.")
+
+        prev_ba_id = up_row["bank_account_id"]
+        if prev_ba_id == payload.bank_account_id:
+            return UploadBankAccountReassignOut(
+                upload_id=upload_id,
+                previous_bank_account_id=prev_ba_id,
+                bank_account_id=target_ba["id"],
+                bank_account_name=target_ba["name"],
+                updated_transactions=0,
+            )
+
+        backup_database(reason="pre_reassign_upload_ba")
+
+        tx_rows = conn.execute(
+            """
+            SELECT id, dedup_key, purchase_date, description_raw, monto, is_income, occurrence_index, parent_tx_id
+            FROM transactions
+            WHERE upload_id = ?
+            ORDER BY id ASC
+            """,
+            (upload_id,),
+        ).fetchall()
+        moving_ids = {int(r["id"]) for r in tx_rows}
+        seen_new_keys: set[str] = set()
+        updates: list[tuple[int, str]] = []
+        conflicts = 0
+
+        for r in tx_rows:
+            if r["parent_tx_id"] is not None or str(r["dedup_key"] or "").startswith("split:"):
+                updates.append((int(r["id"]), r["dedup_key"]))
+                continue
+            new_key = make_debit_dedup_key(
+                r["purchase_date"],
+                r["description_raw"],
+                int(r["monto"] or 0),
+                1 if r["is_income"] else 0,
+                int(r["occurrence_index"] or 1),
+                bank_account_id=payload.bank_account_id,
+            )
+            dup = conn.execute(
+                "SELECT id FROM transactions WHERE dedup_key = ?",
+                (new_key,),
+            ).fetchone()
+            if (dup is not None and int(dup["id"]) not in moving_ids) or (new_key in seen_new_keys):
+                conflicts += 1
+            seen_new_keys.add(new_key)
+            updates.append((int(r["id"]), new_key))
+
+        if conflicts > 0:
+            raise HTTPException(
+                status_code=409,
+                detail=f"No se puede reasignar: {conflicts} movimiento(s) ya existen en la cuenta bancaria destino.",
+            )
+
+        for tx_id, new_key in updates:
+            conn.execute(
+                """
+                UPDATE transactions
+                SET bank_account_id = ?, dedup_key = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (payload.bank_account_id, new_key, tx_id),
+            )
+        conn.execute(
+            "UPDATE uploads SET bank_account_id = ? WHERE id = ?",
+            (payload.bank_account_id, upload_id),
+        )
+
+    return UploadBankAccountReassignOut(
+        upload_id=upload_id,
+        previous_bank_account_id=prev_ba_id,
+        bank_account_id=target_ba["id"],
+        bank_account_name=target_ba["name"],
+        updated_transactions=len(updates),
+    )
+
+
 @router.delete("/api/uploads/{upload_id}", response_model=UploadRollbackOut)
 def rollback_upload(
     upload_id: int,
@@ -1529,6 +1689,7 @@ def rollback_upload(
 async def upload_debit_pdf(
     file: UploadFile = File(...),
     password: str | None = Form(default=None),
+    bank_account_id: int | None = Form(default=None),
     current_user: AuthUser | None = Depends(require_auth),
 ):
     if not file.filename or not file.filename.lower().endswith(".pdf"):
@@ -1562,7 +1723,13 @@ async def upload_debit_pdf(
     )
     try:
         with runtime_conn(tenant_id) as conn:
-            result = _ingest_debit_statement(conn, file.filename, statement, stored=stored)
+            result = _ingest_debit_statement(
+                conn,
+                file.filename,
+                statement,
+                stored=stored,
+                bank_account_id=bank_account_id,
+            )
     except Exception:
         _cleanup_r2_orphan(stored)
         raise

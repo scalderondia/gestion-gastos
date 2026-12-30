@@ -80,11 +80,25 @@ CREATE TABLE IF NOT EXISTS credit_cards (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS bank_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    bank TEXT NOT NULL DEFAULT 'Falabella',
+    account_type TEXT NOT NULL DEFAULT 'checking',
+    account_number TEXT,
+    last4 TEXT,
+    initial_balance INTEGER NOT NULL DEFAULT 0,
+    color TEXT NOT NULL DEFAULT '#0f766e',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS uploads (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     filename TEXT NOT NULL,
     account_type TEXT NOT NULL DEFAULT 'credit_cmr', -- credit_cmr | debit_checking
     credit_card_id INTEGER REFERENCES credit_cards(id) ON DELETE SET NULL,
+    bank_account_id INTEGER REFERENCES bank_accounts(id) ON DELETE SET NULL,
     statement_date TEXT,
     next_billing_date TEXT,
     billing_cycle TEXT,
@@ -129,6 +143,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     rule_id INTEGER REFERENCES rules(id) ON DELETE SET NULL,
     upload_id INTEGER REFERENCES uploads(id) ON DELETE SET NULL,
     credit_card_id INTEGER REFERENCES credit_cards(id) ON DELETE SET NULL,
+    bank_account_id INTEGER REFERENCES bank_accounts(id) ON DELETE SET NULL,
     parent_tx_id INTEGER REFERENCES transactions(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -295,8 +310,13 @@ def init_db(db_path: Path | None = None) -> None:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(transactions)").fetchall()}
         if "credit_card_id" in cols:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_credit_card ON transactions(credit_card_id)")
+        if "bank_account_id" in cols:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_bank_account ON transactions(bank_account_id)")
         if "parent_tx_id" in cols:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_parent ON transactions(parent_tx_id)")
+        up_cols = {r[1] for r in conn.execute("PRAGMA table_info(uploads)").fetchall()}
+        if "bank_account_id" in up_cols:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_uploads_bank_account ON uploads(bank_account_id)")
 
 
 def backup_database(db_path: Path | None = None, reason: str = "auto", keep: int = 10) -> Path | None:
