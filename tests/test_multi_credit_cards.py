@@ -828,3 +828,56 @@ def test_update_credit_card_limit_persists_and_updates_summary(client: TestClien
     assert sum_all["kpis"]["cmr_credit_limit"] != 9999999
 
 
+def test_future_month_projection_drops_only_uploaded_card(client: TestClient):
+    from datetime import datetime as _dt
+    from app.projections import add_months
+
+    card_a, card_b = _setup_two_cards(client)
+    cur_ym = _dt.now().strftime("%Y-%m")
+    next_ym = add_months(cur_ym, 1)
+    next_y, next_m = next_ym.split("-")
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, account_type, credit_card_id, purchase_date, purchase_month,
+                billing_cycle, description_raw, description_clean, titular_adicional,
+                monto, cuotas_pendientes, valor_cuota, tx_type
+            ) VALUES
+            ('mc_proj_a', 'credit_cmr', ?, ?, ?, ?, 'CUOTA CARD A', 'CUOTA CARD A', 'Titular', 120000, 3, 40000, 'gasto'),
+            ('mc_proj_b', 'credit_cmr', ?, ?, ?, ?, 'CUOTA CARD B', 'CUOTA CARD B', 'Titular', 90000, 3, 30000, 'gasto')
+            """,
+            (card_a, f"{cur_ym}-05", cur_ym, cur_ym, card_b, f"{cur_ym}-06", cur_ym, cur_ym),
+        )
+
+    # Before any upload for next_ym, both cards project into next_ym
+    sum_before = client.get(f"/api/analytics/summary?month={next_ym}").json()
+    assert sum_before["kpis"]["projected_cmr_own"] == 70000
+    assert sum_before["kpis"]["projected_cmr_total"] == 70000
+
+    # Uploading a next_ym statement PDF for Card A drops Card A's projection to 0 while keeping Card B's
+    stmt_a = parse_falabella_lines([
+        "28 de enero de",
+        next_y,
+        "Número de tarjeta ******1111",
+        f"Próxima Facturación 29/{next_m}/{next_y}",
+        "FECHA DESCRIPCIÓN TITULAR/ADICIONAL MONTO CUOTAS PENDIENTES VALOR CUOTA",
+        f"01/{next_m}/{next_y} COMPRA CARD A PDF Titular $10.000 0 $10.000",
+    ])
+    stmt_a.billing_cycle = next_ym
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt_a):
+        up_a = client.post(
+            "/api/uploads/pdf",
+            files={"file": ("card_a_next.pdf", b"%PDF-1.4", "application/pdf")},
+            data={"credit_card_id": str(card_a)},
+        )
+    assert up_a.status_code == 200
+
+    sum_after = client.get(f"/api/analytics/summary?month={next_ym}").json()
+    assert sum_after["kpis"]["credit_spent"] == 10000
+    assert sum_after["kpis"]["projected_cmr_own"] == 30000
+    assert sum_after["kpis"]["projected_cmr_third_party"] == 0
+    assert sum_after["kpis"]["projected_cmr_total"] == 30000
+
+

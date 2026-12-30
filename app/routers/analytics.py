@@ -799,12 +799,18 @@ def analytics_summary(
         projected_cmr_own = 0
         projected_cmr_third_party = 0
         projected_cmr_total = 0
-        has_cmr_tx_in_month = any(r["account_type"] == "credit_cmr" for r in tx_rows)
-        if (
-            selected_month > current_ym
-            and not has_cmr_tx_in_month
-            and account_type in ("all", "credit_cmr")
-        ):
+        if selected_month > current_ym and account_type in ("all", "credit_cmr"):
+            uploaded_card_rows = conn.execute(
+                """
+                SELECT DISTINCT credit_card_id
+                FROM uploads
+                WHERE account_type = 'credit_cmr'
+                  AND billing_cycle = ?
+                """,
+                (selected_month,),
+            ).fetchall()
+            uploaded_card_ids = {r["credit_card_id"] for r in uploaded_card_rows}
+
             proj_sel = build_installment_projections(
                 conn,
                 reference_cycle=add_months(selected_month, -1),
@@ -814,9 +820,19 @@ def analytics_summary(
             )
             bucket_sel = next((b for b in proj_sel["months"] if b["month"] == selected_month), None)
             if bucket_sel:
-                projected_cmr_own = int(bucket_sel["own_total"] or 0)
-                projected_cmr_third_party = int(bucket_sel["third_party_total"] or 0)
-                projected_cmr_total = int(bucket_sel["cmr_total"] or 0)
+                for item in bucket_sel["items"]:
+                    if item.get("credit_card_id") in uploaded_card_ids:
+                        continue
+                    if int(item["transaction_id"]) in row_ids_in_scope:
+                        continue
+                    if int(item.get("cuota_actual_en_mes") or 0) <= 1:
+                        continue
+                    amt = int(item.get("valor_cuota") or 0)
+                    if item.get("tx_type") == "terceros":
+                        projected_cmr_third_party += amt
+                    else:
+                        projected_cmr_own += amt
+                projected_cmr_total = projected_cmr_own + projected_cmr_third_party
 
         prev_candidates = [m for m in sorted(hist_map.keys()) if m < selected_month and hist_map[m]["own_spent"] > 0]
         prev_month = prev_candidates[-1] if prev_candidates else None

@@ -376,6 +376,42 @@ export function renderMonthHealthCard(month, kpis, forecast) {
   });
 }
 
+export function computeMonthClosingCmr(kpis = {}) {
+  const creditSpent = kpis.credit_spent ?? 0;
+  const thirdParty = kpis.third_party_total ?? 0;
+  const ignoredCmr = kpis.ignored_credit_total ?? 0;
+  const earlyPay = kpis.early_payments_total ?? 0;
+  const projOwn = kpis.projected_cmr_own ?? 0;
+  const projThird = kpis.projected_cmr_third_party ?? 0;
+  const projectedCmrTotal = kpis.projected_cmr_total ?? 0;
+
+  const realCmrBilling = creditSpent + thirdParty + ignoredCmr - earlyPay;
+  const cmrBilling = realCmrBilling + projectedCmrTotal;
+
+  let mode = "real";
+  let label = "− Facturación CMR";
+  let sub = `Propio ${fmtCLP(creditSpent)} · Terc. ${fmtCLP(thirdParty)}${ignoredCmr > 0 ? ` · Ignor. ${fmtCLP(ignoredCmr)}` : ""}${earlyPay > 0 ? ` · Antic. −${fmtCLP(earlyPay)}` : ""}`;
+
+  if (realCmrBilling === 0 && projectedCmrTotal > 0) {
+    mode = "projected";
+    label = "− Facturación CMR (proyectada)";
+    sub = `Cuotas proyectadas: Propio ${fmtCLP(projOwn)} · Terc. ${fmtCLP(projThird)}`;
+  } else if (realCmrBilling !== 0 && projectedCmrTotal > 0) {
+    mode = "mixed";
+    label = "− Facturación CMR (real + proy.)";
+    sub = `Real ${fmtCLP(realCmrBilling)} · Cuotas proy. ${fmtCLP(projectedCmrTotal)} (Propio ${fmtCLP(projOwn)} · Terc. ${fmtCLP(projThird)})`;
+  }
+
+  return {
+    realCmrBilling,
+    projectedCmrTotal,
+    cmrBilling,
+    mode,
+    label,
+    sub,
+  };
+}
+
 export async function loadMonthClosing(month, kpis, forecast = null) {
   const { signal, isCurrent, release } = beginRequest("monthClosing");
   const activeForecast = forecast ?? state.dash.data?.month_forecast ?? null;
@@ -411,11 +447,8 @@ export async function loadMonthClosing(month, kpis, forecast = null) {
   const mpBal = kpis.mercado_pago_balance ?? 0;
   const cashBal = kpis.cash_balance ?? 0;
   const availCash = debitBal + mpBal + cashBal;
-  const earlyPay = kpis.early_payments_total ?? 0;
-  const ignoredCmr = kpis.ignored_credit_total ?? 0;
-  const realCmrBilling = (kpis.credit_spent ?? 0) + (kpis.third_party_total ?? 0) + ignoredCmr - earlyPay;
-  const useProjectedCmr = realCmrBilling === 0 && (kpis.projected_cmr_total ?? 0) > 0;
-  const cmrBilling = useProjectedCmr ? (kpis.projected_cmr_total ?? 0) : realCmrBilling;
+  const cmr = computeMonthClosingCmr(kpis);
+  const cmrBilling = cmr.cmrBilling;
   const closingBalance = availCash + receivableTotal - payableTotal - cmrBilling;
 
   const activePayCount = payables.filter((i) => (i.is_open_in_view ?? !i.is_done)).length;
@@ -451,11 +484,9 @@ export async function loadMonthClosing(month, kpis, forecast = null) {
       <div class="closing-box-sub">${activePayCount} pendiente${activePayCount === 1 ? "" : "s"}${carryPay > 0 ? ` · incl. ${fmtCLP(carryPay)} mes ant.` : ""}</div>
     </div>
     <div class="closing-box closing-box--warn">
-      <div class="closing-box-label">${useProjectedCmr ? "− Facturación CMR (proyectada)" : "− Facturación CMR"}</div>
+      <div class="closing-box-label">${cmr.label}</div>
       <div class="closing-box-val">−${fmtCLP(cmrBilling)}</div>
-      <div class="closing-box-sub">${useProjectedCmr
-        ? `Cuotas proyectadas: Propio ${fmtCLP(kpis.projected_cmr_own ?? 0)} · Terc. ${fmtCLP(kpis.projected_cmr_third_party ?? 0)}`
-        : `Propio ${fmtCLP(kpis.credit_spent ?? 0)} · Terc. ${fmtCLP(kpis.third_party_total ?? 0)}${ignoredCmr > 0 ? ` · Ignor. ${fmtCLP(ignoredCmr)}` : ""}${earlyPay > 0 ? ` · Antic. −${fmtCLP(earlyPay)}` : ""}`}</div>
+      <div class="closing-box-sub">${cmr.sub}</div>
     </div>
     <div class="closing-box closing-box-net ${closingBalance >= 0 ? "closing-box--ok" : "closing-box--danger"}" style="border-width:2px;">
       <div class="closing-box-label" style="font-weight:700;">= Saldo Total Neto</div>

@@ -1122,7 +1122,7 @@ def test_audit_regression_fixes_dedup_networth_filters_and_rules(client: TestCli
     assert sum_next["kpis"]["projected_cmr_third_party"] == 100000
     assert sum_next["kpis"]["projected_cmr_total"] == 258421
 
-    # Al cargar un movimiento real CMR en ese mes futuro, projected_cmr_total pasa a 0
+    # Al agregar un gasto manual de 1 cuota en el mes futuro (sin PDF CMR), las cuotas proyectadas se preservan
     client.post(
         "/api/transactions/manual",
         json={
@@ -1137,7 +1137,46 @@ def test_audit_regression_fixes_dedup_networth_filters_and_rules(client: TestCli
     )
     sum_next_real = client.get(f"/api/analytics/summary?month={next_ym}").json()
     assert sum_next_real["kpis"]["credit_spent"] == 12000
-    assert sum_next_real["kpis"]["projected_cmr_total"] == 0
+    assert sum_next_real["kpis"]["projected_cmr_own"] == 158421
+    assert sum_next_real["kpis"]["projected_cmr_third_party"] == 100000
+    assert sum_next_real["kpis"]["projected_cmr_total"] == 258421
+
+    # Una compra manual en cuotas originada en next_ym suma a credit_spent y NO se duplica en projected_cmr_total
+    client.post(
+        "/api/transactions/manual",
+        json={
+            "account_type": "credit_cmr",
+            "purchase_date": f"{next_ym}-02",
+            "billing_cycle": next_ym,
+            "description": "COMPRA CUOTAS FUTURO",
+            "monto": 90000,
+            "cuotas_pendientes": 3,
+            "valor_cuota": 30000,
+            "tx_type": "gasto",
+            "category_id": otros_id,
+        },
+    )
+    sum_next_inst = client.get(f"/api/analytics/summary?month={next_ym}").json()
+    assert sum_next_inst["kpis"]["credit_spent"] == 42000
+    assert sum_next_inst["kpis"]["projected_cmr_total"] == 258421
+
+    # Al subir un PDF real CMR para ese mes futuro, projected_cmr_total pasa a 0 para esa tarjeta
+    next_y, next_m = next_ym.split("-")
+    next_stmt_lines = [
+        f"28 de enero de",
+        next_y,
+        "Número de tarjeta ******0000",
+        f"Próxima Facturación 29/{next_m}/{next_y}",
+        "FECHA DESCRIPCIÓN TITULAR/ADICIONAL MONTO CUOTAS PENDIENTES VALOR CUOTA",
+        f"01/{next_m}/{next_y} COMPRA PDF FUTURO Titular $5.000 0 $5.000",
+    ]
+    next_stmt = parse_falabella_lines(next_stmt_lines)
+    next_stmt.billing_cycle = next_ym
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=next_stmt):
+        up_next_cmr = client.post("/api/uploads/pdf", files={"file": ("cmr_next.pdf", b"%PDF-1.4", "application/pdf")})
+    assert up_next_cmr.status_code == 200
+    sum_next_uploaded = client.get(f"/api/analytics/summary?month={next_ym}").json()
+    assert sum_next_uploaded["kpis"]["projected_cmr_total"] == 0
 
     # Verificar arrastre de pendientes abiertos de meses anteriores al mes actual (cur_ym)
     with get_conn() as conn:

@@ -61,7 +61,7 @@ let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeader
   formatCreditCardLabel, getSubcategories,
   renderSubOptionsHtml, renderTxBudgetTagHtml, renderTxRowHtml,
   getMatrixSeriesContext, getDefaultActiveMatrixKeys, ensureActiveMatrixSeries,
-  renderMatrixLineChart, renderMatrixStackedChart, renderHistoryChart;
+  renderMatrixLineChart, renderMatrixStackedChart, renderHistoryChart, computeMonthClosingCmr;
 
 test.before(async () => {
   ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders,
@@ -79,7 +79,7 @@ test.before(async () => {
   ({ shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle } =
     await load("onboarding.js"));
   ({ renderNetWorth, loadProjections } = await load("projections.js"));
-  ({ renderMonthHealthCard, renderHistoryChart } = await load("history.js"));
+  ({ renderMonthHealthCard, renderHistoryChart, computeMonthClosingCmr } = await load("history.js"));
   ({ validateSplitParts, distributeEqualSplit, computeManualValorCuota, buildManualTransactionPayload, renderSubOptionsHtml, renderTxBudgetTagHtml, renderTxRowHtml, renderTxReconciliationBadgeHtml } = await load("transactions.js"));
   ({ renderReconciliationCardHtml, formatAccountLabel } = await load("reconciliations.js"));
   ({ formatWhatIfDelta, buildWhatIfSimulationPayload, summarizeNetWorthHistoryDelta } = await load("whatif.js"));
@@ -1798,5 +1798,82 @@ test.describe("Frontend Unit Tests - Security UI Regressions (Issue #102)", () =
       global.window.innerWidth = prevInnerWidth;
       global.window.innerHeight = prevInnerHeight;
     }
+  });
+});
+
+test.describe("Frontend Unit Tests - computeMonthClosingCmr (Issue #141)", () => {
+  test("projected-only mode when real CMR billing is zero and projections exist", () => {
+    const res = computeMonthClosingCmr({
+      credit_spent: 0,
+      third_party_total: 0,
+      ignored_credit_total: 0,
+      early_payments_total: 0,
+      projected_cmr_own: 158421,
+      projected_cmr_third_party: 100000,
+      projected_cmr_total: 258421,
+    });
+    assert.strictEqual(res.mode, "projected");
+    assert.strictEqual(res.realCmrBilling, 0);
+    assert.strictEqual(res.projectedCmrTotal, 258421);
+    assert.strictEqual(res.cmrBilling, 258421);
+    assert.strictEqual(res.label, "− Facturación CMR (proyectada)");
+    assert.ok(res.sub.includes("Cuotas proyectadas:"));
+    assert.ok(res.sub.includes("$158.421"));
+    assert.ok(res.sub.includes("$100.000"));
+  });
+
+  test("mixed mode adds real CMR billing and projected installments", () => {
+    const res = computeMonthClosingCmr({
+      credit_spent: 12000,
+      third_party_total: 0,
+      ignored_credit_total: 0,
+      early_payments_total: 0,
+      projected_cmr_own: 158421,
+      projected_cmr_third_party: 100000,
+      projected_cmr_total: 258421,
+    });
+    assert.strictEqual(res.mode, "mixed");
+    assert.strictEqual(res.realCmrBilling, 12000);
+    assert.strictEqual(res.projectedCmrTotal, 258421);
+    assert.strictEqual(res.cmrBilling, 270421);
+    assert.strictEqual(res.label, "− Facturación CMR (real + proy.)");
+    assert.ok(res.sub.includes("Real $12.000"));
+    assert.ok(res.sub.includes("Cuotas proy. $258.421"));
+  });
+
+  test("real-only mode when projected CMR total is zero", () => {
+    const res = computeMonthClosingCmr({
+      credit_spent: 50000,
+      third_party_total: 10000,
+      ignored_credit_total: 5000,
+      early_payments_total: 0,
+      projected_cmr_own: 0,
+      projected_cmr_third_party: 0,
+      projected_cmr_total: 0,
+    });
+    assert.strictEqual(res.mode, "real");
+    assert.strictEqual(res.realCmrBilling, 65000);
+    assert.strictEqual(res.projectedCmrTotal, 0);
+    assert.strictEqual(res.cmrBilling, 65000);
+    assert.strictEqual(res.label, "− Facturación CMR");
+    assert.ok(res.sub.includes("Propio $50.000"));
+    assert.ok(res.sub.includes("Terc. $10.000"));
+    assert.ok(res.sub.includes("Ignor. $5.000"));
+  });
+
+  test("nets early payments against projected installments in mixed mode", () => {
+    const res = computeMonthClosingCmr({
+      credit_spent: 0,
+      third_party_total: 0,
+      ignored_credit_total: 0,
+      early_payments_total: 40000,
+      projected_cmr_own: 100000,
+      projected_cmr_third_party: 0,
+      projected_cmr_total: 100000,
+    });
+    assert.strictEqual(res.mode, "mixed");
+    assert.strictEqual(res.realCmrBilling, -40000);
+    assert.strictEqual(res.projectedCmrTotal, 100000);
+    assert.strictEqual(res.cmrBilling, 60000);
   });
 });
