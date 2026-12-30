@@ -1086,3 +1086,320 @@ def test_remap_receipts_and_two_pass_splits():
     assert remapped_rec["user_id"] == "u-1"
 
 
+def test_pre_0012_pg_optional_bank_accounts_guards(monkeypatch):
+    """bank_accounts must be skipped by pre-flight/sequence helpers when missing on pre-0012 PG."""
+    import uuid
+    import app.migrate_sqlite_to_pg as mod
+
+    assert "bank_accounts" in mod._OPTIONAL_PG_TABLES
+
+    executed_sql: list[str] = []
+
+    class _FakeResult:
+        def __init__(self, val):
+            self._val = val
+
+        def scalar_one(self):
+            return self._val
+
+    class _FakeConn:
+        def execute(self, stmt, params=None):
+            sql = str(stmt)
+            executed_sql.append(sql)
+            if "pg_get_serial_sequence" in sql:
+                return _FakeResult("public.fake_seq")
+            return _FakeResult(0)
+
+    monkeypatch.setattr(mod, "_pg_table_exists", lambda conn, t: t != "bank_accounts")
+
+    conn = _FakeConn()
+    existing = mod._check_existing_tenant_rows(conn, uuid.uuid4())
+    assert existing == {}
+    assert not any("FROM bank_accounts" in sql for sql in executed_sql)
+
+    executed_sql.clear()
+    mod._sync_sequences(conn)
+    assert not any("FROM bank_accounts" in sql for sql in executed_sql)
+
+
+def test_compute_pg_summary_composes_missing_columns_pre_0012(monkeypatch):
+    """Pre-0012 / 0002 PG targets missing multiple columns per table must backfill all missing keys with None."""
+    import uuid
+    import app.migrate_sqlite_to_pg as mod
+
+    selected_cols_by_table: dict[str, list[str]] = {}
+    captured_tables: dict[str, list[dict]] = {}
+
+    class _FakeMappings:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def all(self):
+            return self._rows
+
+    class _FakeResult:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def mappings(self):
+            return _FakeMappings(self._rows)
+
+    class _FakeConn:
+        def execute(self, stmt, params=None):
+            table_name = stmt.get_final_froms()[0].name
+            col_names = [c.name for c in stmt.selected_columns]
+            selected_cols_by_table[table_name] = col_names
+            if table_name == "uploads":
+                return _FakeResult([{"id": 10, "filename": "stmt.pdf"}])
+            if table_name == "transactions":
+                return _FakeResult([{"id": 20, "dedup_key": "tx-1"}])
+            return _FakeResult([])
+
+    monkeypatch.setattr(mod, "_pg_table_exists", lambda conn, t: t != "bank_accounts")
+    monkeypatch.setattr(mod, "_pg_column_exists", lambda conn, t, c: False)
+
+    def _capture_summary(tables):
+        captured_tables.update(tables)
+        return object()
+
+    monkeypatch.setattr(mod, "_compute_summary_from_tables", _capture_summary)
+
+    mod.compute_pg_summary(_FakeConn(), uuid.uuid4())
+
+    assert "bank_accounts" not in selected_cols_by_table
+    assert captured_tables["bank_accounts"] == []
+
+    # uploads SELECT omits both R2 cols and bank_account_id, and backfills all of them
+    assert "bank_account_id" not in selected_cols_by_table["uploads"]
+    for col in mod._R2_UPLOAD_COLS:
+        assert col not in selected_cols_by_table["uploads"]
+    upload_row = captured_tables["uploads"][0]
+    assert upload_row["bank_account_id"] is None
+    for col in mod._R2_UPLOAD_COLS:
+        assert col in upload_row and upload_row[col] is None
+
+    # transactions SELECT omits both parent_tx_id and bank_account_id, and backfills both
+    assert "parent_tx_id" not in selected_cols_by_table["transactions"]
+    assert "bank_account_id" not in selected_cols_by_table["transactions"]
+    tx_row = captured_tables["transactions"][0]
+    assert "parent_tx_id" in tx_row and tx_row["parent_tx_id"] is None
+    assert "bank_account_id" in tx_row and tx_row["bank_account_id"] is None
+
+
+def test_migrate_pre_0012_pg_missing_bank_accounts_and_columns(tmp_path, monkeypatch):
+    """migrate_sqlite_to_pg rejects non-null bank_accounts/bank_account_id and strips nulls on pre-0012 PG."""
+    import uuid
+    from datetime import date, datetime, timezone
+    import app.migrate_sqlite_to_pg as mod
+
+    now = datetime(2026, 2, 1, 12, 0, tzinfo=timezone.utc)
+    uid = uuid.uuid4()
+
+    def _make_snapshot(
+        *,
+        bank_accounts=None,
+        upload_bank_account_id=None,
+        tx_bank_account_id=None,
+    ):
+        tables = {t: [] for t in mod.TABLES}
+        tables["bank_accounts"] = bank_accounts or []
+        tables["uploads"] = [
+            {
+                "id": 1,
+                "filename": "u.pdf",
+                "account_type": "debit",
+                "credit_card_id": None,
+                "bank_account_id": upload_bank_account_id,
+                "statement_date": None,
+                "next_billing_date": None,
+                "billing_cycle": "2026-02",
+                "card_last4": None,
+                "account_number": None,
+                "saldo_disponible": None,
+                "total_rows": 0,
+                "inserted_rows": 0,
+                "updated_rows": 0,
+                "skipped_rows": 0,
+                "storage_key": None,
+                "storage_bucket": None,
+                "file_size_bytes": None,
+                "file_sha256": None,
+                "content_type": None,
+                "uploaded_at": now,
+            }
+        ]
+        tables["transactions"] = [
+            {
+                "id": 2,
+                "dedup_key": "k-1",
+                "occurrence_index": 1,
+                "account_type": "debit",
+                "purchase_date": date(2026, 2, 1),
+                "purchase_month": "2026-02",
+                "billing_cycle": "2026-02",
+                "description_raw": "X",
+                "description_clean": "X",
+                "titular_adicional": None,
+                "monto": 1000,
+                "saldo": None,
+                "is_income": False,
+                "cuotas_pendientes": 0,
+                "valor_cuota": 1000,
+                "tx_type": "gasto",
+                "category_id": None,
+                "subcategory_id": None,
+                "third_party_name": None,
+                "notes": None,
+                "exclude_from_summary": False,
+                "categorized_by": None,
+                "rule_id": None,
+                "upload_id": 1,
+                "credit_card_id": None,
+                "bank_account_id": tx_bank_account_id,
+                "parent_tx_id": None,
+                "created_at": now,
+                "updated_at": now,
+            }
+        ]
+        return mod.SqliteSnapshot(
+            sqlite_path=tmp_path / "dummy.db",
+            user_version=mod.CURRENT_SCHEMA_VERSION,
+            tables=tables,
+            nullified_orphans=0,
+        )
+
+    class _FakeTx:
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+    class _FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def begin(self):
+            return _FakeTx()
+
+        def execute(self, stmt, params=None):
+            return None
+
+    class _FakeEngine:
+        def connect(self):
+            return _FakeConn()
+
+        def dispose(self):
+            pass
+
+    inserted_payloads: dict[str, list[dict]] = {}
+
+    def _fake_insert_batches(conn, tbl, rows, *, batch_size, returning_id):
+        inserted_payloads[tbl.name] = [dict(r) for r in rows]
+        if returning_id:
+            return [i + 100 for i in range(len(rows))]
+        return []
+
+    monkeypatch.setattr(mod, "create_engine", lambda *a, **kw: _FakeEngine())
+    monkeypatch.setattr(mod, "_check_pg_schema", lambda conn: None)
+    monkeypatch.setattr(mod, "_resolve_or_provision_user", lambda conn, **kw: (uid, "u@test.cl"))
+    monkeypatch.setattr(mod, "_check_existing_tenant_rows", lambda conn, user_id: {})
+    monkeypatch.setattr(mod, "_insert_batches", _fake_insert_batches)
+    monkeypatch.setattr(mod, "compute_pg_summary", lambda conn, user_id: object())
+    monkeypatch.setattr(mod, "_assert_parity", lambda src, tgt: None)
+    monkeypatch.setattr(mod, "_pg_table_exists", lambda conn, t: t != "bank_accounts")
+    monkeypatch.setattr(
+        mod,
+        "_pg_column_exists",
+        lambda conn, t, c: c not in ("bank_account_id", "parent_tx_id", "storage_key"),
+    )
+
+    cfg = mod.MigrationConfig(
+        sqlite_path=tmp_path / "dummy.db",
+        database_url="postgresql+psycopg://fake/db",
+        user_id=uid,
+        dry_run=False,
+    )
+
+    # A) Non-empty bank_accounts fails fast when table is missing
+    snap_a = _make_snapshot(
+        bank_accounts=[
+            {
+                "id": 1,
+                "name": "CC",
+                "bank": "Banco",
+                "account_type": "corriente",
+                "account_number": None,
+                "last4": "1234",
+                "initial_balance": 0,
+                "color": "#000000",
+                "is_active": True,
+                "created_at": now,
+            }
+        ]
+    )
+    monkeypatch.setattr(mod, "extract_sqlite_snapshot", lambda *a, **kw: snap_a)
+    with pytest.raises(mod.SchemaValidationError, match="bank_accounts"):
+        mod.migrate_sqlite_to_pg(cfg)
+
+    # B) Non-null uploads.bank_account_id fails fast when column is missing (partial schema)
+    monkeypatch.setattr(mod, "_pg_table_exists", lambda conn, t: True)
+    snap_b_with_acct = _make_snapshot(
+        bank_accounts=[
+            {
+                "id": 1,
+                "name": "CC",
+                "bank": "Banco",
+                "account_type": "corriente",
+                "account_number": None,
+                "last4": "1234",
+                "initial_balance": 0,
+                "color": "#000000",
+                "is_active": True,
+                "created_at": now,
+            }
+        ],
+        upload_bank_account_id=1,
+    )
+    monkeypatch.setattr(mod, "extract_sqlite_snapshot", lambda *a, **kw: snap_b_with_acct)
+    with pytest.raises(mod.SchemaValidationError, match="uploads.bank_account_id"):
+        mod.migrate_sqlite_to_pg(cfg)
+
+    # C) Non-null transactions.bank_account_id fails fast when column is missing
+    snap_c_with_acct = _make_snapshot(
+        bank_accounts=[
+            {
+                "id": 1,
+                "name": "CC",
+                "bank": "Banco",
+                "account_type": "corriente",
+                "account_number": None,
+                "last4": "1234",
+                "initial_balance": 0,
+                "color": "#000000",
+                "is_active": True,
+                "created_at": now,
+            }
+        ],
+        tx_bank_account_id=1,
+    )
+    monkeypatch.setattr(mod, "extract_sqlite_snapshot", lambda *a, **kw: snap_c_with_acct)
+    with pytest.raises(mod.SchemaValidationError, match="transactions.bank_account_id"):
+        mod.migrate_sqlite_to_pg(cfg)
+
+    # D) When bank_accounts table is missing and all bank_account_id are None, columns are stripped cleanly
+    monkeypatch.setattr(mod, "_pg_table_exists", lambda conn, t: t != "bank_accounts")
+    inserted_payloads.clear()
+    snap_d = _make_snapshot(bank_accounts=[], upload_bank_account_id=None, tx_bank_account_id=None)
+    monkeypatch.setattr(mod, "extract_sqlite_snapshot", lambda *a, **kw: snap_d)
+    report = mod.migrate_sqlite_to_pg(cfg)
+    assert report.committed is True
+    assert "bank_accounts" not in inserted_payloads
+    assert "bank_account_id" not in inserted_payloads["uploads"][0]
+    assert "bank_account_id" not in inserted_payloads["transactions"][0]
+    assert "parent_tx_id" not in inserted_payloads["transactions"][0]
+    for col in mod._R2_UPLOAD_COLS:
+        assert col not in inserted_payloads["uploads"][0]

@@ -102,6 +102,7 @@ _CANONICAL_ORDER_BY: dict[str, str] = {
 }
 
 _OPTIONAL_PG_TABLES: tuple[str, ...] = (
+    "bank_accounts",
     "receipts",
     "transaction_reconciliations",
     "net_worth_snapshots",
@@ -1342,6 +1343,8 @@ def compute_pg_summary(conn: Any, user_id: uuid.UUID) -> MigrationSummary:
     tables: dict[str, list[dict[str, Any]]] = {}
     has_parent_tx_id = _pg_column_exists(conn, "transactions", "parent_tx_id")
     has_upload_r2 = _pg_column_exists(conn, "uploads", "storage_key")
+    has_upload_bank_account_id = _pg_column_exists(conn, "uploads", "bank_account_id")
+    has_tx_bank_account_id = _pg_column_exists(conn, "transactions", "bank_account_id")
     for table in TABLES:
         if table in _OPTIONAL_PG_TABLES and not _pg_table_exists(conn, table):
             tables[table] = []
@@ -1350,7 +1353,9 @@ def compute_pg_summary(conn: Any, user_id: uuid.UUID) -> MigrationSummary:
         col_names = [
             c for c in EXPECTED_SQLITE_COLUMNS[table]
             if not (table == "transactions" and c == "parent_tx_id" and not has_parent_tx_id)
+            and not (table == "transactions" and c == "bank_account_id" and not has_tx_bank_account_id)
             and not (table == "uploads" and c in _R2_UPLOAD_COLS and not has_upload_r2)
+            and not (table == "uploads" and c == "bank_account_id" and not has_upload_bank_account_id)
         ]
         cols = [tbl.c[c] for c in col_names]
         order_cols = (
@@ -1360,11 +1365,19 @@ def compute_pg_summary(conn: Any, user_id: uuid.UUID) -> MigrationSummary:
         )
         stmt = select(*cols).where(tbl.c.user_id == user_id).order_by(*order_cols)
         rows = conn.execute(stmt).mappings().all()
-        if table == "transactions" and not has_parent_tx_id:
-            tables[table] = [{**dict(r), "parent_tx_id": None} for r in rows]
-        elif table == "uploads" and not has_upload_r2:
-            r2_nulls = {c: None for c in _R2_UPLOAD_COLS}
-            tables[table] = [{**dict(r), **r2_nulls} for r in rows]
+        null_backfill: dict[str, Any] = {}
+        if table == "transactions":
+            if not has_parent_tx_id:
+                null_backfill["parent_tx_id"] = None
+            if not has_tx_bank_account_id:
+                null_backfill["bank_account_id"] = None
+        elif table == "uploads":
+            if not has_upload_r2:
+                null_backfill.update({c: None for c in _R2_UPLOAD_COLS})
+            if not has_upload_bank_account_id:
+                null_backfill["bank_account_id"] = None
+        if null_backfill:
+            tables[table] = [{**dict(r), **null_backfill} for r in rows]
         else:
             tables[table] = [dict(r) for r in rows]
     return _compute_summary_from_tables(tables)
@@ -1705,6 +1718,8 @@ def migrate_sqlite_to_pg(config: MigrationConfig) -> MigrationReport:
 
                 has_parent_tx_id = _pg_column_exists(conn, "transactions", "parent_tx_id")
                 has_upload_r2 = _pg_column_exists(conn, "uploads", "storage_key")
+                has_upload_bank_account_id = _pg_column_exists(conn, "uploads", "bank_account_id")
+                has_tx_bank_account_id = _pg_column_exists(conn, "transactions", "bank_account_id")
                 id_map: dict[str, dict[int, int]] = {t: {} for t in ID_TABLES}
                 for table in TABLES:
                     tbl = TABLE_MAP[table]
@@ -1725,15 +1740,30 @@ def migrate_sqlite_to_pg(config: MigrationConfig) -> MigrationReport:
                         )
                         for r in src_rows
                     ]
-                    if table == "uploads" and not has_upload_r2:
-                        if any(p.get(col) is not None for p in payloads for col in _R2_UPLOAD_COLS):
-                            raise SchemaValidationError(
-                                "PostgreSQL schema missing R2 columns on 'uploads'; run 'alembic upgrade head'."
-                            )
-                        for p in payloads:
-                            for col in _R2_UPLOAD_COLS:
-                                p.pop(col, None)
+                    if table == "uploads":
+                        if not has_upload_r2:
+                            if any(p.get(col) is not None for p in payloads for col in _R2_UPLOAD_COLS):
+                                raise SchemaValidationError(
+                                    "PostgreSQL schema missing R2 columns on 'uploads'; run 'alembic upgrade head'."
+                                )
+                            for p in payloads:
+                                for col in _R2_UPLOAD_COLS:
+                                    p.pop(col, None)
+                        if not has_upload_bank_account_id:
+                            if any(p.get("bank_account_id") is not None for p in payloads):
+                                raise SchemaValidationError(
+                                    "PostgreSQL schema missing column 'uploads.bank_account_id'; run 'alembic upgrade head'."
+                                )
+                            for p in payloads:
+                                p.pop("bank_account_id", None)
                     if table == "transactions":
+                        if not has_tx_bank_account_id:
+                            if any(p.get("bank_account_id") is not None for p in payloads):
+                                raise SchemaValidationError(
+                                    "PostgreSQL schema missing column 'transactions.bank_account_id'; run 'alembic upgrade head'."
+                                )
+                            for p in payloads:
+                                p.pop("bank_account_id", None)
                         if not has_parent_tx_id:
                             if any(p.get("parent_tx_id") is not None for p in payloads):
                                 raise SchemaValidationError(
