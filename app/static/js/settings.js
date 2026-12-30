@@ -287,6 +287,7 @@ export async function handlePdfUpload(file) {
       Nuevos agregados: <strong style="color:#047857">+${res.inserted_rows}</strong> ·
       Ya existentes omitidos: <strong>${res.skipped_rows}</strong> ·
       Actualizados: <strong>${res.updated_rows || 0}</strong><br>
+      ${res.skipped_foreign_currency_rows > 0 ? `<span style="color:#b45309">Advertencia: se omitieron <strong>${res.skipped_foreign_currency_rows}</strong> movimientos en moneda extranjera (USD) para evitar corrupción en CLP.</span><br>` : ""}
       ${res.uncategorized_new > 0 ? `Quedaron <strong>${res.uncategorized_new}</strong> movimientos nuevos sin categorizar.` : "Todos los movimientos nuevos quedaron clasificados."}
     `;
     toast(`+${res.inserted_rows} nuevos movimientos importados`);
