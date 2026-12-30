@@ -34,8 +34,8 @@ def _insert_tx(
         cur = conn.execute(
             """
             INSERT INTO transactions (
-                dedupe_key, account_type, purchase_date, purchase_month, billing_cycle,
-                description, raw_description, monto, valor_cuota, cuotas_pendientes,
+                dedup_key, account_type, purchase_date, purchase_month, billing_cycle,
+                description_raw, description_clean, monto, valor_cuota, cuotas_pendientes,
                 tx_type, third_party_name
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -136,7 +136,7 @@ def test_summary_future_month_projects_installments_and_budget_overrides(tmp_pat
         assert cats_res.status_code == 200
         cat_id = cats_res.json()[0]["id"]
 
-        put_res = client.put(f"/api/budgets/{m_plus_3}/{cat_id}", json={"monthly_budget": 123456})
+        put_res = client.put(f"/api/budgets/{m_plus_3}/{cat_id}", json={"budget": 123456})
         assert put_res.status_code == 200
 
         res3 = client.get(f"/api/analytics/summary?month={m_plus_3}")
@@ -149,7 +149,8 @@ def test_summary_future_month_projects_installments_and_budget_overrides(tmp_pat
         assert d3["kpis"]["projected_cmr_third_party"] == 50000
         assert d3["kpis"]["projected_cmr_total"] == 150000
         cat_row_3 = next(c for c in d3["by_category"] if c["category_id"] == cat_id)
-        assert cat_row_3["monthly_budget"] == 123456
+        assert cat_row_3["budget"] == 123456
+        assert cat_row_3["has_monthly_override"] is True
 
         res6 = client.get(f"/api/analytics/summary?month={m_plus_6}")
         assert res6.status_code == 200
