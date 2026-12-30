@@ -71,6 +71,7 @@ def compute_net_worth(conn: sqlite3.Connection, credit_card_id: int | None = Non
             SELECT COALESCE(SUM(CASE WHEN is_income = TRUE OR tx_type = 'ingreso' THEN ABS(valor_cuota) ELSE -ABS(valor_cuota) END), 0) AS net
             FROM transactions
             WHERE account_type = ?
+              AND COALESCE(categorized_by, '') != 'split_parent'
             """,
             (acct,),
         ).fetchone()

@@ -168,6 +168,7 @@ def reconcile_transactions(
                    credit_card_id, COALESCE(exclude_from_summary, FALSE) AS exclude_from_summary
             FROM transactions
             WHERE COALESCE(exclude_from_summary, FALSE) = FALSE
+              AND COALESCE(categorized_by, '') != 'split_parent'
             ORDER BY purchase_date ASC, id ASC
             """
         ).fetchall()
@@ -379,6 +380,8 @@ def confirm_reconciliation(conn: CompatConnection, rec_id: int) -> dict[str, Any
     rec, src, tgt = _fetch_rec_with_txs(conn, rec_id)
     if rec["status"] == "confirmed":
         return rec
+    if src.get("categorized_by") == "split_parent" or tgt.get("categorized_by") == "split_parent":
+        raise ValueError("No se puede conciliar un movimiento dividido (split_parent)")
     conflict = conn.execute(
         """
         SELECT id FROM transaction_reconciliations
@@ -432,6 +435,8 @@ def create_manual_reconciliation(
         raise LookupError("Transacción origen o destino no encontrada")
     src = dict(src_row)
     tgt = dict(tgt_row)
+    if src.get("categorized_by") == "split_parent" or tgt.get("categorized_by") == "split_parent":
+        raise ValueError("No se puede conciliar un movimiento dividido (split_parent)")
 
     conflict = conn.execute(
         """
@@ -551,3 +556,61 @@ def list_reconciliations(
         params,
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def cleanup_reconciliations_for_deleted_txs(conn: CompatConnection, tx_ids: list[int]) -> int:
+    """Restore surviving counterparts and delete reconciliations referencing deleted tx_ids."""
+    unique_ids = [int(x) for x in dict.fromkeys(tx_ids) if x is not None]
+    if not unique_ids:
+        return 0
+    id_set = set(unique_ids)
+    placeholders = ",".join("?" for _ in unique_ids)
+    rec_rows = conn.execute(
+        f"""
+        SELECT id, source_tx_id, target_tx_id, status, prev_source_tx_type, prev_target_tx_type
+        FROM transaction_reconciliations
+        WHERE source_tx_id IN ({placeholders}) OR target_tx_id IN ({placeholders})
+        """,
+        (*unique_ids, *unique_ids),
+    ).fetchall()
+    if not rec_rows:
+        return 0
+
+    for rr in rec_rows:
+        if rr["status"] != "confirmed":
+            continue
+        src_id = int(rr["source_tx_id"])
+        tgt_id = int(rr["target_tx_id"])
+        if src_id not in id_set:
+            prev_s = rr["prev_source_tx_type"]
+            src = conn.execute(
+                "SELECT id, tx_type, categorized_by FROM transactions WHERE id = ?",
+                (src_id,),
+            ).fetchone()
+            if src and prev_s and src["tx_type"] in ("pago_tarjeta", "pago_anticipado", "traspaso_propio"):
+                new_cat_by = "uncategorized" if src["categorized_by"] == "auto_reconciled" else src["categorized_by"]
+                conn.execute(
+                    "UPDATE transactions SET tx_type = ?, categorized_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (prev_s, new_cat_by, src_id),
+                )
+        if tgt_id not in id_set:
+            prev_t = rr["prev_target_tx_type"]
+            tgt = conn.execute(
+                "SELECT id, tx_type, categorized_by FROM transactions WHERE id = ?",
+                (tgt_id,),
+            ).fetchone()
+            if tgt and prev_t and tgt["tx_type"] in ("traspaso_propio", "pago_tarjeta", "pago_anticipado"):
+                new_cat_by = "uncategorized" if tgt["categorized_by"] == "auto_reconciled" else tgt["categorized_by"]
+                conn.execute(
+                    "UPDATE transactions SET tx_type = ?, categorized_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (prev_t, new_cat_by, tgt_id),
+                )
+
+    conn.execute(
+        f"""
+        DELETE FROM transaction_reconciliations
+        WHERE source_tx_id IN ({placeholders}) OR target_tx_id IN ({placeholders})
+        """,
+        (*unique_ids, *unique_ids),
+    )
+    return len(rec_rows)

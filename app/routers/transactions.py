@@ -16,7 +16,7 @@ from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.helpers import _has_fixed_psicologo, _resolve_credit_card_id, ensure_month_pending_items_seeded
 from app.utils import clean_description, make_dedup_key, sanitize_csv_cell
 from app.projections import add_months, resolve_billing_cycle, resolve_salary_billing_cycle
-from app.reconciliation import reconcile_transactions
+from app.reconciliation import cleanup_reconciliations_for_deleted_txs, reconcile_transactions
 from app.schemas import (
     AccountFilter,
     ManualTransactionCreate,
@@ -493,8 +493,25 @@ def bulk_delete_transactions(
     tenant_id: str | None = Depends(get_tenant_user_id),
 ):
     unique_ids = list(dict.fromkeys(payload.ids))
+    id_set = set(unique_ids)
     placeholders = ",".join("?" for _ in unique_ids)
     with runtime_conn(tenant_id) as conn:
+        rows = conn.execute(
+            f"SELECT id, parent_tx_id FROM transactions WHERE id IN ({placeholders})",
+            unique_ids,
+        ).fetchall()
+        for r in rows:
+            if r["parent_tx_id"] is not None and int(r["parent_tx_id"]) not in id_set:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No se puede eliminar una sub-transacción dividida directamente sin incluir al movimiento padre.",
+                )
+        child_rows = conn.execute(
+            f"SELECT id FROM transactions WHERE parent_tx_id IN ({placeholders})",
+            unique_ids,
+        ).fetchall()
+        cleanup_ids = list(dict.fromkeys([*unique_ids, *(int(c["id"]) for c in child_rows)]))
+        cleanup_reconciliations_for_deleted_txs(conn, cleanup_ids)
         cur = conn.execute(
             f"DELETE FROM transactions WHERE id IN ({placeholders})",
             unique_ids,
@@ -785,9 +802,24 @@ def create_manual_transaction(
 @router.delete("/api/transactions/{tx_id}")
 def delete_transaction(tx_id: int, tenant_id: str | None = Depends(get_tenant_user_id)):
     with runtime_conn(tenant_id) as conn:
-        cur = conn.execute("DELETE FROM transactions WHERE id = ?", (tx_id,))
-        if cur.rowcount == 0:
+        row = conn.execute(
+            "SELECT id, parent_tx_id FROM transactions WHERE id = ?",
+            (tx_id,),
+        ).fetchone()
+        if not row:
             raise HTTPException(status_code=404, detail="Movimiento no encontrado.")
+        if row["parent_tx_id"] is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="No se puede eliminar una sub-transacción dividida directamente; deshaz la división primero.",
+            )
+        child_rows = conn.execute(
+            "SELECT id FROM transactions WHERE parent_tx_id = ?",
+            (tx_id,),
+        ).fetchall()
+        cleanup_ids = [tx_id, *(int(c["id"]) for c in child_rows)]
+        cleanup_reconciliations_for_deleted_txs(conn, cleanup_ids)
+        conn.execute("DELETE FROM transactions WHERE id = ?", (tx_id,))
     return {"deleted": True}
 
 
@@ -852,6 +884,28 @@ def split_transaction(
         if row["parent_tx_id"] is not None:
             raise HTTPException(status_code=400, detail="No se puede dividir una sub-transacción ya dividida.")
 
+        confirmed_rec = conn.execute(
+            """
+            SELECT id FROM transaction_reconciliations
+            WHERE status = 'confirmed' AND (source_tx_id = ? OR target_tx_id = ?)
+            LIMIT 1
+            """,
+            (tx_id, tx_id),
+        ).fetchone()
+        if confirmed_rec:
+            raise HTTPException(
+                status_code=409,
+                detail="Desvincula la conciliación confirmada antes de dividir este movimiento.",
+            )
+
+        conn.execute(
+            """
+            DELETE FROM transaction_reconciliations
+            WHERE status = 'suggested' AND (source_tx_id = ? OR target_tx_id = ?)
+            """,
+            (tx_id, tx_id),
+        )
+
         total_target = abs(int(row["valor_cuota"]))
         parts_sum = sum(p.amount for p in payload.parts)
         if parts_sum != total_target:
@@ -862,6 +916,11 @@ def split_transaction(
 
         # Si ya estaba dividido, reemplazar atómicamente sus hijos
         if row["categorized_by"] == "split_parent":
+            existing_children = conn.execute(
+                "SELECT id FROM transactions WHERE parent_tx_id = ?",
+                (tx_id,),
+            ).fetchall()
+            cleanup_reconciliations_for_deleted_txs(conn, [int(c["id"]) for c in existing_children])
             conn.execute("DELETE FROM transactions WHERE parent_tx_id = ?", (tx_id,))
 
         conn.execute(
@@ -958,6 +1017,11 @@ def unsplit_transaction(tx_id: int, tenant_id: str | None = Depends(get_tenant_u
         if not parent:
             raise HTTPException(status_code=404, detail="Movimiento padre no encontrado.")
 
+        child_rows = conn.execute(
+            "SELECT id FROM transactions WHERE parent_tx_id = ?",
+            (parent_id,),
+        ).fetchall()
+        cleanup_reconciliations_for_deleted_txs(conn, [int(c["id"]) for c in child_rows])
         del_cur = conn.execute("DELETE FROM transactions WHERE parent_tx_id = ?", (parent_id,))
         if del_cur.rowcount == 0 and parent["categorized_by"] != "split_parent":
             raise HTTPException(status_code=400, detail="El movimiento no está dividido.")
