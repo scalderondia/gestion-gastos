@@ -16,7 +16,8 @@ global.window = {
     }
   },
   matchMedia: () => ({ addEventListener() {} }),
-  addEventListener() {}
+  addEventListener() {},
+  scrollTo() {}
 };
 global.history = global.window.history;
 global.document = {
@@ -2134,8 +2135,7 @@ test.describe("Frontend Unit Tests - Issue #140 Card Filter Global Isolation", (
         { id: 2, name: "Cencosud", is_active: 1 },
       ];
       await loadDashboard();
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise((r) => setImmediate(r));
 
       const nwUrl = requestedUrls.find((u) => u.startsWith("/api/analytics/net-worth"));
       assert.strictEqual(nwUrl, "/api/analytics/net-worth");
@@ -2231,14 +2231,30 @@ test.describe("Frontend Unit Tests - Issue #140 Card Filter Global Isolation", (
   });
 
   test("drillDownToTransactions preserves state.dash.creditCardId", () => {
+    const prevFetch = global.fetch;
+    const prevQuerySel = global.document.querySelector;
     const prevDashCard = state.dash.creditCardId;
     const prevTxCard = state.txFilters.creditCardId;
+    const fetchedUrls = [];
+    global.document.querySelector = () => null;
+    global.fetch = (url, opts = {}) => {
+      fetchedUrls.push(String(url));
+      return new Promise((_resolve, reject) => {
+        opts?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    };
     try {
       state.dash.creditCardId = "2";
       state.txFilters.creditCardId = "all";
       drillDownToTransactions({ txType: "gasto", categoryId: "1", onlyUncat: false });
       assert.strictEqual(state.txFilters.creditCardId, "2");
+      assert.ok(fetchedUrls.some((u) => u.includes("credit_card_id=2")));
     } finally {
+      abortAllRequests();
+      global.fetch = prevFetch;
+      global.document.querySelector = prevQuerySel;
       state.dash.creditCardId = prevDashCard;
       state.txFilters.creditCardId = prevTxCard;
     }
