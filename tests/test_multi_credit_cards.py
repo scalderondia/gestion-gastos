@@ -828,3 +828,84 @@ def test_update_credit_card_limit_persists_and_updates_summary(client: TestClien
     assert sum_all["kpis"]["cmr_credit_limit"] != 9999999
 
 
+def test_future_month_projection_excludes_only_uploaded_card(client: TestClient):
+    from datetime import datetime as _dt
+    from app.parsers.base import ParsedStatement, ParsedTransaction
+    from app.projections import add_months
+
+    cur_ym = _dt.now().strftime("%Y-%m")
+    next_ym = add_months(cur_ym, 1)
+    card_a, card_b = _setup_two_cards(client)
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, account_type, credit_card_id, purchase_date, purchase_month, billing_cycle,
+                description_raw, description_clean, titular_adicional, monto, valor_cuota,
+                cuotas_pendientes, tx_type, categorized_by
+            ) VALUES (?, 'credit_cmr', ?, ?, ?, ?, ?, ?, 'Titular', ?, ?, 3, 'gasto', 'manual')
+            """,
+            ("inst_a", card_a, f"{cur_ym}-05", cur_ym, cur_ym, "CUOTA CARD A", "CUOTA CARD A", 300000, 100000),
+        )
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, account_type, credit_card_id, purchase_date, purchase_month, billing_cycle,
+                description_raw, description_clean, titular_adicional, monto, valor_cuota,
+                cuotas_pendientes, tx_type, categorized_by
+            ) VALUES (?, 'credit_cmr', ?, ?, ?, ?, ?, ?, 'Titular', ?, ?, 3, 'gasto', 'manual')
+            """,
+            ("inst_b", card_b, f"{cur_ym}-06", cur_ym, cur_ym, "CUOTA CARD B", "CUOTA CARD B", 150000, 50000),
+        )
+
+    # Before any statement upload for next_ym, both cards project into next_ym
+    sum_before = client.get(f"/api/analytics/summary?month={next_ym}").json()
+    assert sum_before["kpis"]["projected_cmr_own"] == 150000
+    assert sum_before["kpis"]["projected_cmr_total"] == 150000
+
+    # Upload next_ym statement PDF only for Card A
+    stmt_a_next = ParsedStatement(
+        statement_date=f"{next_ym}-20",
+        next_billing_date=None,
+        next_due_date=None,
+        billing_cycle=next_ym,
+        card_last4=None,
+        transactions=[
+            ParsedTransaction(
+                purchase_date=f"{next_ym}-05",
+                purchase_month=next_ym,
+                billing_cycle=next_ym,
+                description_raw="COMPRA CARD A NEXT",
+                description_clean="COMPRA CARD A NEXT",
+                titular_adicional="Titular",
+                monto=20000,
+                cuotas_pendientes=0,
+                valor_cuota=20000,
+                occurrence_index=1,
+                dedup_key="card_a_next_1",
+            )
+        ],
+    )
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt_a_next):
+        up_res = client.post(
+            "/api/uploads/pdf",
+            data={"credit_card_id": str(card_a)},
+            files={"file": ("card_a_next.pdf", b"%PDF-1.4", "application/pdf")},
+        )
+    assert up_res.status_code == 200
+
+    # Card A projection is dropped to 0; Card B projection is preserved
+    sum_after = client.get(f"/api/analytics/summary?month={next_ym}").json()
+    assert sum_after["kpis"]["credit_spent"] == 20000
+    assert sum_after["kpis"]["projected_cmr_own"] == 50000
+    assert sum_after["kpis"]["projected_cmr_total"] == 50000
+
+    sum_card_a = client.get(f"/api/analytics/summary?month={next_ym}&credit_card_id={card_a}").json()
+    assert sum_card_a["kpis"]["projected_cmr_total"] == 0
+
+    sum_card_b = client.get(f"/api/analytics/summary?month={next_ym}&credit_card_id={card_b}").json()
+    assert sum_card_b["kpis"]["projected_cmr_own"] == 50000
+    assert sum_card_b["kpis"]["projected_cmr_total"] == 50000
+
+
