@@ -408,11 +408,13 @@ def test_inactive_card_stale_cycle_excluded_from_current_1c(client: TestClient):
             """,
             ("2026-11-05", "2026-11", "2026-11", c1),
         )
-        proj = build_installment_projections(conn, months_ahead=3, scenario="plan")
+        proj_after = build_installment_projections(conn, reference_cycle="2026-12", months_ahead=3, scenario="plan")
+        proj_before = build_installment_projections(conn, reference_cycle="2026-10", months_ahead=3, scenario="plan")
 
-    by_card = {c["credit_card_id"]: c for c in proj["by_card"]}
-    assert by_card[c1]["current_cycle_1c"] == 15000
-    assert c2 not in by_card or by_card[c2]["current_cycle_1c"] == 0
+    for proj in (proj_after, proj_before):
+        by_card = {c["credit_card_id"]: c for c in proj["by_card"]}
+        assert by_card[c1]["current_cycle_1c"] == 15000
+        assert c2 not in by_card or by_card[c2]["current_cycle_1c"] == 0
 
 
 def test_amount_range_rules_split_same_merchant(client: TestClient):

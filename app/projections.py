@@ -854,10 +854,7 @@ def compute_credit_cards_usage(
         "SELECT MAX(billing_cycle) FROM transactions WHERE account_type = 'credit_cmr'"
     ).fetchone()
     global_latest_cycle = global_latest_row[0] if global_latest_row and global_latest_row[0] else None
-    if reference_cycle and global_latest_cycle:
-        effective_cycle = min(reference_cycle, global_latest_cycle)
-    else:
-        effective_cycle = reference_cycle or global_latest_cycle
+    effective_cycle = global_latest_cycle or reference_cycle
 
     def _card_current_cycle_1c_parts(cid: int | None) -> tuple[int, int, str | None]:
         cid_sql = "AND credit_card_id IS NULL" if cid is None else "AND credit_card_id = ?"
