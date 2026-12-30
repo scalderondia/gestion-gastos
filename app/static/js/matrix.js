@@ -200,7 +200,7 @@ export function renderMatrixLineChart(matrix, selectedMonth) {
       const cx = xFor(i).toFixed(1);
       const cy = yFor(val).toFixed(1);
       return `
-        <g class="matrix-pt" data-ym="${m}" data-month="${fmtMonth(m)}" data-cat-key="${esc(r.catKey)}" data-sub-id="${esc(r.subId)}" data-cat-name="${esc(r.fullName)}" data-val="${val}" data-avg="${r.avg}" style="cursor:pointer">
+        <g class="matrix-pt" data-ym="${esc(m)}" data-month="${esc(fmtMonth(m))}" data-cat-key="${esc(r.catKey)}" data-sub-id="${esc(r.subId)}" data-cat-name="${esc(r.fullName)}" data-val="${val}" data-avg="${r.avg}" style="cursor:pointer">
           <circle cx="${cx}" cy="${cy}" r="10" fill="transparent" />
           <circle cx="${cx}" cy="${cy}" r="${val > 0 ? 4.8 : 3.2}" fill="${safeColor(r.color)}" stroke="var(--chart-stroke-contrast)" stroke-width="2" />
         </g>
@@ -223,7 +223,7 @@ export function renderMatrixLineChart(matrix, selectedMonth) {
     pt.addEventListener("mousemove", (e) => {
       showTooltip(
         e,
-        `<strong>${pt.dataset.catName} · ${pt.dataset.month}</strong><br>Gasto: <strong>${fmtCLP(pt.dataset.val)}</strong><br>Prom. histórico: ${fmtCLP(pt.dataset.avg)}<br><span style="color:#94a3b8">Clic para ver movimientos</span>`
+        `<strong>${esc(pt.dataset.catName)} · ${esc(pt.dataset.month)}</strong><br>Gasto: <strong>${fmtCLP(pt.dataset.val)}</strong><br>Prom. histórico: ${fmtCLP(pt.dataset.avg)}<br><span style="color:#94a3b8">Clic para ver movimientos</span>`
       );
     });
     pt.addEventListener("mouseleave", hideTooltip);
@@ -296,7 +296,7 @@ export function renderMatrixStackedChart(matrix, selectedMonth) {
       const segH = (val / maxVal) * chartH;
       curY -= segH;
       const pct = mTotal > 0 ? Math.round((val / mTotal) * 100) : 0;
-      return `<rect class="matrix-seg" x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(segH, 1.5).toFixed(1)}" rx="2" fill="${safeColor(r.color)}" stroke="var(--chart-stroke-contrast)" stroke-width="1" data-ym="${m}" data-month="${fmtMonth(m)}" data-cat-key="${esc(r.catKey)}" data-sub-id="${esc(r.subId)}" data-cat-name="${esc(r.fullName)}" data-val="${val}" data-pct="${pct}" style="cursor:pointer" />`;
+      return `<rect class="matrix-seg" x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(segH, 1.5).toFixed(1)}" rx="2" fill="${safeColor(r.color)}" stroke="var(--chart-stroke-contrast)" stroke-width="1" data-ym="${esc(m)}" data-month="${esc(fmtMonth(m))}" data-cat-key="${esc(r.catKey)}" data-sub-id="${esc(r.subId)}" data-cat-name="${esc(r.fullName)}" data-val="${val}" data-pct="${pct}" style="cursor:pointer" />`;
     }).join("");
 
     const topLbl = mTotal > 0
@@ -318,7 +318,7 @@ export function renderMatrixStackedChart(matrix, selectedMonth) {
     seg.addEventListener("mousemove", (e) => {
       showTooltip(
         e,
-        `<strong>${seg.dataset.catName} · ${seg.dataset.month}</strong><br>Monto: <strong>${fmtCLP(seg.dataset.val)}</strong> (${seg.dataset.pct}% del total mostrado)<br><span style="color:#94a3b8">Clic para ver movimientos</span>`
+        `<strong>${esc(seg.dataset.catName)} · ${esc(seg.dataset.month)}</strong><br>Monto: <strong>${fmtCLP(seg.dataset.val)}</strong> (${esc(seg.dataset.pct)}% del total mostrado)<br><span style="color:#94a3b8">Clic para ver movimientos</span>`
       );
     });
     seg.addEventListener("mouseleave", hideTooltip);

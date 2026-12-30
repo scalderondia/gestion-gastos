@@ -60,7 +60,8 @@ let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeader
   fmtShortCLP, suggestPattern, formatActiveMonths, isGenericThirdPartyName, appliesToMonth,
   formatCreditCardLabel, getSubcategories,
   renderSubOptionsHtml, renderTxBudgetTagHtml, renderTxRowHtml,
-  getMatrixSeriesContext, getDefaultActiveMatrixKeys, ensureActiveMatrixSeries;
+  getMatrixSeriesContext, getDefaultActiveMatrixKeys, ensureActiveMatrixSeries,
+  renderMatrixLineChart, renderMatrixStackedChart, renderHistoryChart;
 
 test.before(async () => {
   ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders,
@@ -78,12 +79,12 @@ test.before(async () => {
   ({ shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle } =
     await load("onboarding.js"));
   ({ renderNetWorth, loadProjections } = await load("projections.js"));
-  ({ renderMonthHealthCard } = await load("history.js"));
+  ({ renderMonthHealthCard, renderHistoryChart } = await load("history.js"));
   ({ validateSplitParts, distributeEqualSplit, computeManualValorCuota, buildManualTransactionPayload, renderSubOptionsHtml, renderTxBudgetTagHtml, renderTxRowHtml, renderTxReconciliationBadgeHtml } = await load("transactions.js"));
   ({ renderReconciliationCardHtml, formatAccountLabel } = await load("reconciliations.js"));
   ({ formatWhatIfDelta, buildWhatIfSimulationPayload, summarizeNetWorthHistoryDelta } = await load("whatif.js"));
   ({ formatCreditCardLabel, getSubcategories } = await load("selects.js"));
-  ({ getMatrixSeriesContext, getDefaultActiveMatrixKeys, ensureActiveMatrixSeries } = await load("matrix.js"));
+  ({ getMatrixSeriesContext, getDefaultActiveMatrixKeys, ensureActiveMatrixSeries, renderMatrixLineChart, renderMatrixStackedChart } = await load("matrix.js"));
 });
 
 test.describe("Frontend Unit Tests - Formatting & Escaping", () => {
@@ -102,7 +103,7 @@ test.describe("Frontend Unit Tests - Formatting & Escaping", () => {
   });
 
   test("esc escapes HTML special characters", () => {
-    assert.strictEqual(esc("<script>alert('xss')</script>"), "&lt;script&gt;alert('xss')&lt;/script&gt;");
+    assert.strictEqual(esc("<script>alert('xss')</script>"), "&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;");
     assert.strictEqual(esc('Hello & "World"'), "Hello &amp; &quot;World&quot;");
     assert.strictEqual(esc(null), "");
   });
@@ -1610,5 +1611,192 @@ test.describe("Frontend Unit Tests - Navigation Snapshots, Selects & Matrix Help
     assert.strictEqual(p5.subcategory_id, null);
     assert.strictEqual(p5.third_party_name, "Amigo B");
     assert.strictEqual(p5.valor_cuota, 30000);
+  });
+});
+
+test.describe("Frontend Unit Tests - Security UI Regressions (Issue #102)", () => {
+  test("renderMatrixLineChart and renderMatrixStackedChart escape dataset values in SVG tooltips", () => {
+    const prevGetEl = global.document.getElementById;
+    const prevInnerWidth = global.window.innerWidth;
+    const prevInnerHeight = global.window.innerHeight;
+    global.window.innerWidth = 1024;
+    global.window.innerHeight = 768;
+
+    const payload = "<img src=x onerror=alert(1)>";
+    const tooltipEl = {
+      innerHTML: "",
+      style: {},
+      classList: { add() {}, remove() {} },
+      getBoundingClientRect: () => ({ width: 120, height: 40 }),
+    };
+    const subEl = { textContent: "" };
+
+    function makeMockContainer(selector, datasetFactory) {
+      const listeners = {};
+      const node = {
+        dataset: datasetFactory(),
+        addEventListener(ev, fn) {
+          listeners[ev] = fn;
+        },
+        trigger(ev, e) {
+          if (listeners[ev]) listeners[ev](e);
+        },
+      };
+      return {
+        innerHTML: "",
+        className: "",
+        querySelectorAll(sel) {
+          return sel === selector ? [node] : [];
+        },
+        _node: node,
+      };
+    }
+
+    const matrix = {
+      months: ["2026-01", "2026-02"],
+      rows: [
+        {
+          category_id: 1,
+          name: payload,
+          color: "#10b981",
+          by_month: { "2026-01": 15000, "2026-02": 20000 },
+          avg: 17500,
+          total: 35000,
+        },
+      ],
+    };
+    state.dash.matrixSubcatCategory = "all";
+    state.dash.activeMatrixCats = new Set(["1"]);
+
+    try {
+      const lineWrap = makeMockContainer(".matrix-pt", () => ({
+        ym: "2026-01",
+        month: "Enero 2026",
+        catKey: "1",
+        subId: "",
+        catName: payload,
+        val: "15000",
+        avg: "17500",
+      }));
+      global.document.getElementById = (id) => {
+        if (id === "categoryMatrixContainer") return lineWrap;
+        if (id === "categoryMatrixSub") return subEl;
+        if (id === "chartTooltip") return tooltipEl;
+        return null;
+      };
+
+      renderMatrixLineChart(matrix, "2026-01");
+      lineWrap._node.trigger("mousemove", { clientX: 50, clientY: 50 });
+      assert.ok(tooltipEl.innerHTML.includes("&lt;img src=x onerror=alert(1)&gt;"));
+      assert.ok(!tooltipEl.innerHTML.includes("<img"));
+
+      tooltipEl.innerHTML = "";
+      const stackWrap = makeMockContainer(".matrix-seg", () => ({
+        ym: "2026-01",
+        month: "Enero 2026",
+        catKey: "1",
+        subId: "",
+        catName: payload,
+        val: "15000",
+        pct: "100",
+      }));
+      global.document.getElementById = (id) => {
+        if (id === "categoryMatrixContainer") return stackWrap;
+        if (id === "categoryMatrixSub") return subEl;
+        if (id === "chartTooltip") return tooltipEl;
+        return null;
+      };
+
+      renderMatrixStackedChart(matrix, "2026-01");
+      stackWrap._node.trigger("mousemove", { clientX: 50, clientY: 50 });
+      assert.ok(tooltipEl.innerHTML.includes("&lt;img src=x onerror=alert(1)&gt;"));
+      assert.ok(!tooltipEl.innerHTML.includes("<img"));
+    } finally {
+      global.document.getElementById = prevGetEl;
+      global.window.innerWidth = prevInnerWidth;
+      global.window.innerHeight = prevInnerHeight;
+    }
+  });
+
+  test("renderTxRowHtml sanitizes credit_card_color against CSS injection", () => {
+    state.categories = [{ id: 1, name: "Comida", subcategories: [] }];
+    const rowHtml = renderTxRowHtml({
+      id: 99,
+      purchase_date: "2026-03-10",
+      billing_cycle: "2026-03",
+      account_type: "credit_cmr",
+      credit_card_name: "CMR",
+      credit_card_color: "red; background-image:url(https://evil)",
+      tx_type: "gasto",
+      description_clean: "TEST",
+      titular_adicional: "Titular",
+      monto: 10000,
+      valor_cuota: 10000,
+      cuotas_pendientes: 0,
+      category_id: 1,
+    });
+    assert.ok(rowHtml.includes("--card-color:#4338ca"));
+    assert.ok(!rowHtml.includes("background-image"));
+  });
+
+  test("renderHistoryChart sanitizes barBaseColor and escapes tooltip month", () => {
+    const prevGetEl = global.document.getElementById;
+    const prevInnerWidth = global.window.innerWidth;
+    const prevInnerHeight = global.window.innerHeight;
+    global.window.innerWidth = 1024;
+    global.window.innerHeight = 768;
+
+    const tooltipEl = {
+      innerHTML: "",
+      style: {},
+      classList: { add() {}, remove() {} },
+      getBoundingClientRect: () => ({ width: 120, height: 40 }),
+    };
+    const listeners = {};
+    const barNode = {
+      dataset: {
+        ym: "2026-01",
+        month: "<img src=x onerror=alert(1)>",
+        partial: "0",
+        own: "10000",
+        cred: "10000",
+        deb: "0",
+        inc: "0",
+        third: "0",
+      },
+      addEventListener(ev, fn) {
+        listeners[ev] = fn;
+      },
+    };
+    const containerEl = {
+      innerHTML: "",
+      querySelectorAll(sel) {
+        return sel === ".hist-bar" ? [barNode] : [];
+      },
+    };
+
+    try {
+      global.document.getElementById = (id) => {
+        if (id === "categoryMatrixContainer") return containerEl;
+        if (id === "chartTooltip") return tooltipEl;
+        return null;
+      };
+      renderHistoryChart(
+        [{ month: "2026-01", own_spent: 10000, credit_spent: 10000, debit_spent: 0, third_party_total: 0 }],
+        0,
+        { barBaseColor: 'red" onload="alert(1)', categoryKey: "1", categoryName: "Comida" }
+      );
+      assert.ok(containerEl.innerHTML.includes('fill="#4f46e5"'));
+      assert.ok(containerEl.innerHTML.includes("background:#4f46e5"));
+      assert.ok(!containerEl.innerHTML.includes('onload="alert(1)'));
+
+      listeners.mousemove({ clientX: 50, clientY: 50 });
+      assert.ok(tooltipEl.innerHTML.includes("&lt;img src=x onerror=alert(1)&gt;"));
+      assert.ok(!tooltipEl.innerHTML.includes("<img"));
+    } finally {
+      global.document.getElementById = prevGetEl;
+      global.window.innerWidth = prevInnerWidth;
+      global.window.innerHeight = prevInnerHeight;
+    }
   });
 });

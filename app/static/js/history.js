@@ -799,7 +799,7 @@ export function renderHistoryChart(history, refVal, opts = {}) {
     `;
   }
 
-  const baseColor = opts.barBaseColor || "#4f46e5";
+  const baseColor = safeColor(opts.barBaseColor, "#4f46e5");
   const isSingleCat = opts.categoryKey && opts.categoryKey !== "all";
 
   const bars = history.map((d, i) => {
@@ -878,7 +878,7 @@ export function renderHistoryChart(history, refVal, opts = {}) {
         : `<br>CMR Crédito: ${fmtCLP(b.dataset.cred)} · Débito: ${fmtCLP(b.dataset.deb)}<br>Ingresos Débito: ${fmtCLP(b.dataset.inc)}<br>Terceros: ${fmtCLP(b.dataset.third)}${partialTag}`;
       showTooltip(
         e,
-        `<strong>${b.dataset.month}${opts.categoryName ? ` · ${esc(opts.categoryName)}` : ""}</strong><br>Total Gasto: ${fmtCLP(b.dataset.own)}${extra}`
+        `<strong>${esc(b.dataset.month)}${opts.categoryName ? ` · ${esc(opts.categoryName)}` : ""}</strong><br>Total Gasto: ${fmtCLP(b.dataset.own)}${extra}`
       );
     });
     b.addEventListener("mouseleave", hideTooltip);
