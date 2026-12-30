@@ -16,6 +16,62 @@ export function distributeEqualSplit(totalAmount, count) {
   return parts;
 }
 
+export function computeManualValorCuota(monto, cuotasPendientes) {
+  const m = Number(monto);
+  if (!Number.isFinite(m) || m <= 0) return 0;
+  const c = Math.max(0, Math.round(Number(cuotasPendientes) || 0));
+  if (c <= 1) return Math.round(m);
+  return Math.round(m / c);
+}
+
+export function buildManualTransactionPayload(values = {}) {
+  const accountType = values.accountType || "credit_cmr";
+  const isCmr = accountType === "credit_cmr";
+  const rawType = values.rawType || "gasto";
+  const txType = rawType === "transferencia_in" ? "transferencia" : rawType;
+  const isIncome = rawType === "ingreso" || rawType === "transferencia_in";
+  const monto = Math.round(Number(values.monto) || 0);
+  const cuotasPendientes = isCmr ? Math.max(0, Math.round(Number(values.cuotasPendientes) || 0)) : 0;
+
+  let valorCuota = null;
+  if (isCmr && cuotasPendientes > 0) {
+    const rawVc = values.valorCuota;
+    const parsedVc = rawVc !== null && rawVc !== undefined && String(rawVc).trim() !== ""
+      ? Math.round(Number(rawVc))
+      : NaN;
+    valorCuota = Number.isFinite(parsedVc) && parsedVc > 0
+      ? parsedVc
+      : computeManualValorCuota(Math.abs(monto), cuotasPendientes);
+  }
+
+  const showCats = txType !== "terceros" && txType !== "pago_anticipado";
+  const categoryId = showCats && values.categoryId ? Number(values.categoryId) : null;
+  const subcategoryId = showCats && values.subcategoryId ? Number(values.subcategoryId) : null;
+  const thirdPartyName = txType === "terceros"
+    ? String(values.thirdPartyName || "").trim() || null
+    : null;
+  const billingCycle = String(values.billingCycle || "").trim() || null;
+  const notes = String(values.notes || "").trim() || null;
+
+  return {
+    account_type: accountType,
+    credit_card_id: isCmr && values.creditCardId ? Number(values.creditCardId) : null,
+    tx_type: txType,
+    is_income: isIncome,
+    purchase_date: values.purchaseDate || "",
+    titular_adicional: isCmr ? (values.titularAdicional || "Titular") : "Titular",
+    description: String(values.description || ""),
+    monto,
+    cuotas_pendientes: cuotasPendientes,
+    valor_cuota: valorCuota,
+    category_id: categoryId,
+    subcategory_id: subcategoryId,
+    third_party_name: thirdPartyName,
+    billing_cycle: billingCycle,
+    notes,
+  };
+}
+
 export function validateSplitParts(totalAmount, parts) {
   const target = Math.abs(Math.round(Number(totalAmount) || 0));
   if (!Array.isArray(parts) || parts.length < 2) {

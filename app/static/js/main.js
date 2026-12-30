@@ -20,7 +20,9 @@ import {
   applyBulkDelete,
   applyBulkEdit,
   applyEqualSplit,
+  buildManualTransactionPayload,
   clearTxSelection,
+  computeManualValorCuota,
   loadTransactions,
   renderTransactionsTable,
   submitSplitForm,
@@ -30,7 +32,7 @@ import {
   unsplitCurrentTx,
 } from "./transactions.js";
 import { initReconciliationPanel } from "./reconciliations.js";
-import { api, toast } from "./utils.js";
+import { api, fmtCLP, toast } from "./utils.js";
 
 async function init() {
   initTheme();
@@ -503,28 +505,90 @@ async function init() {
   });
 
   // Manual tx modal
+  let manualValorCuotaEdited = false;
+  const syncManualTxFormState = () => {
+    const acct = document.getElementById("manAccount").value;
+    const isCmr = acct === "credit_cmr";
+    const rawType = document.getElementById("manTxType").value;
+    const cuotasEl = document.getElementById("manCuotas");
+    const titularEl = document.getElementById("manTitular");
+    const montoEl = document.getElementById("manMonto");
+    const valorCuotaEl = document.getElementById("manValorCuota");
+    const valorCuotaWrap = document.getElementById("manValorCuotaWrap");
+    const valorCuotaHint = document.getElementById("manValorCuotaHint");
+    const manCcWrap = document.getElementById("manCreditCardWrap");
+    const catFields = document.getElementById("manCatFields");
+    const thirdWrap = document.getElementById("manThirdPartyWrap");
+
+    cuotasEl.disabled = !isCmr;
+    titularEl.disabled = !isCmr;
+    if (manCcWrap) manCcWrap.classList.toggle("hidden", !isCmr);
+    if (!isCmr) {
+      cuotasEl.value = 0;
+      titularEl.value = "Titular";
+    }
+
+    const cuotas = isCmr ? Math.max(0, Math.round(Number(cuotasEl.value) || 0)) : 0;
+    const showValorCuota = isCmr && cuotas > 0;
+    if (valorCuotaWrap) valorCuotaWrap.classList.toggle("hidden", !showValorCuota);
+
+    if (showValorCuota) {
+      const autoCuota = computeManualValorCuota(montoEl.value, cuotas);
+      if (!manualValorCuotaEdited) {
+        valorCuotaEl.value = autoCuota > 0 ? String(autoCuota) : "";
+      }
+      const effectiveCuota = Math.round(Number(valorCuotaEl.value) || 0) || autoCuota;
+      if (valorCuotaHint) {
+        if (effectiveCuota > 0) {
+          const totalEst = effectiveCuota * cuotas;
+          const montoNum = Math.round(Number(montoEl.value) || 0);
+          if (manualValorCuotaEdited && montoNum > 0 && totalEst !== montoNum) {
+            const diff = totalEst - montoNum;
+            const sign = diff > 0 ? "+" : "-";
+            valorCuotaHint.textContent = `${cuotas} cuotas × ${fmtCLP(effectiveCuota)} = ${fmtCLP(totalEst)} (${sign}${fmtCLP(Math.abs(diff))} vs monto)`;
+          } else {
+            valorCuotaHint.textContent = `${cuotas} cuotas × ${fmtCLP(effectiveCuota)} = ${fmtCLP(totalEst)}`;
+          }
+        } else {
+          valorCuotaHint.textContent = "";
+        }
+      }
+    } else {
+      manualValorCuotaEdited = false;
+      valorCuotaEl.value = "";
+      if (valorCuotaHint) valorCuotaHint.textContent = "";
+    }
+
+    const showCats = rawType !== "terceros" && rawType !== "pago_anticipado";
+    if (catFields) catFields.classList.toggle("hidden", !showCats);
+    if (thirdWrap) thirdWrap.classList.toggle("hidden", rawType !== "terceros");
+  };
+
   document.getElementById("openManualTxBtn").addEventListener("click", () => {
+    manualValorCuotaEdited = false;
     document.getElementById("manDate").value = new Date().toISOString().slice(0, 10);
     const activeAcct = state.txFilters.accountType && state.txFilters.accountType !== "all"
       ? state.txFilters.accountType
       : "credit_cmr";
     document.getElementById("manAccount").value = activeAcct;
-    document.getElementById("manCuotas").disabled = activeAcct !== "credit_cmr";
-    document.getElementById("manTitular").disabled = activeAcct !== "credit_cmr";
-    const manCcWrap = document.getElementById("manCreditCardWrap");
-    if (manCcWrap) manCcWrap.classList.toggle("hidden", activeAcct !== "credit_cmr");
+    const manCcSel = document.getElementById("manCreditCard");
+    if (manCcSel && state.txFilters.creditCardId && state.txFilters.creditCardId !== "all") {
+      manCcSel.value = String(state.txFilters.creditCardId);
+    }
+    document.getElementById("manValorCuota").value = "";
+    document.getElementById("manThirdParty").value = "";
+    document.getElementById("manBillingCycle").value = "";
+    document.getElementById("manNotes").value = "";
+    syncManualTxFormState();
     openModal("manualModal");
   });
-  document.getElementById("manAccount").addEventListener("change", (e) => {
-    const isCmr = e.target.value === "credit_cmr";
-    document.getElementById("manCuotas").disabled = !isCmr;
-    document.getElementById("manTitular").disabled = !isCmr;
-    const manCcWrap = document.getElementById("manCreditCardWrap");
-    if (manCcWrap) manCcWrap.classList.toggle("hidden", !isCmr);
-    if (!isCmr) {
-      document.getElementById("manCuotas").value = 0;
-      document.getElementById("manTitular").value = "Titular";
-    }
+  document.getElementById("manAccount").addEventListener("change", syncManualTxFormState);
+  document.getElementById("manTxType").addEventListener("change", syncManualTxFormState);
+  document.getElementById("manMonto").addEventListener("input", syncManualTxFormState);
+  document.getElementById("manCuotas").addEventListener("input", syncManualTxFormState);
+  document.getElementById("manValorCuota").addEventListener("input", (e) => {
+    manualValorCuotaEdited = e.target.value.trim() !== "";
+    syncManualTxFormState();
   });
   document.getElementById("manCat").addEventListener("change", () => syncSubcategorySelect("manCat", "manSub"));
   document.getElementById("closeManualModal").addEventListener("click", () => closeModal("manualModal"));
@@ -534,33 +598,36 @@ async function init() {
   });
   document.getElementById("manualTxForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const catId = document.getElementById("manCat").value;
-    const subId = document.getElementById("manSub").value;
-    const acct = document.getElementById("manAccount").value;
-    const rawType = document.getElementById("manTxType").value;
-    const txType = rawType === "transferencia_in" ? "transferencia" : rawType;
-    const isIncome = rawType === "ingreso" || rawType === "transferencia_in";
-    const manCcVal = document.getElementById("manCreditCard")?.value;
+    const payload = buildManualTransactionPayload({
+      accountType: document.getElementById("manAccount").value,
+      creditCardId: document.getElementById("manCreditCard")?.value,
+      rawType: document.getElementById("manTxType").value,
+      purchaseDate: document.getElementById("manDate").value,
+      titularAdicional: document.getElementById("manTitular").value,
+      description: document.getElementById("manDesc").value,
+      monto: document.getElementById("manMonto").value,
+      cuotasPendientes: document.getElementById("manCuotas").value,
+      valorCuota: document.getElementById("manValorCuota").value,
+      categoryId: document.getElementById("manCat").value,
+      subcategoryId: document.getElementById("manSub").value,
+      thirdPartyName: document.getElementById("manThirdParty").value,
+      billingCycle: document.getElementById("manBillingCycle").value,
+      notes: document.getElementById("manNotes").value,
+    });
+    if (payload.account_type === "credit_cmr" && payload.cuotas_pendientes > 0 && (!payload.valor_cuota || payload.valor_cuota <= 0)) {
+      toast("Ingresa un valor de cuota mayor a 0.", true);
+      return;
+    }
     try {
       await api("/api/transactions/manual", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          account_type: acct,
-          credit_card_id: acct === "credit_cmr" && manCcVal ? Number(manCcVal) : null,
-          tx_type: txType,
-          is_income: isIncome,
-          purchase_date: document.getElementById("manDate").value,
-          titular_adicional: acct === "credit_cmr" ? document.getElementById("manTitular").value : "Titular",
-          description: document.getElementById("manDesc").value,
-          monto: Number(document.getElementById("manMonto").value),
-          cuotas_pendientes: acct === "credit_cmr" ? Number(document.getElementById("manCuotas").value || 0) : 0,
-          category_id: catId ? Number(catId) : null,
-          subcategory_id: subId ? Number(subId) : null,
-        }),
+        body: JSON.stringify(payload),
       });
       closeModal("manualModal");
       e.target.reset();
+      manualValorCuotaEdited = false;
+      syncManualTxFormState();
       toast("Movimiento manual agregado");
       loadTransactions();
       loadDashboard();

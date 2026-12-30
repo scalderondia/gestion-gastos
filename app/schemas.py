@@ -76,15 +76,23 @@ class ManualTransactionCreate(BaseModel):
     credit_card_id: int | None = None
     titular_adicional: Literal["Titular", "Adicional"] = "Titular"
     monto: int
-    cuotas_pendientes: int = 0
+    cuotas_pendientes: int = Field(default=0, ge=0)
     valor_cuota: int | None = None
     tx_type: TxType = "gasto"
     is_income: bool | None = None
-    billing_cycle: str | None = None
+    billing_cycle: str | None = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
     category_id: int | None = None
     subcategory_id: int | None = None
     third_party_name: str | None = None
     notes: str | None = None
+
+    @field_validator("billing_cycle", mode="before")
+    @classmethod
+    def _normalize_billing_cycle(cls, value: object) -> object:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return value
 
 
 class CategoryCreate(BaseModel):
