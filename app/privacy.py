@@ -24,6 +24,7 @@ EXPORT_TABLES: tuple[tuple[str, str], ...] = (
     ("categories", "id ASC"),
     ("subcategories", "id ASC"),
     ("credit_cards", "id ASC"),
+    ("bank_accounts", "id ASC"),
     ("uploads", "id ASC"),
     ("transactions", "purchase_date DESC, id DESC"),
     ("transaction_reconciliations", "id ASC"),
@@ -49,14 +50,26 @@ _TABLE_SELECTS: dict[str, tuple[list[str], str]] = {
         ["id", "name", "bank", "last4", "credit_limit", "billing_day", "due_day", "color", "is_active", "created_at"],
         "SELECT id, name, bank, last4, credit_limit, billing_day, due_day, color, is_active, created_at FROM credit_cards ORDER BY id ASC",
     ),
+    "bank_accounts": (
+        ["id", "name", "bank", "account_type", "account_number", "last4", "initial_balance", "color", "is_active", "created_at"],
+        "SELECT id, name, bank, account_type, account_number, last4, initial_balance, color, is_active, created_at FROM bank_accounts ORDER BY id ASC",
+    ),
     "uploads": (
         [
-            "id", "filename", "account_type", "credit_card_id", "statement_date",
-            "next_billing_date", "billing_cycle", "card_last4", "account_number",
+            "id", "filename", "account_type", "credit_card_id", "bank_account_id", "bank_account_name",
+            "statement_date", "next_billing_date", "billing_cycle", "card_last4", "account_number",
             "saldo_disponible", "total_rows", "inserted_rows", "updated_rows",
             "skipped_rows", "uploaded_at",
         ],
-        "SELECT id, filename, account_type, credit_card_id, statement_date, next_billing_date, billing_cycle, card_last4, account_number, saldo_disponible, total_rows, inserted_rows, updated_rows, skipped_rows, uploaded_at FROM uploads ORDER BY id ASC",
+        """
+        SELECT
+            u.id, u.filename, u.account_type, u.credit_card_id, u.bank_account_id, ba.name AS bank_account_name,
+            u.statement_date, u.next_billing_date, u.billing_cycle, u.card_last4, u.account_number,
+            u.saldo_disponible, u.total_rows, u.inserted_rows, u.updated_rows, u.skipped_rows, u.uploaded_at
+        FROM uploads u
+        LEFT JOIN bank_accounts ba ON ba.id = u.bank_account_id
+        ORDER BY u.id ASC
+        """,
     ),
     "transactions": (
         [
@@ -66,7 +79,7 @@ _TABLE_SELECTS: dict[str, tuple[list[str], str]] = {
             "valor_cuota", "tx_type", "category_id", "category_name", "subcategory_id",
             "subcategory_name", "third_party_name", "notes", "exclude_from_summary",
             "categorized_by", "rule_id", "upload_id", "credit_card_id", "credit_card_name",
-            "parent_tx_id", "created_at", "updated_at",
+            "bank_account_id", "bank_account_name", "parent_tx_id", "created_at", "updated_at",
         ],
         """
         SELECT
@@ -76,12 +89,14 @@ _TABLE_SELECTS: dict[str, tuple[list[str], str]] = {
             t.valor_cuota, t.tx_type, t.category_id, c.name AS category_name,
             t.subcategory_id, s.name AS subcategory_name, t.third_party_name, t.notes,
             t.exclude_from_summary, t.categorized_by, t.rule_id, t.upload_id,
-            t.credit_card_id, cc.name AS credit_card_name, t.parent_tx_id,
+            t.credit_card_id, cc.name AS credit_card_name,
+            t.bank_account_id, ba.name AS bank_account_name, t.parent_tx_id,
             t.created_at, t.updated_at
         FROM transactions t
         LEFT JOIN categories c ON c.id = t.category_id
         LEFT JOIN subcategories s ON s.id = t.subcategory_id
         LEFT JOIN credit_cards cc ON cc.id = t.credit_card_id
+        LEFT JOIN bank_accounts ba ON ba.id = t.bank_account_id
         ORDER BY t.purchase_date DESC, t.id DESC
         """,
     ),
@@ -144,6 +159,7 @@ PURGE_TABLE_ORDER: tuple[str, ...] = (
     "transaction_reconciliations",
     "transactions",
     "uploads",
+    "bank_accounts",
     "credit_cards",
     "rules",
     "subcategories",

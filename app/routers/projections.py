@@ -13,6 +13,7 @@ from app.helpers import (
     ensure_month_pending_items_seeded,
 )
 from app.projections import (
+    FUTURE_SUMMARY_MONTHS,
     add_months,
     build_installment_projections,
     simulate_what_if_projections,
@@ -104,14 +105,14 @@ def list_pending_items(
 ):
     ym = month.strip()
     current_ym = _dt.now().strftime("%Y-%m")
-    next_ym = add_months(current_ym, 1)
+    max_future_ym = add_months(current_ym, FUTURE_SUMMARY_MONTHS)
     with runtime_conn(tenant_id) as conn:
         rows = conn.execute(
             "SELECT * FROM pending_items WHERE month = ? ORDER BY amount DESC, id ASC",
             (ym,),
         ).fetchall()
         needs_seed = False
-        if ym in (current_ym, next_ym) and not rows:
+        if current_ym <= ym <= max_future_ym and not rows:
             has_tx = conn.execute("SELECT 1 FROM transactions LIMIT 1").fetchone() is not None
             if has_tx:
                 already_seeded = conn.execute(

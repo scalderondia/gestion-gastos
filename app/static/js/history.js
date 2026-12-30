@@ -8,7 +8,7 @@ import { api, beginRequest, esc, fmtCLP, fmtMonth, fmtShortCLP, hideTooltip, isA
 export async function loadHistory() {
   syncSharedFilterButtons();
   const { signal, isCurrent, release } = beginRequest("history");
-  const { month, monthMode, amountMode, titular, accountType, creditCardId } = state.dash;
+  const { month, monthMode, amountMode, titular, accountType, creditCardId, bankAccountId } = state.dash;
   const qs = new URLSearchParams({
     month: month || "latest",
     month_mode: monthMode,
@@ -42,6 +42,10 @@ export async function loadHistory() {
     qs.set("credit_card_id", creditCardId);
     mqs.set("credit_card_id", creditCardId);
   }
+  if (bankAccountId && bankAccountId !== "all") {
+    qs.set("bank_account_id", bankAccountId);
+    mqs.set("bank_account_id", bankAccountId);
+  }
   let data, matrix;
   try {
     [data, matrix] = await Promise.all([
@@ -58,7 +62,10 @@ export async function loadHistory() {
   }
   state.dash.data = data;
   state.dash.matrix = matrix;
-  syncMonthSelects(data.available_months || [], data.selected_month, { preserveTxMonth: true });
+  syncMonthSelects(data.available_months || [], data.selected_month, {
+    preserveTxMonth: true,
+    currentMonth: data.current_month,
+  });
   updateUncategorizedBadge(data.kpis?.total_uncategorized_count ?? data.kpis?.uncategorized_count ?? 0);
   renderHistoryMonthsBar(matrix);
   renderCategoryAverages(matrix);
@@ -271,7 +278,21 @@ export function renderMonthForecastBand(month, closingBalance, forecast) {
   });
 }
 
-export function renderMonthHealthCard(month, kpis, forecast) {
+export function getClosingBillingLabel({ cards = [], useProjected = false, mode = null } = {}) {
+  let suffix = useProjected ? " (proyectada)" : "";
+  if (mode === "projected") suffix = " (proyectada)";
+  else if (mode === "mixed") suffix = " (real + proy.)";
+  else if (mode === "real") suffix = "";
+  if (Array.isArray(cards) && cards.length > 1) {
+    return `− Facturación Tarjetas${suffix}`;
+  }
+  if (Array.isArray(cards) && cards.length === 1 && cards[0]?.name) {
+    return `− Facturación ${cards[0].name}${suffix}`;
+  }
+  return `− Facturación CMR${suffix}`;
+}
+
+export function renderMonthHealthCard(month, kpis, forecast, byCatArg) {
   const card = document.getElementById("monthHealthCard");
   const grid = document.getElementById("monthHealthGrid");
   const badge = document.getElementById("monthHealthBadge");
@@ -286,7 +307,7 @@ export function renderMonthHealthCard(month, kpis, forecast) {
   card.classList.remove("hidden");
 
   const nw = state.netWorth || null;
-  const byCat = state.dash.data?.by_category || [];
+  const byCat = byCatArg ?? state.dash.globalData?.by_category ?? state.dash.data?.by_category ?? [];
   const income = kpis.income_total || 0;
 
   if (titleEl) titleEl.textContent = `Salud Estructural — ${fmtMonth(month)}`;
@@ -376,9 +397,56 @@ export function renderMonthHealthCard(month, kpis, forecast) {
   });
 }
 
-export async function loadMonthClosing(month, kpis, forecast = null) {
+export function computeMonthClosingCmr(kpis = {}) {
+  const creditSpent = kpis.credit_spent ?? 0;
+  const thirdPartyTotal = kpis.third_party_total ?? 0;
+  const ignoredCmr = kpis.ignored_credit_total ?? 0;
+  const earlyPay = kpis.early_payments_total ?? 0;
+  const realCmrBilling = creditSpent + thirdPartyTotal + ignoredCmr - earlyPay;
+  const projectedCmrOwn = kpis.projected_cmr_own ?? 0;
+  const projectedCmrThirdParty = kpis.projected_cmr_third_party ?? 0;
+  const projectedCmrTotal = kpis.projected_cmr_total ?? 0;
+  const cmrBilling = realCmrBilling + projectedCmrTotal;
+
+  let mode = "real";
+  if (projectedCmrTotal > 0) {
+    mode = realCmrBilling === 0 ? "projected" : "mixed";
+  }
+
+  let label = "− Facturación CMR";
+  let subtext = `Propio ${fmtCLP(creditSpent)} · Terc. ${fmtCLP(thirdPartyTotal)}${ignoredCmr > 0 ? ` · Ignor. ${fmtCLP(ignoredCmr)}` : ""}${earlyPay > 0 ? ` · Antic. −${fmtCLP(earlyPay)}` : ""}`;
+  if (mode === "projected") {
+    label = "− Facturación CMR (proyectada)";
+    subtext = `Cuotas proyectadas: Propio ${fmtCLP(projectedCmrOwn)} · Terc. ${fmtCLP(projectedCmrThirdParty)}`;
+  } else if (mode === "mixed") {
+    const realParts = [
+      `Propio ${fmtCLP(creditSpent)}`,
+      ...(thirdPartyTotal > 0 ? [`Terc. ${fmtCLP(thirdPartyTotal)}`] : []),
+      ...(ignoredCmr > 0 ? [`Ignor. ${fmtCLP(ignoredCmr)}`] : []),
+      ...(earlyPay > 0 ? [`Antic. −${fmtCLP(earlyPay)}`] : []),
+    ].join(" · ");
+    const projParts = `Propio ${fmtCLP(projectedCmrOwn)} · Terc. ${fmtCLP(projectedCmrThirdParty)}`;
+    label = "− Facturación CMR (real + proy.)";
+    subtext = `Real ${fmtCLP(realCmrBilling)} (${realParts}) + Cuotas proy. ${fmtCLP(projectedCmrTotal)} (${projParts})`;
+  }
+
+  return {
+    realCmrBilling,
+    projectedCmrTotal,
+    projectedCmrOwn,
+    projectedCmrThirdParty,
+    cmrBilling,
+    mode,
+    label,
+    subtext,
+  };
+}
+
+export async function loadMonthClosing(month, kpis, forecast = null, opts = {}) {
   const { signal, isCurrent, release } = beginRequest("monthClosing");
-  const activeForecast = forecast ?? state.dash.data?.month_forecast ?? null;
+  const activeForecast = forecast ?? state.dash.globalData?.month_forecast ?? state.dash.data?.month_forecast ?? null;
+  const cards = opts.cards ?? state.dash.globalData?.credit_cards_breakdown ?? state.dash.data?.credit_cards_breakdown ?? [];
+  const globalByCat = state.dash.globalData?.by_category ?? state.dash.data?.by_category ?? [];
   const titleEl = document.getElementById("monthClosingTitle");
   if (titleEl) titleEl.textContent = `Cierre de ${fmtMonth(month)} — Pendientes`;
   let data;
@@ -411,11 +479,8 @@ export async function loadMonthClosing(month, kpis, forecast = null) {
   const mpBal = kpis.mercado_pago_balance ?? 0;
   const cashBal = kpis.cash_balance ?? 0;
   const availCash = debitBal + mpBal + cashBal;
-  const earlyPay = kpis.early_payments_total ?? 0;
-  const ignoredCmr = kpis.ignored_credit_total ?? 0;
-  const realCmrBilling = (kpis.credit_spent ?? 0) + (kpis.third_party_total ?? 0) + ignoredCmr - earlyPay;
-  const useProjectedCmr = realCmrBilling === 0 && (kpis.projected_cmr_total ?? 0) > 0;
-  const cmrBilling = useProjectedCmr ? (kpis.projected_cmr_total ?? 0) : realCmrBilling;
+  const cmrInfo = computeMonthClosingCmr(kpis);
+  const cmrBilling = cmrInfo.cmrBilling;
   const closingBalance = availCash + receivableTotal - payableTotal - cmrBilling;
 
   const activePayCount = payables.filter((i) => (i.is_open_in_view ?? !i.is_done)).length;
@@ -451,11 +516,9 @@ export async function loadMonthClosing(month, kpis, forecast = null) {
       <div class="closing-box-sub">${activePayCount} pendiente${activePayCount === 1 ? "" : "s"}${carryPay > 0 ? ` · incl. ${fmtCLP(carryPay)} mes ant.` : ""}</div>
     </div>
     <div class="closing-box closing-box--warn">
-      <div class="closing-box-label">${useProjectedCmr ? "− Facturación CMR (proyectada)" : "− Facturación CMR"}</div>
+      <div class="closing-box-label">${esc(getClosingBillingLabel({ cards, mode: cmrInfo.mode }))}</div>
       <div class="closing-box-val">−${fmtCLP(cmrBilling)}</div>
-      <div class="closing-box-sub">${useProjectedCmr
-        ? `Cuotas proyectadas: Propio ${fmtCLP(kpis.projected_cmr_own ?? 0)} · Terc. ${fmtCLP(kpis.projected_cmr_third_party ?? 0)}`
-        : `Propio ${fmtCLP(kpis.credit_spent ?? 0)} · Terc. ${fmtCLP(kpis.third_party_total ?? 0)}${ignoredCmr > 0 ? ` · Ignor. ${fmtCLP(ignoredCmr)}` : ""}${earlyPay > 0 ? ` · Antic. −${fmtCLP(earlyPay)}` : ""}`}</div>
+      <div class="closing-box-sub">${cmrInfo.subtext}</div>
     </div>
     <div class="closing-box closing-box-net ${closingBalance >= 0 ? "closing-box--ok" : "closing-box--danger"}" style="border-width:2px;">
       <div class="closing-box-label" style="font-weight:700;">= Saldo Total Neto</div>
@@ -496,7 +559,7 @@ export async function loadMonthClosing(month, kpis, forecast = null) {
     }
   }
 
-  renderMonthHealthCard(month, kpis, activeForecast);
+  renderMonthHealthCard(month, kpis, activeForecast, globalByCat);
 
   const renderPendList = (list, elId, emptyMsg) => {
     const el = document.getElementById(elId);
@@ -549,7 +612,7 @@ export async function loadMonthClosing(month, kpis, forecast = null) {
         if (isCarry && e.target.checked) {
           toast(`Cerrado en ${fmtMonth(month)} (el neto de ${fmtMonth(originM)} se mantiene congelado)`);
         }
-        loadMonthClosing(month, kpis);
+        loadMonthClosing(month, kpis, activeForecast, { cards });
       });
       row.querySelector(".pend-amt").addEventListener("change", async (e) => {
         await api(`/api/pending-items/${id}`, {
@@ -558,11 +621,11 @@ export async function loadMonthClosing(month, kpis, forecast = null) {
           body: JSON.stringify({ amount: Number(e.target.value || 0) }),
         });
         toast("Monto actualizado");
-        loadMonthClosing(month, kpis);
+        loadMonthClosing(month, kpis, activeForecast, { cards });
       });
       row.querySelector(".pend-del").addEventListener("click", async () => {
         await api(`/api/pending-items/${id}`, { method: "DELETE" });
-        loadMonthClosing(month, kpis);
+        loadMonthClosing(month, kpis, activeForecast, { cards });
       });
     });
   };

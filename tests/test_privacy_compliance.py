@@ -22,6 +22,7 @@ ALL_DOMAIN_TABLES = (
     "categories",
     "subcategories",
     "credit_cards",
+    "bank_accounts",
     "uploads",
     "transactions",
     "transaction_reconciliations",

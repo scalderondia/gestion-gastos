@@ -29,6 +29,7 @@ export function buildHistorySnapshot(modal = null) {
       titular: state.dash.titular || "all",
       accountType: state.dash.accountType || "all",
       creditCardId: state.dash.creditCardId || "all",
+      bankAccountId: state.dash.bankAccountId || "all",
       historyCategory: state.dash.historyCategory || "all",
       matrixView: state.dash.matrixView || "total",
       avgMode: state.dash.avgMode || "total",
@@ -37,6 +38,7 @@ export function buildHistorySnapshot(modal = null) {
       month: state.txFilters.month || "all",
       accountType: state.txFilters.accountType || "all",
       creditCardId: state.txFilters.creditCardId || "all",
+      bankAccountId: state.txFilters.bankAccountId || "all",
       txType: state.txFilters.txType || "all",
       titular: state.txFilters.titular || "all",
       categoryId: state.txFilters.categoryId || "",
@@ -58,11 +60,13 @@ export function buildHashFromSnapshot(snap) {
     if (snap.dash.month && snap.dash.month !== "latest") p.set("month", snap.dash.month);
     if (snap.dash.accountType && snap.dash.accountType !== "all") p.set("acct", snap.dash.accountType);
     if (snap.dash.creditCardId && snap.dash.creditCardId !== "all") p.set("cc", snap.dash.creditCardId);
+    if (snap.dash.bankAccountId && snap.dash.bankAccountId !== "all") p.set("ba", snap.dash.bankAccountId);
     if (snap.dash.titular && snap.dash.titular !== "all") p.set("titular", snap.dash.titular);
   } else if (tab === "history") {
     if (snap.dash.amountMode && snap.dash.amountMode !== "valor_cuota") p.set("amt", snap.dash.amountMode);
     if (snap.dash.accountType && snap.dash.accountType !== "all") p.set("acct", snap.dash.accountType);
     if (snap.dash.creditCardId && snap.dash.creditCardId !== "all") p.set("cc", snap.dash.creditCardId);
+    if (snap.dash.bankAccountId && snap.dash.bankAccountId !== "all") p.set("ba", snap.dash.bankAccountId);
     if (snap.dash.titular && snap.dash.titular !== "all") p.set("titular", snap.dash.titular);
     if (snap.dash.historyCategory && snap.dash.historyCategory !== "all") p.set("hcat", snap.dash.historyCategory);
     if (snap.dash.matrixView && snap.dash.matrixView !== "total") p.set("mview", snap.dash.matrixView);
@@ -72,6 +76,7 @@ export function buildHashFromSnapshot(snap) {
     if (f.month && f.month !== "all") p.set("month", f.month);
     if (f.accountType && f.accountType !== "all") p.set("acct", f.accountType);
     if (f.creditCardId && f.creditCardId !== "all") p.set("cc", f.creditCardId);
+    if (f.bankAccountId && f.bankAccountId !== "all") p.set("ba", f.bankAccountId);
     if (f.txType && f.txType !== "all") p.set("type", f.txType);
     if (f.titular && f.titular !== "all") p.set("titular", f.titular);
     if (f.categoryId) p.set("cat", String(f.categoryId));
@@ -107,11 +112,13 @@ export function parseHashToSnapshot(hashStr) {
     snap.dash.month = p.get("month") || readPref(PREF_KEYS.month, null) || state.dash.month || "latest";
     snap.dash.accountType = p.get("acct") || "all";
     snap.dash.creditCardId = p.get("cc") || readPref(PREF_KEYS.activeCard, null) || "all";
+    snap.dash.bankAccountId = p.get("ba") || readPref(PREF_KEYS.activeBankAccount, null) || "all";
     snap.dash.titular = p.get("titular") || readPref(PREF_KEYS.titular, null) || "all";
   } else if (tab === "history") {
     snap.dash.amountMode = p.get("amt") || readPref(PREF_KEYS.displayMode, null) || "valor_cuota";
     snap.dash.accountType = p.get("acct") || "all";
     snap.dash.creditCardId = p.get("cc") || readPref(PREF_KEYS.activeCard, null) || "all";
+    snap.dash.bankAccountId = p.get("ba") || readPref(PREF_KEYS.activeBankAccount, null) || "all";
     snap.dash.titular = p.get("titular") || readPref(PREF_KEYS.titular, null) || "all";
     snap.dash.historyCategory = p.get("hcat") || "all";
     snap.dash.matrixView = p.get("mview") || "total";
@@ -121,6 +128,7 @@ export function parseHashToSnapshot(hashStr) {
       month: p.get("month") || readPref(PREF_KEYS.month, null) || "all",
       accountType: p.get("acct") || "all",
       creditCardId: p.get("cc") || readPref(PREF_KEYS.activeCard, null) || "all",
+      bankAccountId: p.get("ba") || readPref(PREF_KEYS.activeBankAccount, null) || "all",
       txType: p.get("type") || "all",
       titular: p.get("titular") || readPref(PREF_KEYS.titular, null) || "all",
       categoryId: p.get("cat") || "",
@@ -160,6 +168,9 @@ export function persistCurrentPreferences() {
   if (state.dash.creditCardId) {
     writePref(PREF_KEYS.activeCard, state.dash.creditCardId);
   }
+  if (state.dash.bankAccountId) {
+    writePref(PREF_KEYS.activeBankAccount, state.dash.bankAccountId);
+  }
   if (state.dash.titular) {
     writePref(PREF_KEYS.titular, state.dash.titular);
   }
@@ -184,6 +195,7 @@ export function applySnapshotToState(snap) {
     if (snap.dash.titular) state.dash.titular = snap.dash.titular;
     if (snap.dash.accountType) state.dash.accountType = snap.dash.accountType;
     if (snap.dash.creditCardId) state.dash.creditCardId = snap.dash.creditCardId;
+    if (snap.dash.bankAccountId) state.dash.bankAccountId = snap.dash.bankAccountId;
     if (snap.dash.historyCategory) state.dash.historyCategory = snap.dash.historyCategory;
     if (snap.dash.matrixView) state.dash.matrixView = snap.dash.matrixView;
     if (snap.dash.avgMode) state.dash.avgMode = snap.dash.avgMode;
@@ -193,6 +205,7 @@ export function applySnapshotToState(snap) {
       month: snap.txFilters.month ?? "all",
       accountType: snap.txFilters.accountType ?? "all",
       creditCardId: snap.txFilters.creditCardId ?? "all",
+      bankAccountId: snap.txFilters.bankAccountId ?? "all",
       txType: snap.txFilters.txType ?? "all",
       titular: snap.txFilters.titular ?? "all",
       categoryId: snap.txFilters.categoryId ?? "",
@@ -241,9 +254,12 @@ export function syncFilterControlsFromState() {
   };
   setVal("dashCreditCardSelect", state.dash.creditCardId || "all");
   setVal("histCreditCardSelect", state.dash.creditCardId || "all");
+  setVal("dashBankAccountSelect", state.dash.bankAccountId || "all");
+  setVal("histBankAccountSelect", state.dash.bankAccountId || "all");
   setVal("projCreditCardSelect", state.projCreditCardId || "all");
   setVal("txAccountSelect", state.txFilters.accountType || "all");
   setVal("txCreditCardSelect", state.txFilters.creditCardId || "all");
+  setVal("txBankAccountSelect", state.txFilters.bankAccountId || "all");
   setVal("txTypeSelect", state.txFilters.txType || "all");
   setVal("txTitularSelect", state.txFilters.titular || "all");
   setVal("txCategorySelect", state.txFilters.categoryId || "");

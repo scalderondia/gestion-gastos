@@ -30,7 +30,274 @@ def compute_month_pacing(selected_month: str | None, today: date | None = None) 
     }
 
 
-def compute_net_worth(conn: sqlite3.Connection, credit_card_id: int | None = None) -> dict:
+def compute_bank_accounts_balances(
+    conn: sqlite3.Connection,
+    *,
+    selected_month: str | None = None,
+    month_col: str = "t.billing_cycle",
+    bank_account_id: int | None = None,
+) -> dict:
+    """
+    Calcula el saldo independiente de cada cuenta bancaria (debit_checking)
+    sin colisión entre cuentas, manteniendo compatibilidad con filas legadas
+    donde bank_account_id IS NULL.
+    """
+    if bank_account_id is not None:
+        accounts = conn.execute(
+            "SELECT * FROM bank_accounts WHERE id = ? ORDER BY id ASC",
+            (bank_account_id,),
+        ).fetchall()
+        include_legacy_null = False
+    else:
+        accounts = conn.execute("SELECT * FROM bank_accounts ORDER BY id ASC").fetchall()
+        has_legacy_tx = (
+            conn.execute(
+                "SELECT 1 FROM transactions WHERE account_type = 'debit_checking' AND bank_account_id IS NULL LIMIT 1"
+            ).fetchone()
+            is not None
+        )
+        has_legacy_up = (
+            conn.execute(
+                "SELECT 1 FROM uploads WHERE account_type = 'debit_checking' AND bank_account_id IS NULL LIMIT 1"
+            ).fetchone()
+            is not None
+        )
+        include_legacy_null = has_legacy_tx or has_legacy_up
+
+    buckets: list[dict] = []
+    for a in accounts:
+        buckets.append(
+            {
+                "bank_account_id": int(a["id"]),
+                "name": a["name"],
+                "bank": a["bank"] or "Falabella",
+                "account_type": a["account_type"] or "checking",
+                "last4": a["last4"],
+                "color": a["color"] or "#0f766e",
+                "is_active": bool(a["is_active"]),
+                "initial_balance": int(a["initial_balance"] or 0),
+            }
+        )
+    if include_legacy_null:
+        buckets.append(
+            {
+                "bank_account_id": None,
+                "name": "Cuenta Débito (Sin asignar)",
+                "bank": "Histórico",
+                "account_type": "checking",
+                "last4": None,
+                "color": "#64748b",
+                "is_active": True,
+                "initial_balance": 0,
+            }
+        )
+
+    upload_is_desc: dict[int, bool] = {}
+
+    def _is_upload_newest_first(up_id: int) -> bool:
+        if up_id not in upload_is_desc:
+            bounds = conn.execute(
+                """
+                SELECT
+                    (SELECT purchase_date FROM transactions WHERE upload_id = ? ORDER BY id ASC LIMIT 1) AS first_dt,
+                    (SELECT purchase_date FROM transactions WHERE upload_id = ? ORDER BY id DESC LIMIT 1) AS last_dt
+                """,
+                (up_id, up_id),
+            ).fetchone()
+            upload_is_desc[up_id] = bool(
+                bounds and bounds["first_dt"] and bounds["last_dt"] and bounds["first_dt"] > bounds["last_dt"]
+            )
+        return upload_is_desc[up_id]
+
+    by_bank_account: list[dict] = []
+    total_balance = 0
+    total_raw_balance = 0
+    total_future_income = 0
+    total_future_expense = 0
+    has_debit_data = False
+
+    for b in buckets:
+        ba_id = b["bank_account_id"]
+        if ba_id is None:
+            ba_where_t = "t.bank_account_id IS NULL"
+            ba_where = "bank_account_id IS NULL"
+            ba_params: list = []
+        else:
+            ba_where_t = "t.bank_account_id = ?"
+            ba_where = "bank_account_id = ?"
+            ba_params = [ba_id]
+
+        # 1. Último saldo no nulo en transactions de esta cuenta
+        if selected_month:
+            tx_bal_row = conn.execute(
+                f"""
+                SELECT t.id, t.upload_id, t.purchase_date, t.saldo
+                FROM transactions t
+                WHERE t.account_type = 'debit_checking'
+                  AND {ba_where_t}
+                  AND t.saldo IS NOT NULL
+                  AND {month_col} <= ?
+                ORDER BY {month_col} DESC, t.purchase_date DESC, COALESCE(t.upload_id, 0) DESC, t.id ASC
+                LIMIT 1
+                """,
+                (*ba_params, selected_month),
+            ).fetchone()
+            if tx_bal_row is None and month_col != "t.purchase_month":
+                tx_bal_row = conn.execute(
+                    f"""
+                    SELECT t.id, t.upload_id, t.purchase_date, t.saldo
+                    FROM transactions t
+                    WHERE t.account_type = 'debit_checking'
+                      AND {ba_where_t}
+                      AND t.saldo IS NOT NULL
+                      AND t.purchase_month <= ?
+                    ORDER BY t.purchase_date DESC, COALESCE(t.upload_id, 0) DESC, t.id ASC
+                    LIMIT 1
+                    """,
+                    (*ba_params, selected_month),
+                ).fetchone()
+        else:
+            tx_bal_row = conn.execute(
+                f"""
+                SELECT t.id, t.upload_id, t.purchase_date, t.saldo
+                FROM transactions t
+                WHERE t.account_type = 'debit_checking'
+                  AND {ba_where_t}
+                  AND t.saldo IS NOT NULL
+                ORDER BY t.purchase_date DESC, COALESCE(t.upload_id, 0) DESC, t.id ASC
+                LIMIT 1
+                """,
+                tuple(ba_params),
+            ).fetchone()
+
+        raw_balance: int | None = int(tx_bal_row["saldo"]) if tx_bal_row and tx_bal_row["saldo"] is not None else None
+        last_tx_date: str | None = str(tx_bal_row["purchase_date"]) if tx_bal_row and tx_bal_row["purchase_date"] else None
+        account_has_data = raw_balance is not None
+
+        # 2. Fallback 1: último uploads.saldo_disponible de esta cuenta
+        if raw_balance is None:
+            up_deb = conn.execute(
+                f"""
+                SELECT saldo_disponible, statement_date
+                FROM uploads
+                WHERE account_type = 'debit_checking'
+                  AND {ba_where}
+                  AND saldo_disponible IS NOT NULL
+                ORDER BY id DESC LIMIT 1
+                """,
+                tuple(ba_params),
+            ).fetchone()
+            if up_deb and up_deb["saldo_disponible"] is not None:
+                raw_balance = int(up_deb["saldo_disponible"])
+                last_tx_date = str(up_deb["statement_date"]) if up_deb["statement_date"] else last_tx_date
+                account_has_data = True
+
+        # 3. Fallback 2: cuenta manual sin cartola = initial_balance + SUM(abonos - cargos)
+        if raw_balance is None:
+            month_clause = f"AND {month_col} <= ?" if selected_month else ""
+            net_params = (*ba_params, selected_month) if selected_month else tuple(ba_params)
+            net_row = conn.execute(
+                f"""
+                SELECT
+                    COUNT(*) AS cnt,
+                    MAX(t.purchase_date) AS max_dt,
+                    COALESCE(SUM(CASE WHEN t.is_income = TRUE OR t.tx_type = 'ingreso' THEN ABS(t.monto) ELSE -ABS(t.monto) END), 0) AS net
+                FROM transactions t
+                WHERE t.account_type = 'debit_checking'
+                  AND {ba_where_t}
+                  AND t.tx_type != 'pago_tarjeta'
+                  AND COALESCE(t.categorized_by, '') != 'split_parent'
+                  {month_clause}
+                """,
+                net_params,
+            ).fetchone()
+            tx_cnt = int(net_row["cnt"] or 0) if net_row else 0
+            init_bal = b["initial_balance"]
+            if tx_cnt > 0 or init_bal != 0:
+                raw_balance = init_bal + int(net_row["net"] or 0)
+                if net_row and net_row["max_dt"]:
+                    last_tx_date = str(net_row["max_dt"])
+                account_has_data = True
+            else:
+                raw_balance = 0
+
+        future_income = 0
+        future_expense = 0
+        if tx_bal_row and selected_month:
+            future_rows = conn.execute(
+                f"""
+                SELECT id, upload_id, purchase_date, monto, is_income, tx_type
+                FROM transactions
+                WHERE account_type = 'debit_checking'
+                  AND {ba_where}
+                  AND billing_cycle > ?
+                  AND purchase_date <= ?
+                  AND COALESCE(categorized_by, '') != 'split_parent'
+                """,
+                (*ba_params, selected_month, tx_bal_row["purchase_date"]),
+            ).fetchall()
+
+            for fr in future_rows:
+                already_in_balance = False
+                if tx_bal_row["purchase_date"] > fr["purchase_date"]:
+                    already_in_balance = True
+                elif tx_bal_row["purchase_date"] == fr["purchase_date"]:
+                    bal_up = tx_bal_row["upload_id"] or 0
+                    fr_up = fr["upload_id"] or 0
+                    if bal_up > fr_up:
+                        already_in_balance = True
+                    elif bal_up == fr_up:
+                        if bal_up > 0 and _is_upload_newest_first(bal_up):
+                            already_in_balance = tx_bal_row["id"] <= fr["id"]
+                        else:
+                            already_in_balance = tx_bal_row["id"] >= fr["id"]
+
+                if already_in_balance:
+                    if fr["is_income"] == 1 or fr["tx_type"] == "ingreso":
+                        future_income += int(fr["monto"])
+                    else:
+                        future_expense += int(fr["monto"])
+
+        adjusted_balance = raw_balance - future_income + future_expense
+        if account_has_data:
+            has_debit_data = True
+        total_raw_balance += raw_balance
+        total_future_income += future_income
+        total_future_expense += future_expense
+        total_balance += adjusted_balance
+
+        by_bank_account.append(
+            {
+                "bank_account_id": ba_id,
+                "name": b["name"],
+                "bank": b["bank"],
+                "account_type": b["account_type"],
+                "last4": b["last4"],
+                "color": b["color"],
+                "is_active": b["is_active"],
+                "balance": adjusted_balance,
+                "raw_balance": raw_balance,
+                "future_income": future_income,
+                "future_expense": future_expense,
+                "last_tx_date": last_tx_date,
+            }
+        )
+
+    return {
+        "by_bank_account": by_bank_account,
+        "debit_balance": total_balance,
+        "debit_raw_balance": total_raw_balance,
+        "debit_future_income": total_future_income,
+        "debit_future_expense": total_future_expense,
+        "has_debit_data": has_debit_data,
+    }
+
+
+def compute_net_worth(
+    conn: sqlite3.Connection,
+    credit_card_id: int | None = None,
+    bank_account_id: int | None = None,
+) -> dict:
     """
     Calcula el Patrimonio Neto y la cobertura del Fondo de Emergencia (en meses de gasto base).
     """
@@ -43,26 +310,10 @@ def compute_net_worth(conn: sqlite3.Connection, credit_card_id: int | None = Non
     init_mp = int(settings.get("initial_balance_mercado_pago", "0") or 0)
     init_cash = int(settings.get("initial_balance_cash", "0") or 0)
 
-    # Saldo Débito (último saldo registrado en transacciones de débito; priorizando carga más reciente en la misma fecha)
-    deb_tx = conn.execute(
-        """
-        SELECT saldo FROM transactions
-        WHERE account_type = 'debit_checking' AND saldo IS NOT NULL
-        ORDER BY purchase_date DESC, COALESCE(upload_id, 0) DESC, id ASC
-        LIMIT 1
-        """
-    ).fetchone()
-    if deb_tx and deb_tx["saldo"] is not None:
-        debit_balance = int(deb_tx["saldo"])
-    else:
-        up_deb = conn.execute(
-            """
-            SELECT saldo_disponible FROM uploads
-            WHERE account_type = 'debit_checking' AND saldo_disponible IS NOT NULL
-            ORDER BY id DESC LIMIT 1
-            """
-        ).fetchone()
-        debit_balance = int(up_deb["saldo_disponible"]) if up_deb else 0
+    # Saldos independientes por cuenta bancaria (evita colisión de LIMIT 1 global)
+    ba_balances = compute_bank_accounts_balances(conn, bank_account_id=bank_account_id)
+    debit_balance = int(ba_balances["debit_balance"])
+    by_bank_account = ba_balances["by_bank_account"]
 
     # Saldo Mercado Pago y Efectivo = saldo inicial + abonos - cargos
     def _acct_net(acct: str, init_val: int) -> int:
@@ -109,8 +360,10 @@ def compute_net_worth(conn: sqlite3.Connection, credit_card_id: int | None = Non
     return {
         "reference_cycle": ref_cycle,
         "credit_card_id": credit_card_id,
+        "bank_account_id": bank_account_id,
         "assets": {
             "debit_balance": debit_balance,
+            "by_bank_account": by_bank_account,
             "mercado_pago_balance": mp_balance,
             "cash_balance": cash_balance,
             "fintual_balance": fintual_balance,

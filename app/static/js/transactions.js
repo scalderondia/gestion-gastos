@@ -56,6 +56,7 @@ export function buildManualTransactionPayload(values = {}) {
   return {
     account_type: accountType,
     credit_card_id: isCmr && values.creditCardId ? Number(values.creditCardId) : null,
+    bank_account_id: accountType === "debit_checking" && values.bankAccountId ? Number(values.bankAccountId) : null,
     tx_type: txType,
     is_income: isIncome,
     purchase_date: values.purchaseDate || "",
@@ -129,6 +130,7 @@ export async function loadTransactions({ append = false } = {}) {
   if (f.categoryId) qs.set("category_id", f.categoryId);
   if (f.subcategoryId) qs.set("subcategory_id", f.subcategoryId);
   if (f.creditCardId && f.creditCardId !== "all") qs.set("credit_card_id", f.creditCardId);
+  if (f.bankAccountId && f.bankAccountId !== "all") qs.set("bank_account_id", f.bankAccountId);
   if (f.uploadId) qs.set("upload_id", String(f.uploadId));
   if (f.search) qs.set("search", f.search);
 
@@ -510,7 +512,13 @@ export function renderTxRowHtml(tx) {
       : tx.credit_card_name;
     acctPill = `<span class="card-badge" style="--card-color:${ccColor}"><span class="card-badge-dot"></span>${esc(ccLabel)}</span>`;
   } else if (tx.account_type === "debit_checking") {
-    acctPill = `<span class="pill ${isIncome ? "pill-ok" : "pill-over"}">${isIncome ? "Débito · Abono" : "Débito · Cargo"}</span>`;
+    if (tx.bank_account_name) {
+      const baColor = safeColor(tx.bank_account_color, "#0f766e");
+      const baLabel = tx.bank_account_last4 ? `${tx.bank_account_name} #${tx.bank_account_last4}` : tx.bank_account_name;
+      acctPill = `<span class="card-badge" style="--card-color:${baColor}"><span class="card-badge-dot"></span>${esc(baLabel)}</span>`;
+    } else {
+      acctPill = `<span class="pill ${isIncome ? "pill-ok" : "pill-over"}">${isIncome ? "Débito · Abono" : "Débito · Cargo"}</span>`;
+    }
   } else if (tx.account_type === "mercado_pago") {
     acctPill = `<span class="pill ${isIncome ? "pill-ok" : "pill-info"}" style="${isIncome ? "" : "background:#e0f2fe;color:#0369a1;"}">Mercado Pago</span>`;
   } else if (tx.account_type === "cash") {

@@ -11,8 +11,8 @@ import { wirePrivacyControls } from "./privacy.js";
 import { loadProjections } from "./projections.js";
 import { initWhatIfControls } from "./whatif.js";
 import { loadRules, renderRulesTable, toggleEditRuleFields } from "./rules.js";
-import { loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter } from "./selects.js";
-import { handleUploadCardReassign, handleUploadDownload, handleUploadRollback, loadSettings, openCreditCardModal, renderCategoriesManager, renderCreditCardsManager, viewUploadTransactions, wireDropzone } from "./settings.js";
+import { loadBankAccounts, loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter } from "./selects.js";
+import { handleUploadBankAccountReassign, handleUploadCardReassign, handleUploadDownload, handleUploadRollback, loadSettings, openBankAccountModal, openCreditCardModal, renderBankAccountsManager, renderCategoriesManager, renderCreditCardsManager, viewUploadTransactions, wireDropzone } from "./settings.js";
 import { PREF_KEYS, historyNav, readPref, resetSessionState, state, writePref } from "./state.js";
 import { initTheme } from "./theme.js";
 import {
@@ -33,6 +33,14 @@ import {
 } from "./transactions.js";
 import { initReconciliationPanel } from "./reconciliations.js";
 import { api, fmtCLP, toast } from "./utils.js";
+
+function refreshMonthClosing(month) {
+  const globalDash = state.dash.globalData || state.dash.data;
+  if (!globalDash?.kpis) return;
+  loadMonthClosing(month, globalDash.kpis, globalDash.month_forecast ?? null, {
+    cards: globalDash.credit_cards_breakdown || [],
+  });
+}
 
 async function init() {
   initTheme();
@@ -159,6 +167,20 @@ async function init() {
     loadHistory();
   });
 
+  document.getElementById("dashBankAccountSelect")?.addEventListener("change", (e) => {
+    state.dash.bankAccountId = e.target.value || "all";
+    syncSharedFilterButtons();
+    replaceHistoryState();
+    loadDashboard();
+  });
+
+  document.getElementById("histBankAccountSelect")?.addEventListener("change", (e) => {
+    state.dash.bankAccountId = e.target.value || "all";
+    syncSharedFilterButtons();
+    replaceHistoryState();
+    loadHistory();
+  });
+
   // Transactions filters
   document.getElementById("txMonthSelect").addEventListener("change", (e) => {
     state.txFilters.month = e.target.value;
@@ -178,6 +200,11 @@ async function init() {
   });
   document.getElementById("txCreditCardSelect")?.addEventListener("change", (e) => {
     state.txFilters.creditCardId = e.target.value || "all";
+    replaceHistoryState();
+    loadTransactions();
+  });
+  document.getElementById("txBankAccountSelect")?.addEventListener("change", (e) => {
+    state.txFilters.bankAccountId = e.target.value || "all";
     replaceHistoryState();
     loadTransactions();
   });
@@ -313,13 +340,13 @@ async function init() {
     } else {
       toast("Todos los gastos fijos de este mes ya estaban cargados");
     }
-    loadMonthClosing(m, state.dash.data.kpis);
+    refreshMonthClosing(m);
   });
   document.getElementById("importThirdPartyPendingBtn")?.addEventListener("click", async () => {
     const m = state.dash.month || new Date().toISOString().slice(0, 7);
     const res = await api(`/api/pending-items/import-third-party?month=${encodeURIComponent(m)}`, { method: "POST" });
     toast(res.inserted > 0 ? `${res.inserted} cuota(s) de terceros importadas` : "Todas las cuotas de terceros de este mes ya estaban cargadas");
-    loadMonthClosing(m, state.dash.data.kpis);
+    refreshMonthClosing(m);
   });
   document.getElementById("exportCsvBtn")?.addEventListener("click", () => {
     const f = state.txFilters;
@@ -334,6 +361,7 @@ async function init() {
     if (f.categoryId) qs.set("category_id", f.categoryId);
     if (f.subcategoryId) qs.set("subcategory_id", f.subcategoryId);
     if (f.creditCardId && f.creditCardId !== "all") qs.set("credit_card_id", f.creditCardId);
+    if (f.bankAccountId && f.bankAccountId !== "all") qs.set("bank_account_id", f.bankAccountId);
     if (f.search) qs.set("search", f.search);
     window.location.href = `/api/export/transactions.csv?${qs}`;
   });
@@ -517,12 +545,14 @@ async function init() {
     const valorCuotaWrap = document.getElementById("manValorCuotaWrap");
     const valorCuotaHint = document.getElementById("manValorCuotaHint");
     const manCcWrap = document.getElementById("manCreditCardWrap");
+    const manBaWrap = document.getElementById("manBankAccountWrap");
     const catFields = document.getElementById("manCatFields");
     const thirdWrap = document.getElementById("manThirdPartyWrap");
 
     cuotasEl.disabled = !isCmr;
     titularEl.disabled = !isCmr;
     if (manCcWrap) manCcWrap.classList.toggle("hidden", !isCmr);
+    if (manBaWrap) manBaWrap.classList.toggle("hidden", acct !== "debit_checking");
     if (!isCmr) {
       cuotasEl.value = 0;
       titularEl.value = "Titular";
@@ -575,6 +605,10 @@ async function init() {
     if (manCcSel && state.txFilters.creditCardId && state.txFilters.creditCardId !== "all") {
       manCcSel.value = String(state.txFilters.creditCardId);
     }
+    const manBaSel = document.getElementById("manBankAccount");
+    if (manBaSel && state.txFilters.bankAccountId && state.txFilters.bankAccountId !== "all") {
+      manBaSel.value = String(state.txFilters.bankAccountId);
+    }
     document.getElementById("manValorCuota").value = "";
     document.getElementById("manThirdParty").value = "";
     document.getElementById("manBillingCycle").value = "";
@@ -601,6 +635,7 @@ async function init() {
     const payload = buildManualTransactionPayload({
       accountType: document.getElementById("manAccount").value,
       creditCardId: document.getElementById("manCreditCard")?.value,
+      bankAccountId: document.getElementById("manBankAccount")?.value,
       rawType: document.getElementById("manTxType").value,
       purchaseDate: document.getElementById("manDate").value,
       titularAdicional: document.getElementById("manTitular").value,
@@ -699,7 +734,7 @@ async function init() {
       }),
     });
     e.target.reset();
-    loadMonthClosing(m, state.dash.data.kpis);
+    refreshMonthClosing(m);
   });
   document.getElementById("newReceivableForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -715,7 +750,7 @@ async function init() {
       }),
     });
     e.target.reset();
-    loadMonthClosing(m, state.dash.data.kpis);
+    refreshMonthClosing(m);
   });
 
   document.getElementById("cmrLimitForm").addEventListener("submit", async (e) => {
@@ -799,6 +834,7 @@ async function init() {
     if (btn) btn.disabled = !e.target.checked;
   });
   document.getElementById("uploadReassignBtn")?.addEventListener("click", handleUploadCardReassign);
+  document.getElementById("uploadReassignBankBtn")?.addEventListener("click", handleUploadBankAccountReassign);
   document.getElementById("uploadRollbackBtn")?.addEventListener("click", handleUploadRollback);
   document.getElementById("uploadDownloadPdfBtn")?.addEventListener("click", handleUploadDownload);
   document.getElementById("uploadViewTxBtn")?.addEventListener("click", viewUploadTransactions);
@@ -847,6 +883,54 @@ async function init() {
       if (state.tab === "dashboard") loadDashboard();
     } catch (err) {
       toast(err.message || "Error al guardar tarjeta", true);
+    }
+  });
+
+  // Bank Accounts management modal
+  document.getElementById("openBankAccountModalBtn")?.addEventListener("click", () => openBankAccountModal(null));
+  document.getElementById("closeBankAccountModal")?.addEventListener("click", () => closeModal("bankAccountModal"));
+  document.getElementById("cancelBankAccountModal")?.addEventListener("click", () => closeModal("bankAccountModal"));
+  document.getElementById("bankAccountModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "bankAccountModal") closeModal("bankAccountModal");
+  });
+  document.getElementById("bankAccountForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const baId = document.getElementById("baId").value;
+    const last4 = document.getElementById("baLast4").value.trim();
+    const acctNum = document.getElementById("baAccountNumber").value.trim();
+    const initBalVal = document.getElementById("baInitialBalance").value.trim();
+    const payload = {
+      name: document.getElementById("baName").value.trim(),
+      bank: document.getElementById("baBank").value,
+      account_type: document.getElementById("baType").value || "checking",
+      account_number: acctNum || null,
+      last4: last4 || null,
+      initial_balance: initBalVal !== "" ? Number(initBalVal) : 0,
+      color: document.getElementById("baColor").value || "#0f766e",
+    };
+    try {
+      if (baId) {
+        await api(`/api/bank-accounts/${baId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        toast("Cuenta bancaria actualizada");
+      } else {
+        await api("/api/bank-accounts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        toast("Cuenta bancaria creada");
+      }
+      closeModal("bankAccountModal");
+      await loadBankAccounts();
+      renderBankAccountsManager();
+      if (state.tab === "transactions") loadTransactions();
+      if (state.tab === "dashboard") loadDashboard();
+    } catch (err) {
+      toast(err.message || "Error al guardar cuenta bancaria", true);
     }
   });
 
@@ -930,7 +1014,7 @@ async function init() {
     }
     appDataLoaded = true;
     lastLoadedUserId = currentUserId;
-    await Promise.all([loadCategories(), loadCreditCards(), loadWorkspace()]);
+    await Promise.all([loadCategories(), loadCreditCards(), loadBankAccounts(), loadWorkspace()]);
 
     const savedProjHorizon = readPref(PREF_KEYS.projHorizon, null);
     const projHorizonEl = document.getElementById("projHorizonSelect");
@@ -942,9 +1026,11 @@ async function init() {
       state.dash.month = readPref(PREF_KEYS.month, state.dash.month);
       state.dash.amountMode = readPref(PREF_KEYS.displayMode, state.dash.amountMode);
       state.dash.creditCardId = readPref(PREF_KEYS.activeCard, state.dash.creditCardId);
+      state.dash.bankAccountId = readPref(PREF_KEYS.activeBankAccount, state.dash.bankAccountId);
       state.dash.titular = readPref(PREF_KEYS.titular, state.dash.titular);
       state.txFilters.month = readPref(PREF_KEYS.month, state.txFilters.month);
       state.txFilters.creditCardId = readPref(PREF_KEYS.activeCard, state.txFilters.creditCardId);
+      state.txFilters.bankAccountId = readPref(PREF_KEYS.activeBankAccount, state.txFilters.bankAccountId);
       state.txFilters.titular = readPref(PREF_KEYS.titular, state.txFilters.titular);
     }
 
@@ -957,7 +1043,10 @@ async function init() {
       } else {
         try {
           const meta = await api(`/api/analytics/summary?month=${encodeURIComponent(state.dash.month || "latest")}&month_mode=${encodeURIComponent(state.dash.monthMode)}`);
-          syncMonthSelects(meta.available_months || [], meta.selected_month, { preserveTxMonth: true });
+          syncMonthSelects(meta.available_months || [], meta.selected_month, {
+            preserveTxMonth: true,
+            currentMonth: meta.current_month,
+          });
           updateUncategorizedBadge(meta.kpis?.total_uncategorized_count ?? meta.kpis?.uncategorized_count ?? 0);
         } catch (_) {}
         syncFilterControlsFromState();

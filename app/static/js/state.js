@@ -5,6 +5,7 @@ export const PREF_KEYS = {
   month: "gestion_gastos_filter_month",
   displayMode: "gestion_gastos_display_mode",
   activeCard: "gestion_gastos_active_card",
+  activeBankAccount: "gestion_gastos_active_bank_account",
   titular: "gestion_gastos_filter_titular",
   projHorizon: "gestion_gastos_proj_horizon",
   theme: "gestion_gastos_theme",
@@ -64,7 +65,9 @@ function createInitialDash() {
     titular: "all",
     accountType: "all",
     creditCardId: "all",
+    bankAccountId: "all",
     data: null,
+    globalData: null,
     matrix: null,
     expandedCat: null,
     expandedTotalCat: null,
@@ -91,6 +94,7 @@ function createInitialTxFilters() {
     months: null,
     accountType: "all",
     creditCardId: "all",
+    bankAccountId: "all",
     txType: "all",
     titular: "all",
     categoryId: "",
@@ -129,6 +133,7 @@ export function resetSessionState() {
   state.workspace = createInitialWorkspace();
   state.categories = [];
   state.creditCards = [];
+  state.bankAccounts = [];
   state.dash = createInitialDash();
   state.txFilters = createInitialTxFilters();
   state.txPagination = createInitialTxPagination();
@@ -175,6 +180,7 @@ export const state = {
   },
   categories: [],
   creditCards: [],
+  bankAccounts: [],
   dash: {
     month: "latest",
     monthMode: "billing_cycle",
@@ -182,7 +188,9 @@ export const state = {
     titular: "all",
     accountType: "all",
     creditCardId: "all",
+    bankAccountId: "all",
     data: null,
+    globalData: null,
     matrix: null,
     expandedCat: null,
     expandedTotalCat: null,
@@ -205,6 +213,7 @@ export const state = {
     month: "all",
     accountType: "all",
     creditCardId: "all",
+    bankAccountId: "all",
     txType: "all",
     titular: "all",
     categoryId: "",

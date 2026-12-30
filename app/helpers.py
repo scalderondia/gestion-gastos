@@ -57,6 +57,58 @@ def _resolve_credit_card_id(
     return row["id"] if row else None
 
 
+def _resolve_bank_account_id(
+    conn,
+    explicit_account_id: int | None = None,
+    account_number: str | None = None,
+    bank_id: str | None = None,
+) -> int | None:
+    if explicit_account_id is not None:
+        row = conn.execute(
+            "SELECT id FROM bank_accounts WHERE id = ?",
+            (explicit_account_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Cuenta bancaria no encontrada.")
+        return row["id"]
+
+    clean_num = (account_number or "").strip()
+    if clean_num:
+        digits = "".join(ch for ch in clean_num if ch.isdigit())
+        row = conn.execute(
+            "SELECT id FROM bank_accounts WHERE TRIM(COALESCE(account_number, '')) = ? ORDER BY is_active DESC, id ASC LIMIT 1",
+            (clean_num,),
+        ).fetchone()
+        if row:
+            return row["id"]
+        if len(digits) >= 4:
+            last4 = digits[-4:]
+            row = conn.execute(
+                "SELECT id FROM bank_accounts WHERE last4 = ? ORDER BY is_active DESC, id ASC LIMIT 1",
+                (last4,),
+            ).fetchone()
+            if row:
+                return row["id"]
+
+    if bank_id:
+        bk_low = bank_id.strip().lower().replace("_", " ")
+        bank_rows = conn.execute(
+            "SELECT id, bank, name FROM bank_accounts WHERE is_active = TRUE ORDER BY id ASC"
+        ).fetchall()
+        matches = [
+            r["id"]
+            for r in bank_rows
+            if bk_low in (r["bank"] or "").lower() or bk_low in (r["name"] or "").lower()
+        ]
+        if len(matches) == 1:
+            return matches[0]
+
+    row = conn.execute(
+        "SELECT id FROM bank_accounts ORDER BY is_active DESC, id ASC LIMIT 1"
+    ).fetchone()
+    return row["id"] if row else None
+
+
 def _has_fixed_psicologo(conn) -> bool:
     return (
         conn.execute(

@@ -10,7 +10,7 @@ import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, safeColor, toas
 export async function loadDashboard() {
   syncSharedFilterButtons();
   const { signal, isCurrent, release } = beginRequest("dashboard");
-  const { month, monthMode, titular, accountType, creditCardId } = state.dash;
+  const { month, monthMode, titular, accountType, creditCardId, bankAccountId } = state.dash;
   const qs = new URLSearchParams({
     month: month || "latest",
     month_mode: monthMode,
@@ -18,14 +18,24 @@ export async function loadDashboard() {
     titular,
     account_type: accountType || "all",
   });
-  if (creditCardId && creditCardId !== "all") qs.set("credit_card_id", creditCardId);
+  if (bankAccountId && bankAccountId !== "all") qs.set("bank_account_id", bankAccountId);
+  const isCardFiltered = Boolean(creditCardId && creditCardId !== "all");
+  if (isCardFiltered) qs.set("credit_card_id", creditCardId);
+  const globalQs = new URLSearchParams({
+    month: month || "latest",
+    month_mode: monthMode,
+    amount_mode: "valor_cuota",
+    titular: "all",
+    account_type: "all",
+  });
   const nwQs = new URLSearchParams();
-  if (creditCardId && creditCardId !== "all") nwQs.set("credit_card_id", creditCardId);
+  if (bankAccountId && bankAccountId !== "all") nwQs.set("bank_account_id", bankAccountId);
   const nwUrl = nwQs.toString() ? `/api/analytics/net-worth?${nwQs}` : "/api/analytics/net-worth";
-  let data, nw;
+  let data, globalSummary, nw;
   try {
-    [data, nw] = await Promise.all([
+    [data, globalSummary, nw] = await Promise.all([
       api(`/api/analytics/summary?${qs}`, { signal }),
+      isCardFiltered ? api(`/api/analytics/summary?${globalQs}`, { signal }) : Promise.resolve(null),
       api(nwUrl, { signal }).catch((err) => {
         if (isAbortError(err)) throw err;
         return null;
@@ -39,12 +49,14 @@ export async function loadDashboard() {
   } finally {
     release();
   }
+  const globalData = isCardFiltered ? (globalSummary || data) : data;
   state.dash.data = data;
+  state.dash.globalData = globalData;
   if (nw) state.netWorth = nw;
 
-  const months = data.available_months || [];
+  const months = globalData.available_months || [];
   if (months.length === 0) {
-    syncMonthSelects([], null);
+    syncMonthSelects([], null, { currentMonth: data.current_month });
     document.getElementById("dashEmptyState").classList.remove("hidden");
     document.getElementById("dashContent").classList.add("hidden");
     updateUncategorizedBadge(0);
@@ -54,16 +66,25 @@ export async function loadDashboard() {
   document.getElementById("dashEmptyState").classList.add("hidden");
   document.getElementById("dashContent").classList.remove("hidden");
 
-  syncMonthSelects(months, data.selected_month, { preserveTxMonth: state.tab === "transactions" });
+  syncMonthSelects(months, globalData.selected_month, {
+    preserveTxMonth: state.tab === "transactions",
+    currentMonth: globalData.current_month ?? data.current_month,
+  });
   if (state.tab === "dashboard" && !state.openModal) {
     replaceHistoryState(null);
   }
 
-  updateUncategorizedBadge(data.kpis.total_uncategorized_count ?? data.kpis.uncategorized_count);
-  updatePendingReconciliationsBadge(data.kpis.pending_reconciliations_count || 0);
-  loadMonthClosing(data.selected_month, data.kpis, data.month_forecast);
-  renderKPIs(data.kpis);
-  renderCreditCardsBreakdown(data.credit_cards_breakdown || [], creditCardId, accountType);
+  updateUncategorizedBadge(globalData.kpis.total_uncategorized_count ?? globalData.kpis.uncategorized_count);
+  updatePendingReconciliationsBadge(globalData.kpis.pending_reconciliations_count || 0);
+  loadMonthClosing(globalData.selected_month, globalData.kpis, globalData.month_forecast, {
+    cards: globalData.credit_cards_breakdown || [],
+  });
+  renderKPIs(data.kpis, {
+    globalKpis: globalData.kpis,
+    globalForecast: globalData.month_forecast,
+  });
+  renderCreditCardsBreakdown(globalData.credit_cards_breakdown || [], creditCardId, accountType);
+  renderBankAccountsBreakdown(globalData.bank_accounts_breakdown || [], bankAccountId, accountType);
   renderBudgetBars(data.by_category);
   renderTotalSpentByCategory(data.by_category, data.kpis.own_spent);
   renderTopExpenses(data.top_expenses);
@@ -79,6 +100,8 @@ export async function loadDashboard() {
   document.getElementById("kpiGrid").style.order = "-1";
   const ccCard = document.getElementById("dashCreditCardsCard");
   if (ccCard) ccCard.style.order = "-1";
+  const baCard = document.getElementById("dashBankAccountsCard");
+  if (baCard) baCard.style.order = "-1";
   const healthCard = document.getElementById("monthHealthCard");
   if (healthCard) healthCard.style.order = "0";
 }
@@ -142,6 +165,59 @@ export function renderCreditCardsBreakdown(cards, selectedCardId, accountType) {
   });
 }
 
+export function renderBankAccountsBreakdown(accounts, selectedBankAccountId, accountType) {
+  const cardEl = document.getElementById("dashBankAccountsCard");
+  const gridEl = document.getElementById("dashBankAccountsGrid");
+  if (!cardEl || !gridEl) return;
+
+  const show = Array.isArray(accounts) && accounts.length > 1 && (accountType === "all" || accountType === "debit_checking");
+  if (!show) {
+    cardEl.classList.add("hidden");
+    gridEl.innerHTML = "";
+    return;
+  }
+
+  cardEl.classList.remove("hidden");
+  gridEl.innerHTML = accounts
+    .map((a) => {
+      const hasId = a.bank_account_id != null;
+      const isActive = hasId && String(a.bank_account_id) === String(selectedBankAccountId);
+      const color = safeColor(a.color, "#0f766e");
+      const titleLabel = a.last4 ? `${a.name} (#${a.last4})` : a.name;
+      const bal = Number(a.balance || 0);
+      return `
+        <div class="cc-breakdown-card${isActive ? " active" : ""}" style="--cc-color:${color}" ${hasId ? `data-ba-id="${a.bank_account_id}"` : ""}>
+          <div class="cc-breakdown-head">
+            <div class="cc-breakdown-title">
+              <span class="cc-dot" style="background:${color}"></span>
+              <div>
+                <div class="cc-name">${esc(titleLabel)}</div>
+                ${a.bank ? `<div class="cc-bank">${esc(a.bank)}</div>` : ""}
+              </div>
+            </div>
+          </div>
+          <div class="cc-breakdown-metrics">
+            <div><span>Saldo</span><strong>${fmtCLP(bal)}</strong></div>
+            <div><span>Gasto mes</span><strong>${fmtCLP(a.period_spent || 0)}</strong></div>
+            <div><span>Ingresos mes</span><strong>${fmtCLP(a.period_income || 0)}</strong></div>
+            <div><span>Último mov.</span><strong>${a.last_tx_date ? esc(a.last_tx_date) : "—"}</strong></div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  gridEl.querySelectorAll(".cc-breakdown-card[data-ba-id]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const id = el.dataset.baId;
+      state.dash.bankAccountId = String(state.dash.bankAccountId) === String(id) ? "all" : String(id);
+      syncSharedFilterButtons();
+      replaceHistoryState();
+      loadDashboard();
+    });
+  });
+}
+
 export function updateUncategorizedBadge(count) {
   const b = document.getElementById("uncategorizedBadge");
   if (count > 0) {
@@ -152,7 +228,30 @@ export function updateUncategorizedBadge(count) {
   }
 }
 
-export function renderKPIs(k) {
+export function resolveCardCupoBreakdown(nw, kpis, creditCardId) {
+  const used = Number(kpis?.cmr_credit_used || 0);
+  const isFiltered = Boolean(creditCardId && creditCardId !== "all");
+  if (!nw?.liabilities) {
+    return { ownCmrUsed: used, thirdDebt: 0 };
+  }
+  if (isFiltered) {
+    const byCard = nw.liabilities.by_card || [];
+    const match = byCard.find((c) => String(c.credit_card_id) === String(creditCardId));
+    if (match) {
+      return {
+        ownCmrUsed: Number(match.own_installments_debt || 0) + Number(match.current_cycle_1c || 0),
+        thirdDebt: Number(match.third_party_installments_debt || 0),
+      };
+    }
+    return { ownCmrUsed: used, thirdDebt: 0 };
+  }
+  return {
+    ownCmrUsed: Number(nw.liabilities.own_installments_debt || 0) + Number(nw.liabilities.cmr_current_1c || 0),
+    thirdDebt: Number(nw.liabilities.third_party_installments_debt || 0),
+  };
+}
+
+export function renderKPIs(k, opts = {}) {
   if (state.dash.accountType === "debit_checking") {
     const totalOut = k.debit_spent + k.transfers_total + k.payments_total;
     const netFlow = k.income_total - totalOut;
@@ -225,56 +324,76 @@ export function renderKPIs(k) {
     const arrow = dPct > 0 ? "↑" : dPct < 0 ? "↓" : "→";
     deltaBadgeHtml = `<span class="delta-badge ${dCls}" title="Total acumulado vs ${fmtCLP(k.prev_own_spent)} en ${fmtMonth(k.prev_month)}">${arrow} ${dPct > 0 ? "+" : ""}${dPct}% vs ${prevShort}</span>`;
   }
+  const ccId = state.dash.creditCardId;
+  const isCardFiltered = Boolean(ccId && ccId !== "all");
+  const allCards = state.creditCards || [];
+  const activeCards = allCards.filter((c) => Number(c.is_active) === 1);
+  const selectedCard = isCardFiltered
+    ? allCards.find((c) => String(c.id) === String(ccId))
+    : null;
+  const singleTargetCard = !selectedCard && activeCards.length === 1 ? activeCards[0] : null;
+  const targetCard = selectedCard || singleTargetCard;
+  const globalCards = state.dash.globalData?.credit_cards_breakdown || state.dash.data?.credit_cards_breakdown || [];
+  const isMultiCardAll = !selectedCard && (activeCards.length > 1 || globalCards.length > 1);
+
   const nw = state.netWorth || null;
   const limit = Number(k.cmr_credit_limit || 0);
   const used = Number(k.cmr_credit_used || 0);
-  const ownCmrUsed = nw
-    ? (nw.liabilities?.own_installments_debt || 0) + (nw.liabilities?.cmr_current_1c || 0)
-    : used;
-  const thirdDebt = nw?.liabilities?.third_party_installments_debt || 0;
+  const { ownCmrUsed, thirdDebt } = resolveCardCupoBreakdown(nw, k, ccId);
   const availCmr = limit > 0 ? limit - used : null;
   const pctCmr = limit > 0 ? Math.round((used / limit) * 100) : 0;
   const pctOwnCmr = limit > 0 ? Math.round((ownCmrUsed / limit) * 1000) / 10 : 0;
   const barColorCmr = pctCmr >= 90 ? "#e11d48" : pctCmr >= 70 ? "#f59e0b" : "#4f46e5";
+  const limitBtnLabel = isMultiCardAll
+    ? "Gestionar"
+    : (limit > 0 ? "Editar cupo" : "Configurar");
 
-  const mf = state.dash.data?.month_forecast || null;
+  const savK = isCardFiltered ? (opts.globalKpis || state.dash.globalData?.kpis || k) : k;
+  const mf = isCardFiltered
+    ? (opts.globalForecast ?? state.dash.globalData?.month_forecast ?? state.dash.data?.month_forecast ?? null)
+    : (state.dash.data?.month_forecast || null);
   const isCurMonth = Boolean(mf?.is_current_month);
-  const savRate = k.savings_rate_pct;
-  const netMonthCash = (k.income_total || 0) - (k.own_spent || 0);
-  const netSavFlow = k.net_savings_flow || 0;
+  const savRate = savK.savings_rate_pct;
+  const netMonthCash = (savK.income_total || 0) - (savK.own_spent || 0);
+  const netSavFlow = savK.net_savings_flow || 0;
   const savCardHtml = `
     <div class="kpi-card">
       <div class="kpi-label">
         <span>${isCurMonth ? "Ahorro Proyectado del Mes" : "Tasa de Ahorro Real"}</span>
         <span class="pill ${savRate == null ? "pill-info" : savRate >= 15 ? "pill-ok" : savRate >= 5 ? "pill-warn" : "pill-over"}" id="savRatePill">${savRate != null ? `${savRate}%` : "Sin ingresos"}</span>
       </div>
-      <div class="kpi-value" id="savCardValue" style="color:${netMonthCash >= 0 ? "#059669" : "#e11d48"}">${k.income_total > 0 ? `${netMonthCash >= 0 ? "+" : ""}${fmtCLP(netMonthCash)}` : "—"}</div>
+      <div class="kpi-value" id="savCardValue" style="color:${netMonthCash >= 0 ? "#059669" : "#e11d48"}">${savK.income_total > 0 ? `${netMonthCash >= 0 ? "+" : ""}${fmtCLP(netMonthCash)}` : "—"}</div>
       <div class="kpi-meta">
-        Ingresos: <strong>${fmtCLP(k.income_total || 0)}</strong>
+        Ingresos: <strong>${fmtCLP(savK.income_total || 0)}</strong>
         ${netSavFlow !== 0 ? ` · Apartado: <strong style="color:#0284c7">+${fmtCLP(netSavFlow)}</strong>` : ""}
         <div id="savProjectedLine" style="margin-top:3px;">${isCurMonth ? `<span style="color:#64748b;">Calculando proyección al cierre...</span>` : ""}</div>
-        ${(k.self_transfers_total || 0) > 0 ? `<div>Traspasos propios excluidos: ${fmtCLP(k.self_transfers_total)}</div>` : ""}
+        ${(savK.self_transfers_total || 0) > 0 ? `<div>Traspasos propios excluidos: ${fmtCLP(savK.self_transfers_total)}</div>` : ""}
       </div>
     </div>
   `;
 
-  const ccId = state.dash.creditCardId;
-  const allCards = state.creditCards || [];
-  const activeCards = allCards.filter((c) => Number(c.is_active) === 1);
-  const selectedCard = (ccId && ccId !== "all")
-    ? allCards.find((c) => String(c.id) === String(ccId))
-    : null;
-  const singleTargetCard = !selectedCard && activeCards.length === 1 ? activeCards[0] : null;
-  const targetCard = selectedCard || singleTargetCard;
-  const isMultiCardAll = !selectedCard && activeCards.length > 1;
-  const limitBtnLabel = isMultiCardAll
-    ? "Gestionar"
-    : (limit > 0 ? "Editar cupo" : "Configurar");
+  const cardBreakdownLabel = isMultiCardAll
+    ? "Tarjetas"
+    : (targetCard ? targetCard.name : "CMR");
+  const spendMetaParts = [];
+  if (selectedCard) {
+    spendMetaParts.push(`Propio: <strong>${fmtCLP(k.credit_spent || 0)}</strong>`);
+    if ((k.third_party_total || 0) > 0) spendMetaParts.push(`Terc.: <strong>${fmtCLP(k.third_party_total)}</strong>`);
+    if ((k.ignored_credit_total || 0) > 0) spendMetaParts.push(`Ignor.: <strong>${fmtCLP(k.ignored_credit_total)}</strong>`);
+    if ((k.early_payments_total || 0) > 0) spendMetaParts.push(`Antic.: <strong>−${fmtCLP(k.early_payments_total)}</strong>`);
+    if ((k.titular_spent || 0) > 0 || (k.adicional_spent || 0) > 0) {
+      spendMetaParts.push(`Titular: <strong>${fmtCLP(k.titular_spent || 0)}</strong> / Adicional: <strong>${fmtCLP(k.adicional_spent || 0)}</strong>`);
+    }
+  } else {
+    spendMetaParts.push(`Cuotas/Fijos/Otros: <strong>${fmtCLP(otherOwnSpent)}</strong>`);
+    spendMetaParts.push(`${esc(cardBreakdownLabel)}: <strong>${fmtCLP(k.credit_spent)}</strong>`);
+    if (k.debit_spent > 0) spendMetaParts.push(`Déb.: <strong>${fmtCLP(k.debit_spent)}</strong>`);
+  }
 
   document.getElementById("kpiGrid").innerHTML = `
     <div class="kpi-card">
       <div class="kpi-label">
-        <span>Gasto Propio del Período</span>
+        <span>${selectedCard ? `Gasto ${esc(selectedCard.name)}` : "Gasto Propio del Período"}</span>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
           ${deltaBadgeHtml}
           ${k.total_budget > 0 ? `<span class="pill ${pct > 100 ? "pill-over" : pct >= 85 ? "pill-warn" : "pill-ok"}" title="Variables del mes (${fmtCLP(budgetedSpent)}) vs presupuesto (${fmtCLP(k.total_budget)})">${pct}% pres.</span>` : ""}
@@ -288,7 +407,7 @@ export function renderKPIs(k) {
         ${k.total_budget > 0
           ? `Variables: <strong>${fmtCLP(budgetedSpent)}</strong> / ${fmtCLP(k.total_budget)} · ${diff >= 0 ? `Quedan <strong>${fmtCLP(diff)}</strong>` : `Excedido <strong style="color:#e11d48">${fmtCLP(Math.abs(diff))}</strong>`}`
           : `Sin presupuesto variable configurado`}
-        <br>Cuotas/Fijos/Otros: <strong>${fmtCLP(otherOwnSpent)}</strong> · CMR: <strong>${fmtCLP(k.credit_spent)}</strong>${k.debit_spent > 0 ? ` · Déb.: <strong>${fmtCLP(k.debit_spent)}</strong>` : ""}
+        <br>${spendMetaParts.join(" · ")}
       </div>
     </div>
 
@@ -296,12 +415,7 @@ export function renderKPIs(k) {
 
     <div class="kpi-card">
       <div class="kpi-label">
-        <span>${(() => {
-          if (selectedCard) return `Cupo ${esc(selectedCard.name)}`;
-          return (state.dash.data?.credit_cards_breakdown || []).length > 1 || activeCards.length > 1
-            ? "Cupo Tarjetas de Crédito"
-            : "Cupo Tarjeta CMR";
-        })()}</span>
+        <span>${selectedCard ? `Cupo ${esc(selectedCard.name)}` : (isMultiCardAll ? "Cupo Tarjetas de Crédito" : `Cupo ${esc(targetCard ? targetCard.name : "Tarjeta CMR")}`)}</span>
         <button type="button" class="btn btn-secondary btn-sm btn-quick-inline" id="editCmrLimitInlineBtn">${limitBtnLabel}</button>
       </div>
       <div class="kpi-value" style="color:${availCmr !== null && availCmr < 0 ? "#e11d48" : "#4f46e5"}">${limit > 0 ? fmtCLP(availCmr) : fmtCLP(used)}</div>

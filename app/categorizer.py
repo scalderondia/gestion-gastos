@@ -192,8 +192,8 @@ def match_transaction(
             rule_id=None,
         )
 
-    # Respaldo automático si es un abono o pago de tarjeta negativo
-    if "PAGO TARJETA" in desc_raw_up or valor_cuota < 0:
+    # Respaldo automático solo si explícitamente indica pago de tarjeta
+    if "PAGO TARJETA" in desc_raw_up:
         return MatchResult(
             tx_type="pago_tarjeta",
             category_id=None,

@@ -13,8 +13,13 @@ from fastapi.responses import StreamingResponse
 from app.auth import require_auth
 from app.categorizer import apply_rules_to_existing, validate_regex_pattern
 from app.db_runtime import get_tenant_user_id, runtime_conn
-from app.helpers import _has_fixed_psicologo, _resolve_credit_card_id, ensure_month_pending_items_seeded
-from app.utils import clean_description, make_dedup_key, sanitize_csv_cell
+from app.helpers import (
+    _has_fixed_psicologo,
+    _resolve_bank_account_id,
+    _resolve_credit_card_id,
+    ensure_month_pending_items_seeded,
+)
+from app.utils import clean_description, make_debit_dedup_key, make_dedup_key, sanitize_csv_cell
 from app.projections import add_months, resolve_billing_cycle, resolve_salary_billing_cycle
 from app.reconciliation import cleanup_reconciliations_for_deleted_txs, reconcile_transactions
 from app.schemas import (
@@ -145,6 +150,7 @@ def list_transactions(
     month_mode: Literal["billing_cycle", "purchase_month"] = "billing_cycle",
     account_type: AccountFilter = "all",
     credit_card_id: int | None = None,
+    bank_account_id: int | None = None,
     tx_type: Literal[
         "all",
         "gasto",
@@ -197,6 +203,9 @@ def list_transactions(
     if credit_card_id is not None:
         clauses.append("t.credit_card_id = ?")
         params.append(credit_card_id)
+    if bank_account_id is not None:
+        clauses.append("t.bank_account_id = ?")
+        params.append(bank_account_id)
     if tx_type != "all":
         clauses.append("t.tx_type = ?")
         params.append(tx_type)
@@ -240,11 +249,15 @@ def list_transactions(
                 cc.name AS credit_card_name,
                 cc.color AS credit_card_color,
                 cc.last4 AS credit_card_last4,
+                ba.name AS bank_account_name,
+                ba.color AS bank_account_color,
+                ba.last4 AS bank_account_last4,
                 COALESCE(sg.split_group_count, 0) AS split_group_count
             FROM transactions t
             LEFT JOIN categories c ON c.id = t.category_id
             LEFT JOIN subcategories s ON s.id = t.subcategory_id
             LEFT JOIN credit_cards cc ON cc.id = t.credit_card_id
+            LEFT JOIN bank_accounts ba ON ba.id = t.bank_account_id
             LEFT JOIN (
                 SELECT parent_tx_id, COUNT(*) AS split_group_count
                 FROM transactions
@@ -723,6 +736,13 @@ def create_manual_transaction(
         else:
             resolved_card_id = None
 
+        if payload.account_type == "debit_checking":
+            resolved_ba_id = _resolve_bank_account_id(conn, explicit_account_id=payload.bank_account_id)
+        elif payload.bank_account_id is not None:
+            resolved_ba_id = _resolve_bank_account_id(conn, explicit_account_id=payload.bank_account_id)
+        else:
+            resolved_ba_id = None
+
         if payload.billing_cycle:
             billing_cycle = payload.billing_cycle
         else:
@@ -742,37 +762,57 @@ def create_manual_transaction(
                 payload.purchase_date, desc_clean, payload.tx_type, is_income_val, base_cycle
             )
 
-        existing_cnt = conn.execute(
-            """
-            SELECT COUNT(*) FROM transactions
-            WHERE purchase_date = ? AND UPPER(description_raw) = UPPER(?) AND monto = ?
-            """,
-            (payload.purchase_date, desc_raw, monto_val),
-        ).fetchone()[0]
-        occ = existing_cnt + 1
-        dedup_key = make_dedup_key(
-            payload.purchase_date,
-            desc_raw,
-            payload.titular_adicional,
-            monto_val,
-            valor_cuota,
-            occ,
-            credit_card_id=resolved_card_id,
-        )
+        if payload.account_type == "debit_checking":
+            existing_cnt = conn.execute(
+                f"""
+                SELECT COUNT(*) FROM transactions
+                WHERE purchase_date = ? AND UPPER(description_raw) = UPPER(?) AND ABS(monto) = ABS(?)
+                  AND {conn.null_safe_eq_sql("bank_account_id")}
+                """,
+                (payload.purchase_date, desc_raw, monto_val, resolved_ba_id),
+            ).fetchone()[0]
+            occ = existing_cnt + 1
+            dedup_key = make_debit_dedup_key(
+                payload.purchase_date,
+                desc_raw,
+                monto_val,
+                1 if is_income_val else 0,
+                occ,
+                bank_account_id=resolved_ba_id,
+            )
+        else:
+            existing_cnt = conn.execute(
+                """
+                SELECT COUNT(*) FROM transactions
+                WHERE purchase_date = ? AND UPPER(description_raw) = UPPER(?) AND monto = ?
+                """,
+                (payload.purchase_date, desc_raw, monto_val),
+            ).fetchone()[0]
+            occ = existing_cnt + 1
+            dedup_key = make_dedup_key(
+                payload.purchase_date,
+                desc_raw,
+                payload.titular_adicional,
+                monto_val,
+                valor_cuota,
+                occ,
+                credit_card_id=resolved_card_id,
+            )
         cat_by = "manual" if (category_id or payload.tx_type != "gasto") else "uncategorized"
         tx_id = conn.insert_returning_id(
             """
             INSERT INTO transactions (
-                dedup_key, occurrence_index, account_type, credit_card_id, purchase_date, purchase_month, billing_cycle,
+                dedup_key, occurrence_index, account_type, credit_card_id, bank_account_id, purchase_date, purchase_month, billing_cycle,
                 description_raw, description_clean, titular_adicional, monto, is_income, cuotas_pendientes,
                 valor_cuota, tx_type, category_id, subcategory_id, third_party_name, notes, categorized_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 dedup_key,
                 occ,
                 payload.account_type,
                 resolved_card_id,
+                resolved_ba_id,
                 payload.purchase_date,
                 purchase_month,
                 billing_cycle,
@@ -828,11 +868,13 @@ def _fetch_split_bundle(conn, parent_id: int) -> dict:
         """
         SELECT t.*, c.name AS category_name, c.color AS category_color, s.name AS subcategory_name,
                cc.name AS credit_card_name, cc.color AS credit_card_color, cc.last4 AS credit_card_last4,
+               ba.name AS bank_account_name, ba.color AS bank_account_color, ba.last4 AS bank_account_last4,
                0 AS split_group_count
         FROM transactions t
         LEFT JOIN categories c ON c.id = t.category_id
         LEFT JOIN subcategories s ON s.id = t.subcategory_id
         LEFT JOIN credit_cards cc ON cc.id = t.credit_card_id
+        LEFT JOIN bank_accounts ba ON ba.id = t.bank_account_id
         WHERE t.id = ?
         """,
         (parent_id,),
@@ -840,11 +882,13 @@ def _fetch_split_bundle(conn, parent_id: int) -> dict:
     child_rows = conn.execute(
         """
         SELECT t.*, c.name AS category_name, c.color AS category_color, s.name AS subcategory_name,
-               cc.name AS credit_card_name, cc.color AS credit_card_color, cc.last4 AS credit_card_last4
+               cc.name AS credit_card_name, cc.color AS credit_card_color, cc.last4 AS credit_card_last4,
+               ba.name AS bank_account_name, ba.color AS bank_account_color, ba.last4 AS bank_account_last4
         FROM transactions t
         LEFT JOIN categories c ON c.id = t.category_id
         LEFT JOIN subcategories s ON s.id = t.subcategory_id
         LEFT JOIN credit_cards cc ON cc.id = t.credit_card_id
+        LEFT JOIN bank_accounts ba ON ba.id = t.bank_account_id
         WHERE t.parent_tx_id = ?
         ORDER BY t.id ASC
         """,
@@ -968,18 +1012,19 @@ def split_transaction(
             conn.execute(
                 """
                 INSERT INTO transactions (
-                    dedup_key, occurrence_index, account_type, credit_card_id, purchase_date,
+                    dedup_key, occurrence_index, account_type, credit_card_id, bank_account_id, purchase_date,
                     purchase_month, billing_cycle, description_raw, description_clean,
                     titular_adicional, monto, saldo, is_income, cuotas_pendientes, valor_cuota,
                     tx_type, category_id, subcategory_id, third_party_name, notes,
                     exclude_from_summary, categorized_by, upload_id, parent_tx_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     dedup_key,
                     idx,
                     row["account_type"],
                     row["credit_card_id"],
+                    row["bank_account_id"] if "bank_account_id" in row.keys() else None,
                     row["purchase_date"],
                     row["purchase_month"],
                     row["billing_cycle"],
@@ -1047,6 +1092,7 @@ def export_transactions_csv(
     month: str | None = None,
     month_mode: Literal["billing_cycle", "purchase_month"] = "billing_cycle",
     account_type: AccountFilter = "all",
+    bank_account_id: int | None = None,
     tx_type: str = "all",
     titular: str = "all",
     category_id: str | None = None,
@@ -1067,6 +1113,9 @@ def export_transactions_csv(
     if account_type != "all":
         where.append("t.account_type = ?")
         params.append(account_type)
+    if bank_account_id is not None:
+        where.append("t.bank_account_id = ?")
+        params.append(bank_account_id)
     if tx_type and tx_type != "all":
         where.append("t.tx_type = ?")
         params.append(tx_type)

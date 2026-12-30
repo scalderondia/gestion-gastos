@@ -8,6 +8,8 @@ from app.auth import require_auth
 from app.db_runtime import DBIntegrityError, get_tenant_user_id, runtime_conn
 from app.helpers import _read_settings, _read_workspace, _upsert_setting
 from app.schemas import (
+    BankAccountCreate,
+    BankAccountUpdate,
     CreditCardCreate,
     CreditCardUpdate,
     FixedExpenseCreate,
@@ -125,6 +127,91 @@ def delete_credit_card(card_id: int, tenant_id: str | None = Depends(get_tenant_
             raise HTTPException(status_code=404, detail="Tarjeta de crédito no encontrada.")
         conn.execute("DELETE FROM credit_cards WHERE id = ?", (card_id,))
     return {"status": "success", "deleted_id": card_id}
+
+
+@router.get("/api/bank-accounts")
+def list_bank_accounts(
+    active_only: bool = Query(default=False),
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    with runtime_conn(tenant_id) as conn:
+        if active_only:
+            rows = conn.execute(
+                "SELECT * FROM bank_accounts WHERE is_active = TRUE ORDER BY id ASC"
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM bank_accounts ORDER BY id ASC").fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/api/bank-accounts", status_code=201)
+def create_bank_account(payload: BankAccountCreate, tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
+        try:
+            ba_id = conn.insert_returning_id(
+                """
+                INSERT INTO bank_accounts (name, bank, account_type, account_number, last4, initial_balance, color, is_active)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    payload.name.strip(),
+                    payload.bank.strip(),
+                    payload.account_type,
+                    payload.account_number,
+                    payload.last4,
+                    payload.initial_balance,
+                    payload.color,
+                    bool(payload.is_active),
+                ),
+            )
+        except DBIntegrityError as exc:
+            raise HTTPException(status_code=400, detail="Ya existe una cuenta bancaria con ese nombre.") from exc
+        row = conn.execute("SELECT * FROM bank_accounts WHERE id = ?", (ba_id,)).fetchone()
+    return dict(row)
+
+
+@router.patch("/api/bank-accounts/{account_id}")
+@router.put("/api/bank-accounts/{account_id}")
+def update_bank_account(
+    account_id: int,
+    payload: BankAccountUpdate,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    updates = payload.model_dump(exclude_unset=True)
+    with runtime_conn(tenant_id) as conn:
+        existing = conn.execute("SELECT * FROM bank_accounts WHERE id = ?", (account_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Cuenta bancaria no encontrada.")
+        if updates:
+            fields: list[str] = []
+            vals: list = []
+            for key, val in updates.items():
+                if key in ("name", "bank") and isinstance(val, str):
+                    val = val.strip()
+                elif key == "is_active" and val is not None:
+                    val = bool(val)
+                fields.append(f"{key} = ?")
+                vals.append(val)
+            vals.append(account_id)
+            try:
+                conn.execute(
+                    f"UPDATE bank_accounts SET {', '.join(fields)} WHERE id = ?",
+                    vals,
+                )
+            except DBIntegrityError as exc:
+                raise HTTPException(status_code=400, detail="Ya existe una cuenta bancaria con ese nombre.") from exc
+        row = conn.execute("SELECT * FROM bank_accounts WHERE id = ?", (account_id,)).fetchone()
+    return dict(row)
+
+
+@router.delete("/api/bank-accounts/{account_id}")
+def delete_bank_account(account_id: int, tenant_id: str | None = Depends(get_tenant_user_id)):
+    with runtime_conn(tenant_id) as conn:
+        existing = conn.execute("SELECT id FROM bank_accounts WHERE id = ?", (account_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Cuenta bancaria no encontrada.")
+        conn.execute("DELETE FROM bank_accounts WHERE id = ?", (account_id,))
+    return {"status": "success", "deleted_id": account_id}
 
 
 @router.get("/api/fixed-expenses")
@@ -300,13 +387,47 @@ def complete_onboarding(
             card_row = conn.execute("SELECT * FROM credit_cards WHERE id = ?", (target_id,)).fetchone()
             initial_account = {"account_type": "credit_card", **dict(card_row)}
         elif acc.account_type == "debit_checking":
-            bank_name = (acc.bank or "").strip()
+            bank_name = (acc.bank or "").strip() or "Falabella"
+            acc_name = (acc.name or "").strip() or "Cuenta Corriente Principal"
             _upsert_setting(conn, "primary_bank", bank_name)
             _upsert_setting(conn, "initial_balance_debit", str(acc.initial_balance))
+            bas = conn.execute("SELECT * FROM bank_accounts ORDER BY id ASC").fetchall()
+            if len(bas) == 1 and bas[0]["name"] == "Cuenta Corriente Principal":
+                ba_id = bas[0]["id"]
+                has_ba_tx = conn.execute("SELECT 1 FROM transactions WHERE bank_account_id = ? LIMIT 1", (ba_id,)).fetchone() is not None
+                has_ba_up = conn.execute("SELECT 1 FROM uploads WHERE bank_account_id = ? LIMIT 1", (ba_id,)).fetchone() is not None
+                if not has_ba_tx and not has_ba_up:
+                    conn.execute(
+                        """
+                        UPDATE bank_accounts
+                        SET name = ?, bank = ?, last4 = ?, initial_balance = ?, color = ?, is_active = TRUE
+                        WHERE id = ?
+                        """,
+                        (acc_name, bank_name, acc.last4, acc.initial_balance, acc.color, ba_id),
+                    )
+                    target_ba_id = ba_id
+                else:
+                    target_ba_id = None
+            else:
+                target_ba_id = None
+            if target_ba_id is None:
+                try:
+                    target_ba_id = conn.insert_returning_id(
+                        """
+                        INSERT INTO bank_accounts (name, bank, account_type, last4, initial_balance, color, is_active)
+                        VALUES (?, ?, 'checking', ?, ?, ?, TRUE)
+                        """,
+                        (acc_name, bank_name, acc.last4, acc.initial_balance, acc.color),
+                    )
+                except DBIntegrityError:
+                    existing_ba = conn.execute("SELECT id FROM bank_accounts WHERE name = ?", (acc_name,)).fetchone()
+                    target_ba_id = existing_ba["id"] if existing_ba else None
+            ba_row = conn.execute("SELECT * FROM bank_accounts WHERE id = ?", (target_ba_id,)).fetchone() if target_ba_id else None
             initial_account = {
                 "account_type": "debit_checking",
                 "bank": bank_name,
                 "initial_balance": acc.initial_balance,
+                **({"id": ba_row["id"], "name": ba_row["name"]} if ba_row else {}),
             }
         elif acc.account_type == "mercado_pago":
             _upsert_setting(conn, "initial_balance_mercado_pago", str(acc.initial_balance))

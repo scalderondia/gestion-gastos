@@ -344,6 +344,79 @@ def test_refunds_and_early_payments_affect_summary_and_credit_used(client: TestC
         assert kpis["cmr_credit_used"] == 21039
 
 
+def test_credit_card_negative_without_keyword_is_refund_gasto(client: TestClient):
+    """Negative TC amount without payment/refund keywords must be gasto, not pago_tarjeta."""
+    lines = [
+        "Detalle de Movimientos",
+        "Tarjeta CMR",
+        "Número de tarjeta ******0000",
+        "Periodo de Facturación 30/10/2026 al 29/11/2026",
+        "FECHA DESCRIPCIÓN TITULAR/ADICIONAL MONTO CUOTAS PENDIENTES VALOR CUOTA",
+        "10/11/2026 AMAZON MARKETPLACE Titular $20.000 0 $20.000",
+        "12/11/2026 AMAZON MARKETPLACE Titular $15.000 0 -$15.000",
+        "15/11/2026 PAGO TARJETA CMR Titular $20.000 0 -$20.000",
+    ]
+    stmt = parse_falabella_lines(lines)
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=stmt):
+        res = client.post("/api/uploads/pdf", files={"file": ("nov_refund.pdf", b"%PDF-1.4", "application/pdf")})
+    assert res.status_code == 200
+
+    txs = client.get("/api/transactions?month=2026-11").json()["items"]
+    refund = next(t for t in txs if "AMAZON" in t["description_raw"] and t["valor_cuota"] < 0)
+    pay = next(t for t in txs if "PAGO TARJETA CMR" in t["description_raw"])
+
+    assert refund["tx_type"] == "gasto"
+    assert refund["categorized_by"] == "uncategorized"
+    assert pay["tx_type"] == "pago_tarjeta"
+
+    summary = client.get("/api/analytics/summary?month=2026-11&amount_mode=valor_cuota").json()
+    assert summary["kpis"]["own_spent"] == 5000
+    assert summary["kpis"]["payments_total"] == 20000
+
+
+def test_inactive_card_stale_cycle_excluded_from_current_1c(client: TestClient):
+    """A card with only an older billing cycle must not carry stale 1c debt into reference_cycle."""
+    from app.db import get_conn
+    from app.projections import build_installment_projections
+
+    with get_conn() as conn:
+        c1 = conn.execute(
+            "INSERT INTO credit_cards (name, bank, last4, credit_limit, is_active) VALUES (?, ?, ?, ?, ?)",
+            ("Active Card", "Falabella", "1111", 1000000, 1),
+        ).lastrowid
+        c2 = conn.execute(
+            "INSERT INTO credit_cards (name, bank, last4, credit_limit, is_active) VALUES (?, ?, ?, ?, ?)",
+            ("Old Card", "Falabella", "2222", 500000, 0),
+        ).lastrowid
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, purchase_date, purchase_month, billing_cycle, account_type, tx_type,
+                description_raw, description_clean, monto, cuotas_pendientes, valor_cuota,
+                credit_card_id, categorized_by
+            ) VALUES ('hash_old_c2', ?, ?, ?, 'credit_cmr', 'gasto', 'Compra vieja', 'Compra vieja', 40000, 0, 40000, ?, 'uncategorized')
+            """,
+            ("2026-06-05", "2026-06", "2026-06", c2),
+        )
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, purchase_date, purchase_month, billing_cycle, account_type, tx_type,
+                description_raw, description_clean, monto, cuotas_pendientes, valor_cuota,
+                credit_card_id, categorized_by
+            ) VALUES ('hash_cur_c1', ?, ?, ?, 'credit_cmr', 'gasto', 'Compra actual', 'Compra actual', 15000, 0, 15000, ?, 'uncategorized')
+            """,
+            ("2026-11-05", "2026-11", "2026-11", c1),
+        )
+        proj_after = build_installment_projections(conn, reference_cycle="2026-12", months_ahead=3, scenario="plan")
+        proj_before = build_installment_projections(conn, reference_cycle="2026-10", months_ahead=3, scenario="plan")
+
+    for proj in (proj_after, proj_before):
+        by_card = {c["credit_card_id"]: c for c in proj["by_card"]}
+        assert by_card[c1]["current_cycle_1c"] == 15000
+        assert c2 not in by_card or by_card[c2]["current_cycle_1c"] == 0
+
+
 def test_amount_range_rules_split_same_merchant(client: TestClient):
     cats = {c["name"]: c for c in client.get("/api/categories").json()}
     auto_cat = cats["Auto"]
@@ -1122,7 +1195,7 @@ def test_audit_regression_fixes_dedup_networth_filters_and_rules(client: TestCli
     assert sum_next["kpis"]["projected_cmr_third_party"] == 100000
     assert sum_next["kpis"]["projected_cmr_total"] == 258421
 
-    # Al cargar un movimiento real CMR en ese mes futuro, projected_cmr_total pasa a 0
+    # Al cargar un movimiento manual 1-cuota CMR en ese mes futuro, las cuotas proyectadas se conservan
     client.post(
         "/api/transactions/manual",
         json={
@@ -1137,7 +1210,64 @@ def test_audit_regression_fixes_dedup_networth_filters_and_rules(client: TestCli
     )
     sum_next_real = client.get(f"/api/analytics/summary?month={next_ym}").json()
     assert sum_next_real["kpis"]["credit_spent"] == 12000
-    assert sum_next_real["kpis"]["projected_cmr_total"] == 0
+    assert sum_next_real["kpis"]["projected_cmr_own"] == 158421
+    assert sum_next_real["kpis"]["projected_cmr_third_party"] == 100000
+    assert sum_next_real["kpis"]["projected_cmr_total"] == 258421
+
+    # Al cargar un movimiento manual en cuotas en ese mes futuro, entra en credit_spent y NO se duplica en projected_cmr_total
+    client.post(
+        "/api/transactions/manual",
+        json={
+            "account_type": "credit_cmr",
+            "purchase_date": f"{next_ym}-02",
+            "billing_cycle": next_ym,
+            "description": "COMPRA CUOTAS FUTURO",
+            "monto": 90000,
+            "cuotas_pendientes": 3,
+            "valor_cuota": 30000,
+            "tx_type": "gasto",
+            "category_id": otros_id,
+        },
+    )
+    sum_next_inst = client.get(f"/api/analytics/summary?month={next_ym}").json()
+    assert sum_next_inst["kpis"]["credit_spent"] == 42000
+    assert sum_next_inst["kpis"]["projected_cmr_own"] == 158421
+    assert sum_next_inst["kpis"]["projected_cmr_third_party"] == 100000
+    assert sum_next_inst["kpis"]["projected_cmr_total"] == 258421
+
+    # Al subir el PDF real de estado de cuenta CMR para ese mes futuro, projected_cmr_total pasa a 0
+    from app.parsers.base import ParsedStatement, ParsedTransaction
+
+    cmr_next_stmt = ParsedStatement(
+        statement_date=f"{next_ym}-20",
+        next_billing_date=None,
+        next_due_date=None,
+        billing_cycle=next_ym,
+        card_last4=None,
+        transactions=[
+            ParsedTransaction(
+                purchase_date=f"{next_ym}-05",
+                purchase_month=next_ym,
+                billing_cycle=next_ym,
+                description_raw="SUPERMERCADO ESTADO CUENTA",
+                description_clean="SUPERMERCADO ESTADO CUENTA",
+                titular_adicional="Titular",
+                monto=50000,
+                cuotas_pendientes=0,
+                valor_cuota=50000,
+                occurrence_index=1,
+                dedup_key="cmr_next_stmt_1",
+            )
+        ],
+    )
+    with patch("app.routers.uploads.parse_falabella_pdf", return_value=cmr_next_stmt):
+        up_cmr_res = client.post(
+            "/api/uploads/pdf",
+            files={"file": ("cmr_next.pdf", b"%PDF-1.4", "application/pdf")},
+        )
+    assert up_cmr_res.status_code == 200
+    sum_next_uploaded = client.get(f"/api/analytics/summary?month={next_ym}").json()
+    assert sum_next_uploaded["kpis"]["projected_cmr_total"] == 0
 
     # Verificar arrastre de pendientes abiertos de meses anteriores al mes actual (cur_ym)
     with get_conn() as conn:
