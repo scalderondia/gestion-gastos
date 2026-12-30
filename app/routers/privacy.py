@@ -11,6 +11,7 @@ from app.auth import (
     verify_csrf,
     verify_password,
 )
+from app.billing import BillingPurgeError
 from app.db import get_conn
 from app.pg import is_postgres_enabled, pg_conn
 from app.privacy import build_user_export_zip, purge_account
@@ -92,6 +93,12 @@ def purge_privacy_account(
     if user is not None:
         _verify_user_password(user, body.password)
 
-    result = purge_account(user)
+    try:
+        result = purge_account(user)
+    except BillingPurgeError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="No se pudo cancelar tu suscripción activa en Stripe. Intenta nuevamente antes de eliminar tu cuenta.",
+        ) from exc
     clear_auth_cookies(response)
     return AccountPurgeResponse(**result)

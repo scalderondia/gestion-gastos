@@ -325,6 +325,9 @@ class AccountPurgeResponse(BaseModel):
     backend: Literal["sqlite", "postgres"]
     deleted_counts: dict[str, int]
     backups_removed: int = 0
+    stripe_subscriptions_canceled: int = 0
+    r2_objects_deleted: int = 0
+    r2_objects_failed: int = 0
 
 
 WorkspaceType = Literal["personal", "household", "business"]

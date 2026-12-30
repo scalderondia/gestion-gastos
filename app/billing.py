@@ -123,6 +123,44 @@ def get_stripe_client() -> stripe.StripeClient:
     return stripe.StripeClient(api_key=get_stripe_secret_key())
 
 
+class BillingPurgeError(RuntimeError):
+    """Raised when canceling active Stripe subscriptions fails during account purge."""
+
+
+def cancel_subscriptions_for_purge(
+    subscription_ids: list[str],
+    *,
+    user_id: str,
+    client: stripe.StripeClient | None = None,
+) -> int:
+    """Cancel active Stripe subscriptions idempotently before purging an account."""
+    unique_ids = list(dict.fromkeys(s.strip() for s in subscription_ids if s and s.strip()))
+    if not unique_ids or not is_billing_enabled():
+        return 0
+
+    stripe_client = client or get_stripe_client()
+    canceled_count = 0
+    for sub_id in unique_ids:
+        try:
+            stripe_client.subscriptions.cancel(
+                sub_id,
+                options={"idempotency_key": f"purge_cancel_sub:{user_id}:{sub_id}"},
+            )
+            canceled_count += 1
+        except stripe.InvalidRequestError as exc:
+            msg = str(exc).lower()
+            if getattr(exc, "code", None) == "resource_missing" or "no such subscription" in msg or "already canceled" in msg:
+                logger.info("stripe_subscription_already_absent sub_id=%s", sub_id)
+                continue
+            logger.warning("stripe_purge_cancel_invalid_request sub_id=%s err=%s", sub_id, exc)
+            raise BillingPurgeError(f"Error al cancelar suscripción {sub_id} en Stripe") from exc
+        except stripe.StripeError as exc:
+            logger.warning("stripe_purge_cancel_failed sub_id=%s err=%s", sub_id, exc)
+            raise BillingPurgeError(f"Error al cancelar suscripción {sub_id} en Stripe") from exc
+
+    return canceled_count
+
+
 def _ts_to_iso(value: Any) -> str | None:
     if value is None or value == "":
         return None
