@@ -15,17 +15,14 @@ export async function loadProjections() {
     titular,
     scenario,
   });
-  const nwQs = new URLSearchParams();
   if (creditCardId && creditCardId !== "all") {
     projQs.set("credit_card_id", creditCardId);
-    nwQs.set("credit_card_id", creditCardId);
   }
-  const nwUrl = nwQs.toString() ? `/api/analytics/net-worth?${nwQs}` : "/api/analytics/net-worth";
   let data, nw, nwHistory;
   try {
     [data, nw, nwHistory] = await Promise.all([
       api(`/api/projections?${projQs}`, { signal }),
-      api(nwUrl, { signal }),
+      api("/api/analytics/net-worth", { signal }),
       api("/api/analytics/net-worth/history?limit=24", { signal }).catch(() => null),
     ]);
     if (!isCurrent()) return;

@@ -909,3 +909,50 @@ def test_future_month_projection_excludes_only_uploaded_card(client: TestClient)
     assert sum_card_b["kpis"]["projected_cmr_total"] == 50000
 
 
+def test_global_summary_and_net_worth_invariant_with_card_filter(client: TestClient):
+    card_a, card_b = _setup_two_cards(client)
+    cats = {c["name"]: c["id"] for c in client.get("/api/categories").json()}
+    food_id = cats["Alimentación"]
+    client.patch(f"/api/categories/{food_id}", json={"monthly_budget": 300000})
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, account_type, credit_card_id, purchase_date, purchase_month,
+                billing_cycle, description_raw, description_clean, titular_adicional,
+                monto, saldo, cuotas_pendientes, valor_cuota, tx_type, category_id
+            ) VALUES
+            ('iso_deb', 'debit_checking', NULL, '2026-11-05', '2026-11', '2026-11', 'SALDO DEB', 'SALDO DEB', 'Titular', 1000, 1000000, 0, 1000, 'otro', NULL),
+            ('iso_a1', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'SUPER A', 'SUPER A', 'Titular', 200000, NULL, 0, 200000, 'gasto', ?),
+            ('iso_b_tit', 'credit_cmr', ?, '2026-11-11', '2026-11', '2026-11', 'SUPER B', 'SUPER B', 'Titular', 80000, NULL, 0, 80000, 'gasto', ?),
+            ('iso_b_adi', 'credit_cmr', ?, '2026-11-12', '2026-11', '2026-11', 'CAFE B', 'CAFE B', 'Adicional', 20000, NULL, 0, 20000, 'gasto', ?),
+            ('iso_b_3rd', 'credit_cmr', ?, '2026-11-13', '2026-11', '2026-11', 'TERCERO B', 'TERCERO B', 'Titular', 50000, NULL, 0, 50000, 'tercero', NULL),
+            ('iso_b_ign', 'credit_cmr', ?, '2026-11-14', '2026-11', '2026-11', 'IGNORADO B', 'IGNORADO B', 'Titular', 15000, NULL, 0, 15000, 'ignorar', NULL)
+            """,
+            (card_a, food_id, card_b, food_id, card_b, food_id, card_b, card_b),
+        )
+
+    global_sum = client.get("/api/analytics/summary?month=2026-11").json()
+    assert global_sum["kpis"]["credit_spent"] == 300000
+    assert len(global_sum["credit_cards_breakdown"]) == 2
+    if global_sum.get("month_forecast"):
+        assert global_sum["month_forecast"]["spent_total"] == 300000
+
+    card_b_sum = client.get(f"/api/analytics/summary?month=2026-11&credit_card_id={card_b}").json()
+    assert card_b_sum["kpis"]["credit_spent"] == 100000
+    assert card_b_sum["kpis"]["titular_spent"] == 80000
+    assert card_b_sum["kpis"]["adicional_spent"] == 20000
+    assert card_b_sum["kpis"]["third_party_total"] == 50000
+    assert card_b_sum["kpis"]["ignored_credit_total"] == 15000
+    assert card_b_sum["kpis"]["cmr_credit_used"] == 150000
+    assert sum(c["spent"] for c in card_b_sum["by_category"]) == 100000
+    assert {e["description"] for e in card_b_sum["top_expenses"]} == {"SUPER B", "CAFE B"}
+
+    nw_global = client.get("/api/analytics/net-worth").json()
+    by_card = {c["credit_card_id"]: c for c in nw_global["liabilities"]["by_card"]}
+    assert card_a in by_card and card_b in by_card
+    assert by_card[card_a]["current_cycle_1c"] == 200000
+    assert by_card[card_b]["current_cycle_1c"] == 100000
+
+

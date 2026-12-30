@@ -278,7 +278,21 @@ export function renderMonthForecastBand(month, closingBalance, forecast) {
   });
 }
 
-export function renderMonthHealthCard(month, kpis, forecast) {
+export function getClosingBillingLabel({ cards = [], useProjected = false, mode = null } = {}) {
+  let suffix = useProjected ? " (proyectada)" : "";
+  if (mode === "projected") suffix = " (proyectada)";
+  else if (mode === "mixed") suffix = " (real + proy.)";
+  else if (mode === "real") suffix = "";
+  if (Array.isArray(cards) && cards.length > 1) {
+    return `− Facturación Tarjetas${suffix}`;
+  }
+  if (Array.isArray(cards) && cards.length === 1 && cards[0]?.name) {
+    return `− Facturación ${cards[0].name}${suffix}`;
+  }
+  return `− Facturación CMR${suffix}`;
+}
+
+export function renderMonthHealthCard(month, kpis, forecast, byCatArg) {
   const card = document.getElementById("monthHealthCard");
   const grid = document.getElementById("monthHealthGrid");
   const badge = document.getElementById("monthHealthBadge");
@@ -293,7 +307,7 @@ export function renderMonthHealthCard(month, kpis, forecast) {
   card.classList.remove("hidden");
 
   const nw = state.netWorth || null;
-  const byCat = state.dash.data?.by_category || [];
+  const byCat = byCatArg ?? state.dash.globalData?.by_category ?? state.dash.data?.by_category ?? [];
   const income = kpis.income_total || 0;
 
   if (titleEl) titleEl.textContent = `Salud Estructural — ${fmtMonth(month)}`;
@@ -428,9 +442,11 @@ export function computeMonthClosingCmr(kpis = {}) {
   };
 }
 
-export async function loadMonthClosing(month, kpis, forecast = null) {
+export async function loadMonthClosing(month, kpis, forecast = null, opts = {}) {
   const { signal, isCurrent, release } = beginRequest("monthClosing");
-  const activeForecast = forecast ?? state.dash.data?.month_forecast ?? null;
+  const activeForecast = forecast ?? state.dash.globalData?.month_forecast ?? state.dash.data?.month_forecast ?? null;
+  const cards = opts.cards ?? state.dash.globalData?.credit_cards_breakdown ?? state.dash.data?.credit_cards_breakdown ?? [];
+  const globalByCat = state.dash.globalData?.by_category ?? state.dash.data?.by_category ?? [];
   const titleEl = document.getElementById("monthClosingTitle");
   if (titleEl) titleEl.textContent = `Cierre de ${fmtMonth(month)} — Pendientes`;
   let data;
@@ -500,7 +516,7 @@ export async function loadMonthClosing(month, kpis, forecast = null) {
       <div class="closing-box-sub">${activePayCount} pendiente${activePayCount === 1 ? "" : "s"}${carryPay > 0 ? ` · incl. ${fmtCLP(carryPay)} mes ant.` : ""}</div>
     </div>
     <div class="closing-box closing-box--warn">
-      <div class="closing-box-label">${cmrInfo.label}</div>
+      <div class="closing-box-label">${esc(getClosingBillingLabel({ cards, mode: cmrInfo.mode }))}</div>
       <div class="closing-box-val">−${fmtCLP(cmrBilling)}</div>
       <div class="closing-box-sub">${cmrInfo.subtext}</div>
     </div>
@@ -543,7 +559,7 @@ export async function loadMonthClosing(month, kpis, forecast = null) {
     }
   }
 
-  renderMonthHealthCard(month, kpis, activeForecast);
+  renderMonthHealthCard(month, kpis, activeForecast, globalByCat);
 
   const renderPendList = (list, elId, emptyMsg) => {
     const el = document.getElementById(elId);
@@ -596,7 +612,7 @@ export async function loadMonthClosing(month, kpis, forecast = null) {
         if (isCarry && e.target.checked) {
           toast(`Cerrado en ${fmtMonth(month)} (el neto de ${fmtMonth(originM)} se mantiene congelado)`);
         }
-        loadMonthClosing(month, kpis);
+        loadMonthClosing(month, kpis, activeForecast, { cards });
       });
       row.querySelector(".pend-amt").addEventListener("change", async (e) => {
         await api(`/api/pending-items/${id}`, {
@@ -605,11 +621,11 @@ export async function loadMonthClosing(month, kpis, forecast = null) {
           body: JSON.stringify({ amount: Number(e.target.value || 0) }),
         });
         toast("Monto actualizado");
-        loadMonthClosing(month, kpis);
+        loadMonthClosing(month, kpis, activeForecast, { cards });
       });
       row.querySelector(".pend-del").addEventListener("click", async () => {
         await api(`/api/pending-items/${id}`, { method: "DELETE" });
-        loadMonthClosing(month, kpis);
+        loadMonthClosing(month, kpis, activeForecast, { cards });
       });
     });
   };
