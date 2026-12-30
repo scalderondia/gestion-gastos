@@ -74,6 +74,7 @@ class ManualTransactionCreate(BaseModel):
     description: str
     account_type: AccountType = "credit_cmr"
     credit_card_id: int | None = None
+    bank_account_id: int | None = None
     titular_adicional: Literal["Titular", "Adicional"] = "Titular"
     monto: int
     cuotas_pendientes: int = Field(default=0, ge=0)
@@ -188,6 +189,45 @@ class CreditCardUpdate(BaseModel):
     due_day: int | None = Field(default=None, ge=1, le=31)
     color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
     is_active: int | None = Field(default=None, ge=0, le=1)
+
+
+BankAccountType = Literal["checking", "vista", "savings"]
+
+
+class BankAccountCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    bank: str = Field(default="Falabella", min_length=1, max_length=50)
+    account_type: BankAccountType = "checking"
+    account_number: str | None = Field(default=None, max_length=64)
+    last4: str | None = Field(default=None, pattern=r"^\d{4}$")
+    initial_balance: int = 0
+    color: str = Field(default="#0f766e", pattern=r"^#[0-9a-fA-F]{6}$")
+    is_active: int = Field(default=1, ge=0, le=1)
+
+    @field_validator("last4", "account_number", mode="before")
+    @classmethod
+    def _empty_to_none(cls, v: object) -> object:
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v.strip() if isinstance(v, str) else v
+
+
+class BankAccountUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    bank: str | None = Field(default=None, min_length=1, max_length=50)
+    account_type: BankAccountType | None = None
+    account_number: str | None = Field(default=None, max_length=64)
+    last4: str | None = Field(default=None, pattern=r"^\d{4}$")
+    initial_balance: int | None = None
+    color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+    is_active: int | None = Field(default=None, ge=0, le=1)
+
+    @field_validator("last4", "account_number", mode="before")
+    @classmethod
+    def _empty_to_none(cls, v: object) -> object:
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v.strip() if isinstance(v, str) else v
 
 
 class PendingItemCreate(BaseModel):
@@ -393,6 +433,10 @@ class UploadCardReassignRequest(BaseModel):
     credit_card_id: int
 
 
+class UploadBankAccountReassignRequest(BaseModel):
+    bank_account_id: int
+
+
 class UploadTransactionItemOut(BaseModel):
     id: int
     purchase_date: str
@@ -407,6 +451,7 @@ class UploadTransactionItemOut(BaseModel):
     categorized_by: str
     exclude_from_summary: int = 0
     credit_card_id: int | None = None
+    bank_account_id: int | None = None
     is_manual_edited: bool = False
 
 
@@ -424,6 +469,10 @@ class UploadDetailOut(BaseModel):
     credit_card_name: str | None = None
     credit_card_color: str | None = None
     credit_card_last4: str | None = None
+    bank_account_id: int | None = None
+    bank_account_name: str | None = None
+    bank_account_color: str | None = None
+    bank_account_last4: str | None = None
     total_rows: int = 0
     inserted_rows: int = 0
     updated_rows: int = 0
@@ -439,6 +488,7 @@ class UploadDetailOut(BaseModel):
     min_date: str | None = None
     max_date: str | None = None
     can_reassign_card: bool = False
+    can_reassign_bank_account: bool = False
     transactions: list[UploadTransactionItemOut] = Field(default_factory=list)
 
 
@@ -447,6 +497,14 @@ class UploadCardReassignOut(BaseModel):
     previous_credit_card_id: int | None = None
     credit_card_id: int
     credit_card_name: str
+    updated_transactions: int
+
+
+class UploadBankAccountReassignOut(BaseModel):
+    upload_id: int
+    previous_bank_account_id: int | None = None
+    bank_account_id: int
+    bank_account_name: str
     updated_transactions: int
 
 

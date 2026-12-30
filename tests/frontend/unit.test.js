@@ -1522,6 +1522,7 @@ test.describe("Frontend Unit Tests - Navigation Snapshots, Selects & Matrix Help
     assert.deepStrictEqual(p1, {
       account_type: "credit_cmr",
       credit_card_id: 2,
+      bank_account_id: null,
       tx_type: "gasto",
       is_income: false,
       purchase_date: "2026-04-10",

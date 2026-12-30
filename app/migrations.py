@@ -4,7 +4,7 @@ from pathlib import Path
 from app.db import get_conn
 
 
-CURRENT_SCHEMA_VERSION = 13
+CURRENT_SCHEMA_VERSION = 14
 
 
 def migrate(db_path: Path | None = None) -> None:
@@ -502,6 +502,146 @@ def migrate(db_path: Path | None = None) -> None:
             """
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_nw_snapshots_month ON net_worth_snapshots(month)")
+
+        # v14: Soporte de múltiples cuentas de débito/vista (bank_accounts)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS bank_accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                bank TEXT NOT NULL DEFAULT 'Falabella',
+                account_type TEXT NOT NULL DEFAULT 'checking',
+                account_number TEXT,
+                last4 TEXT,
+                initial_balance INTEGER NOT NULL DEFAULT 0,
+                color TEXT NOT NULL DEFAULT '#0f766e',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """
+        )
+
+        cols_up_v14 = {r[1] for r in conn.execute("PRAGMA table_info(uploads)").fetchall()}
+        if "bank_account_id" not in cols_up_v14:
+            conn.execute(
+                "ALTER TABLE uploads ADD COLUMN bank_account_id INTEGER REFERENCES bank_accounts(id) ON DELETE SET NULL"
+            )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_uploads_bank_account ON uploads(bank_account_id)")
+
+        cols_tx_v14 = {r[1] for r in conn.execute("PRAGMA table_info(transactions)").fetchall()}
+        if "bank_account_id" not in cols_tx_v14:
+            conn.execute(
+                "ALTER TABLE transactions ADD COLUMN bank_account_id INTEGER REFERENCES bank_accounts(id) ON DELETE SET NULL"
+            )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_bank_account ON transactions(bank_account_id)")
+
+        # Seed + backfill seguro de bank_accounts
+        cnt_ba = conn.execute("SELECT COUNT(*) FROM bank_accounts").fetchone()[0]
+        if cnt_ba == 0:
+            settings_v14 = {
+                r["key"]: r["value"]
+                for r in conn.execute(
+                    "SELECT key, value FROM app_settings WHERE key IN ('primary_bank', 'initial_balance_debit')"
+                ).fetchall()
+            }
+            default_bank = (settings_v14.get("primary_bank") or "").strip() or "Falabella"
+            try:
+                default_init_bal = int(settings_v14.get("initial_balance_debit") or 0)
+            except ValueError:
+                default_init_bal = 0
+
+            distinct_nums = [
+                (r["account_number"] or "").strip()
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT account_number
+                    FROM uploads
+                    WHERE account_type = 'debit_checking'
+                      AND account_number IS NOT NULL
+                      AND TRIM(account_number) != ''
+                    ORDER BY id ASC
+                    """
+                ).fetchall()
+            ]
+            first_num = distinct_nums[0] if distinct_nums else None
+            first_digits = "".join(ch for ch in (first_num or "") if ch.isdigit())
+            first_last4 = first_digits[-4:] if len(first_digits) >= 4 else None
+
+            cur_ba = conn.execute(
+                """
+                INSERT INTO bank_accounts (name, bank, account_type, account_number, last4, initial_balance, color, is_active)
+                VALUES (?, ?, 'checking', ?, ?, ?, '#0f766e', 1)
+                """,
+                ("Cuenta Corriente Principal", default_bank, first_num, first_last4, default_init_bal),
+            )
+            default_ba_id = cur_ba.lastrowid
+
+            # Si existen múltiples account_number distintos en uploads débito, crear una cuenta adicional por cada uno
+            palette = ["#0284c7", "#7c3aed", "#d97706", "#db2777", "#16a34a", "#475569"]
+            num_to_ba_id: dict[str, int] = {}
+            if first_num:
+                num_to_ba_id[first_num] = default_ba_id
+            for idx, acc_num in enumerate(distinct_nums[1:]):
+                digits = "".join(ch for ch in acc_num if ch.isdigit())
+                last4 = digits[-4:] if len(digits) >= 4 else None
+                label = f"Cuenta Bancaria *{last4}" if last4 else f"Cuenta Bancaria {idx + 2}"
+                # Evitar colisión de nombre si ya existiera
+                base_label = label
+                suffix = 2
+                while conn.execute("SELECT 1 FROM bank_accounts WHERE name = ?", (label,)).fetchone():
+                    label = f"{base_label} ({suffix})"
+                    suffix += 1
+                color = palette[idx % len(palette)]
+                cur_extra = conn.execute(
+                    """
+                    INSERT INTO bank_accounts (name, bank, account_type, account_number, last4, initial_balance, color, is_active)
+                    VALUES (?, ?, 'checking', ?, ?, 0, ?, 1)
+                    """,
+                    (label, default_bank, acc_num, last4, color),
+                )
+                num_to_ba_id[acc_num] = cur_extra.lastrowid
+
+            for acc_num, ba_id in num_to_ba_id.items():
+                conn.execute(
+                    """
+                    UPDATE uploads
+                    SET bank_account_id = ?
+                    WHERE account_type = 'debit_checking'
+                      AND bank_account_id IS NULL
+                      AND TRIM(COALESCE(account_number, '')) = ?
+                    """,
+                    (ba_id, acc_num),
+                )
+                conn.execute(
+                    """
+                    UPDATE transactions
+                    SET bank_account_id = ?
+                    WHERE account_type = 'debit_checking'
+                      AND bank_account_id IS NULL
+                      AND upload_id IN (
+                          SELECT id FROM uploads WHERE bank_account_id = ?
+                      )
+                    """,
+                    (ba_id, ba_id),
+                )
+
+            # Enlazar restantes uploads y transacciones debit_checking con bank_account_id IS NULL a la cuenta por defecto
+            conn.execute(
+                """
+                UPDATE uploads
+                SET bank_account_id = ?
+                WHERE account_type = 'debit_checking' AND bank_account_id IS NULL
+                """,
+                (default_ba_id,),
+            )
+            conn.execute(
+                """
+                UPDATE transactions
+                SET bank_account_id = ?
+                WHERE account_type = 'debit_checking' AND bank_account_id IS NULL
+                """,
+                (default_ba_id,),
+            )
 
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 

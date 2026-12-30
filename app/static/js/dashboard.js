@@ -10,7 +10,7 @@ import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, safeColor, toas
 export async function loadDashboard() {
   syncSharedFilterButtons();
   const { signal, isCurrent, release } = beginRequest("dashboard");
-  const { month, monthMode, titular, accountType, creditCardId } = state.dash;
+  const { month, monthMode, titular, accountType, creditCardId, bankAccountId } = state.dash;
   const qs = new URLSearchParams({
     month: month || "latest",
     month_mode: monthMode,
@@ -19,8 +19,10 @@ export async function loadDashboard() {
     account_type: accountType || "all",
   });
   if (creditCardId && creditCardId !== "all") qs.set("credit_card_id", creditCardId);
+  if (bankAccountId && bankAccountId !== "all") qs.set("bank_account_id", bankAccountId);
   const nwQs = new URLSearchParams();
   if (creditCardId && creditCardId !== "all") nwQs.set("credit_card_id", creditCardId);
+  if (bankAccountId && bankAccountId !== "all") nwQs.set("bank_account_id", bankAccountId);
   const nwUrl = nwQs.toString() ? `/api/analytics/net-worth?${nwQs}` : "/api/analytics/net-worth";
   let data, nw;
   try {
@@ -64,6 +66,7 @@ export async function loadDashboard() {
   loadMonthClosing(data.selected_month, data.kpis, data.month_forecast);
   renderKPIs(data.kpis);
   renderCreditCardsBreakdown(data.credit_cards_breakdown || [], creditCardId, accountType);
+  renderBankAccountsBreakdown(data.bank_accounts_breakdown || [], bankAccountId, accountType);
   renderBudgetBars(data.by_category);
   renderTotalSpentByCategory(data.by_category, data.kpis.own_spent);
   renderTopExpenses(data.top_expenses);
@@ -79,6 +82,8 @@ export async function loadDashboard() {
   document.getElementById("kpiGrid").style.order = "-1";
   const ccCard = document.getElementById("dashCreditCardsCard");
   if (ccCard) ccCard.style.order = "-1";
+  const baCard = document.getElementById("dashBankAccountsCard");
+  if (baCard) baCard.style.order = "-1";
   const healthCard = document.getElementById("monthHealthCard");
   if (healthCard) healthCard.style.order = "0";
 }
@@ -135,6 +140,59 @@ export function renderCreditCardsBreakdown(cards, selectedCardId, accountType) {
     el.addEventListener("click", () => {
       const id = el.dataset.ccId;
       state.dash.creditCardId = String(state.dash.creditCardId) === String(id) ? "all" : String(id);
+      syncSharedFilterButtons();
+      replaceHistoryState();
+      loadDashboard();
+    });
+  });
+}
+
+export function renderBankAccountsBreakdown(accounts, selectedBankAccountId, accountType) {
+  const cardEl = document.getElementById("dashBankAccountsCard");
+  const gridEl = document.getElementById("dashBankAccountsGrid");
+  if (!cardEl || !gridEl) return;
+
+  const show = Array.isArray(accounts) && accounts.length > 1 && (accountType === "all" || accountType === "debit_checking");
+  if (!show) {
+    cardEl.classList.add("hidden");
+    gridEl.innerHTML = "";
+    return;
+  }
+
+  cardEl.classList.remove("hidden");
+  gridEl.innerHTML = accounts
+    .map((a) => {
+      const hasId = a.bank_account_id != null;
+      const isActive = hasId && String(a.bank_account_id) === String(selectedBankAccountId);
+      const color = safeColor(a.color, "#0f766e");
+      const titleLabel = a.last4 ? `${a.name} (#${a.last4})` : a.name;
+      const bal = Number(a.balance || 0);
+      return `
+        <div class="cc-breakdown-card${isActive ? " active" : ""}" style="--cc-color:${color}" ${hasId ? `data-ba-id="${a.bank_account_id}"` : ""}>
+          <div class="cc-breakdown-head">
+            <div class="cc-breakdown-title">
+              <span class="cc-dot" style="background:${color}"></span>
+              <div>
+                <div class="cc-name">${esc(titleLabel)}</div>
+                ${a.bank ? `<div class="cc-bank">${esc(a.bank)}</div>` : ""}
+              </div>
+            </div>
+          </div>
+          <div class="cc-breakdown-metrics">
+            <div><span>Saldo</span><strong>${fmtCLP(bal)}</strong></div>
+            <div><span>Gasto mes</span><strong>${fmtCLP(a.period_spent || 0)}</strong></div>
+            <div><span>Ingresos mes</span><strong>${fmtCLP(a.period_income || 0)}</strong></div>
+            <div><span>Último mov.</span><strong>${a.last_tx_date ? esc(a.last_tx_date) : "—"}</strong></div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  gridEl.querySelectorAll(".cc-breakdown-card[data-ba-id]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const id = el.dataset.baId;
+      state.dash.bankAccountId = String(state.dash.bankAccountId) === String(id) ? "all" : String(id);
       syncSharedFilterButtons();
       replaceHistoryState();
       loadDashboard();
