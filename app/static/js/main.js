@@ -957,7 +957,7 @@ async function init() {
       } else {
         try {
           const meta = await api(`/api/analytics/summary?month=${encodeURIComponent(state.dash.month || "latest")}&month_mode=${encodeURIComponent(state.dash.monthMode)}`);
-          syncMonthSelects(meta.available_months || [], meta.selected_month, { preserveTxMonth: true });
+          syncMonthSelects(meta.available_months || [], meta.selected_month, { preserveTxMonth: true, currentMonth: meta.current_month });
           updateUncategorizedBadge(meta.kpis?.total_uncategorized_count ?? meta.kpis?.uncategorized_count ?? 0);
         } catch (_) {}
         syncFilterControlsFromState();

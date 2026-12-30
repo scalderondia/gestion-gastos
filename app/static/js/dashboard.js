@@ -54,7 +54,7 @@ export async function loadDashboard() {
   document.getElementById("dashEmptyState").classList.add("hidden");
   document.getElementById("dashContent").classList.remove("hidden");
 
-  syncMonthSelects(months, data.selected_month, { preserveTxMonth: state.tab === "transactions" });
+  syncMonthSelects(months, data.selected_month, { preserveTxMonth: state.tab === "transactions", currentMonth: data.current_month });
   if (state.tab === "dashboard" && !state.openModal) {
     replaceHistoryState(null);
   }

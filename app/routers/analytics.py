@@ -23,6 +23,7 @@ from app.helpers import (
     _read_settings,
 )
 from app.projections import (
+    FUTURE_SUMMARY_MONTHS,
     _applies_to_month,
     add_months,
     build_installment_projections,
@@ -121,10 +122,10 @@ def analytics_summary(
         db_months = [r["m"] for r in months_rows if r["m"]]
 
         current_ym = _dt.now().strftime("%Y-%m")
-        next_ym = add_months(current_ym, 1)
+        future_months = {add_months(current_ym, i) for i in range(1, FUTURE_SUMMARY_MONTHS + 1)}
 
         if db_months:
-            available_months = sorted(set(db_months) | {current_ym, next_ym}, reverse=True)
+            available_months = sorted(set(db_months) | {current_ym} | future_months, reverse=True)
         else:
             available_months = []
 
@@ -150,6 +151,7 @@ def analytics_summary(
             return {
                 "available_months": [],
                 "selected_month": None,
+                "current_month": current_ym,
                 "kpis": {
                     "own_spent": 0,
                     "credit_spent": 0,
