@@ -118,6 +118,8 @@ def test_net_worth_auto_capture_does_not_overwrite_manual(isolated_env):
         assert cur_item["cash_balance"] == 350000
 
 
+from app.migrations import CURRENT_SCHEMA_VERSION
+
 def test_migration_v11_to_v12_non_destructive(isolated_env):
     db_path = isolated_env
     # Simulate an existing v11 DB without net_worth_snapshots table
@@ -129,7 +131,7 @@ def test_migration_v11_to_v12_non_destructive(isolated_env):
     conn.commit()
     conn.close()
 
-    # Running lifespan should migrate v11 -> v12 cleanly
+    # Running lifespan should migrate v11 -> CURRENT_SCHEMA_VERSION cleanly
     with TestClient(app) as client:
         res = client.get("/api/analytics/net-worth/history")
         assert res.status_code == 200
@@ -140,5 +142,36 @@ def test_migration_v11_to_v12_non_destructive(isolated_env):
         "SELECT name FROM sqlite_master WHERE type='table' AND name='net_worth_snapshots'"
     ).fetchone()
     conn.close()
-    assert ver == 12
+    assert ver == CURRENT_SCHEMA_VERSION
     assert tbl is not None
+
+
+def test_migration_v12_to_v13_non_destructive(isolated_env):
+    db_path = isolated_env
+    with TestClient(app):
+        pass
+    conn = sqlite3.connect(db_path)
+    conn.execute("DROP TABLE IF EXISTS net_worth_snapshots")
+    conn.execute("DROP TABLE IF EXISTS transaction_reconciliations")
+    conn.execute("PRAGMA user_version = 12")
+    conn.commit()
+    conn.close()
+
+    # Running lifespan should migrate v12 -> v13 (>= 13) cleanly
+    with TestClient(app) as client:
+        res = client.get("/api/analytics/net-worth/history")
+        assert res.status_code == 200
+
+    conn = sqlite3.connect(db_path)
+    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    nw_tbl = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='net_worth_snapshots'"
+    ).fetchone()
+    rec_tbl = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='transaction_reconciliations'"
+    ).fetchone()
+    conn.close()
+    assert CURRENT_SCHEMA_VERSION >= 13
+    assert ver == CURRENT_SCHEMA_VERSION
+    assert nw_tbl is not None
+    assert rec_tbl is not None

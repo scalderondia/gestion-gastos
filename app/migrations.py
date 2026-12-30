@@ -4,7 +4,7 @@ from pathlib import Path
 from app.db import get_conn
 
 
-CURRENT_SCHEMA_VERSION = 12
+CURRENT_SCHEMA_VERSION = 13
 
 
 def migrate(db_path: Path | None = None) -> None:

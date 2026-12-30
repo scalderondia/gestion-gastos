@@ -220,7 +220,7 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
                 conn.execute(
                     """
                     UPDATE transactions
-                    SET monto = ?, valor_cuota = ?, dedup_key = ?, saldo = COALESCE(?, saldo), updated_at = datetime('now')
+                    SET monto = ?, valor_cuota = ?, dedup_key = ?, saldo = COALESCE(?, saldo), updated_at = CURRENT_TIMESTAMP
                     WHERE id = ?
                     """,
                     (norm_monto, norm_monto, target_key, tx.saldo, legacy_existing["id"])
@@ -233,7 +233,7 @@ def _ingest_debit_statement(conn, filename: str, statement, stored: StoredObject
                 conn.execute("UPDATE transactions SET saldo = ? WHERE id = ?", (tx.saldo, existing["id"]))
             if existing["monto"] < 0 or existing["valor_cuota"] < 0:
                 conn.execute(
-                    "UPDATE transactions SET monto = ?, valor_cuota = ?, updated_at = datetime('now') WHERE id = ?",
+                    "UPDATE transactions SET monto = ?, valor_cuota = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                     (norm_monto, norm_monto, existing["id"])
                 )
             skipped_rows += 1
