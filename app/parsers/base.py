@@ -61,6 +61,7 @@ class ParsedStatement:
     bank_id: str = "falabella"
     parser_id: str | None = None
     account_type: StatementAccountType = "credit_cmr"
+    skipped_foreign_currency_rows: int = 0
 
 
 @dataclass
@@ -88,6 +89,7 @@ class DebitStatement:
     bank_id: str = "falabella"
     parser_id: str | None = None
     account_type: StatementAccountType = "debit_checking"
+    skipped_foreign_currency_rows: int = 0
 
 
 AnyParsedStatement = ParsedStatement | DebitStatement

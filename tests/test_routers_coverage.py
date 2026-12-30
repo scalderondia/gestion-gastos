@@ -330,3 +330,118 @@ def test_auth_and_billing_routers_coverage(auth_router_client):
     # Logout authenticated & unauthenticated
     assert auth_router_client.post("/api/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
     assert auth_router_client.post("/api/auth/logout").status_code == 200
+
+
+def test_manual_transaction_cuotas_valor_cuota_and_fields(router_client):
+    # 1. credit_cmr with cuotas_pendientes=6 and no valor_cuota -> auto-computes 20000 and projects 6 cuotas
+    res_auto = router_client.post(
+        "/api/transactions/manual",
+        json={
+            "purchase_date": "2026-04-10",
+            "description": "Notebook cuotas",
+            "account_type": "credit_cmr",
+            "monto": 120000,
+            "cuotas_pendientes": 6,
+            "tx_type": "gasto",
+        },
+    )
+    assert res_auto.status_code == 200
+    tx_auto = res_auto.json()
+    assert tx_auto["valor_cuota"] == 20000
+    assert tx_auto["cuotas_pendientes"] == 6
+
+    proj = router_client.get("/api/projections?reference_cycle=2026-04").json()
+    # Active quota item should project 20000 per month (not 120000)
+    matching = [q for q in proj["active_plans"] if "NOTEBOOK" in q["description"].upper()]
+    assert len(matching) == 1
+    assert matching[0]["valor_cuota"] == 20000
+    assert matching[0]["cuotas_pendientes"] == 6
+    assert matching[0]["monto"] == 120000
+
+    # 2. credit_cmr with explicit valor_cuota (e.g. interest) -> respects explicit value
+    res_explicit = router_client.post(
+        "/api/transactions/manual",
+        json={
+            "purchase_date": "2026-04-11",
+            "description": "TV con interes",
+            "account_type": "credit_cmr",
+            "monto": 120000,
+            "cuotas_pendientes": 6,
+            "valor_cuota": 22000,
+            "tx_type": "gasto",
+        },
+    )
+    assert res_explicit.status_code == 200
+    assert res_explicit.json()["valor_cuota"] == 22000
+
+    # 3. credit_cmr with cuotas_pendientes=0 or 1 -> valor_cuota == monto
+    for cuotas in (0, 1):
+        res_single = router_client.post(
+            "/api/transactions/manual",
+            json={
+                "purchase_date": "2026-04-12",
+                "description": f"Pago {cuotas}",
+                "account_type": "credit_cmr",
+                "monto": 50000,
+                "cuotas_pendientes": cuotas,
+            },
+        )
+        assert res_single.status_code == 200
+        assert res_single.json()["valor_cuota"] == 50000
+
+    # 4. Non-credit account with cuotas_pendientes=3 -> forces cuotas_pendientes=0 and valor_cuota=abs(monto)
+    res_debit = router_client.post(
+        "/api/transactions/manual",
+        json={
+            "purchase_date": "2026-04-13",
+            "description": "Debito con cuotas",
+            "account_type": "debit_checking",
+            "monto": -45000,
+            "cuotas_pendientes": 3,
+        },
+    )
+    assert res_debit.status_code == 200
+    assert res_debit.json()["cuotas_pendientes"] == 0
+    assert res_debit.json()["monto"] == 45000
+    assert res_debit.json()["valor_cuota"] == 45000
+
+    # 5. terceros with third_party_name, billing_cycle, notes, and category_id -> clears category, trims strings
+    cats = router_client.get("/api/categories").json()
+    cat_id = cats[0]["id"]
+    res_ter = router_client.post(
+        "/api/transactions/manual",
+        json={
+            "purchase_date": "2026-04-14",
+            "description": "Compra amigo",
+            "account_type": "credit_cmr",
+            "monto": 30000,
+            "cuotas_pendientes": 3,
+            "tx_type": "terceros",
+            "category_id": cat_id,
+            "third_party_name": "  Amigo A  ",
+            "billing_cycle": "2026-05",
+            "notes": "  cuota compartida  ",
+        },
+    )
+    assert res_ter.status_code == 200
+    ter_json = res_ter.json()
+    assert ter_json["valor_cuota"] == 10000
+    assert ter_json["category_id"] is None
+    assert ter_json["subcategory_id"] is None
+    assert ter_json["third_party_name"] == "Amigo A"
+    assert ter_json["billing_cycle"] == "2026-05"
+    assert ter_json["notes"] == "cuota compartida"
+
+    # 6. Validation 422 for negative cuotas_pendientes and invalid billing_cycle
+    assert router_client.post(
+        "/api/transactions/manual",
+        json={"purchase_date": "2026-04-15", "description": "Neg cuotas", "monto": 1000, "cuotas_pendientes": -1},
+    ).status_code == 422
+    assert router_client.post(
+        "/api/transactions/manual",
+        json={"purchase_date": "2026-04-15", "description": "Bad cycle", "monto": 1000, "billing_cycle": "2026-13"},
+    ).status_code == 422
+    assert router_client.post(
+        "/api/transactions/manual",
+        json={"purchase_date": "2026-04-15", "description": "Bad cycle 2", "monto": 1000, "billing_cycle": "not-a-month"},
+    ).status_code == 422

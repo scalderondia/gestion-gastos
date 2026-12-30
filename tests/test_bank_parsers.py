@@ -697,3 +697,216 @@ def test_falabella_debit_account_number_10_and_11_digits():
         ]
     )
     assert stmt_10.account_number == "9990454376"
+
+
+# ---------------------------------------------------------------------------
+# Issue #101: Guard against silent USD -> CLP amount corruption
+# ---------------------------------------------------------------------------
+
+
+def test_parse_clp_amount_rejects_usd_markers():
+    from app.parsers.common import parse_clp_amount
+
+    for raw in (
+        "USD 19.99",
+        "US$ 19.99",
+        "US$19,99",
+        "U$S 12.50",
+        "-USD 50.00",
+        "(US$ 10.00)",
+        "49.99 USD",
+        "US $ 15.00",
+        "$US 25.00",
+        "U$D 30.00",
+    ):
+        assert parse_clp_amount(raw) is None, f"Expected None for {raw!r}"
+
+    assert parse_clp_amount("CLP 15.000") == 15000
+    assert parse_clp_amount("$15.990") == 15990
+    assert parse_clp_amount("15.000,00") == 15000
+
+
+def test_pdf_mixed_national_and_international_sections_credit_and_falabella():
+    from app.parsers.banco_chile import parse_banco_chile_credit_lines
+    from app.parsers.bci import parse_bci_credit_lines
+    from app.parsers.falabella_cmr import parse_falabella_lines
+    from app.parsers.santander import parse_santander_credit_lines
+
+    common_lines = [
+        "Fecha Estado de Cuenta: 20/03/2026",
+        "MOVIMIENTOS NACIONALES",
+        "FECHA DESCRIPCION VALOR CUOTA",
+        "05/03/2026 SUPERMERCADO JUMBO $45.000",
+        "MOVIMIENTOS INTERNACIONALES (USD)",
+        "FECHA DESCRIPCION MONTO USD",
+        "06/03/2026 OPENAI 20.00",
+        "07/03/2026 AMAZON US$ 49.99",
+        "COMPRAS NACIONALES",
+        "FECHA DESCRIPCION VALOR CUOTA",
+        "08/03/2026 FARMACIA AHUMADA $12.500",
+    ]
+    for parser_fn in (
+        parse_banco_chile_credit_lines,
+        parse_santander_credit_lines,
+        parse_bci_credit_lines,
+    ):
+        stmt = parser_fn(common_lines)
+        assert [t.monto for t in stmt.transactions] == [45000, 12500]
+        assert stmt.skipped_foreign_currency_rows >= 2
+
+    falabella_lines = [
+        "15 de marzo de 2026",
+        "Tarjeta CMR",
+        "MOVIMIENTOS NACIONALES",
+        "FECHA DESCRIPCIÓN",
+        "05/03/2026 SUPERMERCADO JUMBO Titular $45.000 0 $45.000",
+        "FACTURACIÓN INTERNACIONAL",
+        "FECHA DESCRIPCIÓN",
+        "06/03/2026 OPENAI *CHATGPT Titular $20.00 0 $20.00",
+        "MOVIMIENTOS NACIONALES",
+        "FECHA DESCRIPCIÓN",
+        "08/03/2026 FARMACIA AHUMADA Titular $12.500 0 $12.500",
+    ]
+    f_stmt = parse_falabella_lines(falabella_lines)
+    assert [t.monto for t in f_stmt.transactions] == [45000, 12500]
+    assert f_stmt.skipped_foreign_currency_rows >= 1
+
+
+def test_pdf_clp_line_with_usd_reference_in_description_not_rejected():
+    from app.parsers.banco_chile import parse_banco_chile_credit_lines
+
+    lines = [
+        "Banco de Chile - Estado de Cuenta",
+        "Fecha Estado de Cuenta: 20/03/2026",
+        "FECHA DESCRIPCION VALOR CUOTA",
+        "10/03/2026 COMPRA AMAZON USD 10.00 $9.500",
+    ]
+    stmt = parse_banco_chile_credit_lines(lines)
+    assert len(stmt.transactions) == 1
+    assert stmt.transactions[0].monto == 9500
+    assert stmt.skipped_foreign_currency_rows == 0
+
+
+def test_pdf_usd_only_raises_parser_error():
+    from app.parsers.banco_chile import parse_banco_chile_credit_lines, parse_banco_chile_debit_lines
+    from app.parsers.base import ParserError
+    from app.parsers.falabella_cmr import parse_falabella_lines
+    from app.parsers.falabella_debit import parse_falabella_debit_lines
+
+    credit_usd = [
+        "Banco de Chile - Estado de Cuenta",
+        "MOVIMIENTOS INTERNACIONALES",
+        "FECHA DESCRIPCION MONTO USD",
+        "06/03/2026 OPENAI 20.00",
+        "07/03/2026 AMAZON US$ 49.99",
+    ]
+    with pytest.raises(ParserError):
+        parse_banco_chile_credit_lines(credit_usd)
+
+    debit_usd = [
+        "Banco de Chile - Cartola Cuenta Corriente",
+        "OPERACIONES EN DOLARES",
+        "FECHA DESCRIPCION CARGO ABONO SALDO",
+        "06/03/2026 COMPRA AMAZON US$ 49.99 - US$ 500.00",
+    ]
+    with pytest.raises(ParserError):
+        parse_banco_chile_debit_lines(debit_usd)
+
+    fal_credit_usd = [
+        "15 de marzo de 2026",
+        "Tarjeta CMR",
+        "FACTURACION INTERNACIONAL",
+        "FECHA DESCRIPCIÓN",
+        "06/03/2026 OPENAI Titular $20.00 0 $20.00",
+    ]
+    with pytest.raises(ParserError):
+        parse_falabella_lines(fal_credit_usd)
+
+    fal_debit_usd = [
+        "Cartola de Movimientos",
+        "Cuenta Corriente",
+        "OPERACIONES EN DOLARES",
+        "FECHA DESCRIPCIÓN CARGO ABONO SALDO",
+        "10/03/2026 AMAZON $49.99 - $500.00",
+    ]
+    with pytest.raises(ParserError):
+        parse_falabella_debit_lines(fal_debit_usd)
+
+
+def test_csv_mixed_moneda_column_and_dual_columns_and_usd_only():
+    from app.parsers.banco_chile import parse_banco_chile_credit_csv, parse_banco_chile_debit_csv
+    from app.parsers.base import ParserError
+
+    credit_mixed_csv = (
+        "Banco de Chile;Estado de Cuenta Tarjeta de Crédito\n"
+        "Fecha;Descripción;Moneda;Cuotas;Valor Cuota\n"
+        "05/03/2026;SUPERMERCADO;CLP;01/01;45000\n"
+        "06/03/2026;OPENAI;USD;01/01;20.00\n"
+    ).encode("utf-8")
+    stmt_c = parse_banco_chile_credit_csv(credit_mixed_csv)
+    assert [t.monto for t in stmt_c.transactions] == [45000]
+    assert stmt_c.skipped_foreign_currency_rows == 1
+
+    debit_mixed_csv = (
+        "Banco de Chile;Cartola Cuenta Corriente\n"
+        "Fecha;Descripción;Moneda;Cargos;Abonos;Saldo\n"
+        "05/03/2026;FARMACIA;CLP;15000;;100000\n"
+        "06/03/2026;AMAZON;USD;49.99;;500.00\n"
+    ).encode("utf-8")
+    stmt_d = parse_banco_chile_debit_csv(debit_mixed_csv)
+    assert [t.monto for t in stmt_d.transactions] == [15000]
+    assert stmt_d.skipped_foreign_currency_rows == 1
+
+    dual_cols_csv = (
+        "Banco de Chile;Estado de Cuenta Tarjeta de Crédito\n"
+        "Fecha;Descripción;Monto (USD);Monto (CLP);Cuotas\n"
+        "05/03/2026;SUPERMERCADO;50.00;48000;01/01\n"
+    ).encode("utf-8")
+    stmt_dual = parse_banco_chile_credit_csv(dual_cols_csv)
+    assert [t.monto for t in stmt_dual.transactions] == [48000]
+
+    usd_only_csv = (
+        "Banco de Chile;Estado de Cuenta Tarjeta de Crédito\n"
+        "Fecha;Descripción;Cuotas;Monto (USD)\n"
+        "06/03/2026;OPENAI;01/01;20.00\n"
+    ).encode("utf-8")
+    with pytest.raises(ParserError):
+        parse_banco_chile_credit_csv(usd_only_csv)
+
+
+def test_upload_pdf_endpoint_reports_skipped_usd_and_rejects_usd_only(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    db_path = tmp_path / "test_usd_upload.db"
+    monkeypatch.setenv("GASTOS_DB_PATH", str(db_path))
+
+    with TestClient(app) as client:
+        mixed_csv = (
+            "Banco de Chile;Estado de Cuenta Tarjeta de Crédito\n"
+            "Fecha Estado de Cuenta;20/03/2026\n"
+            "Fecha;Descripción;Moneda;Cuotas;Valor Cuota\n"
+            "05/03/2026;SUPERMERCADO;CLP;01/01;45000\n"
+            "06/03/2026;OPENAI;USD;01/01;20.00\n"
+        ).encode("utf-8")
+        r_mixed = client.post(
+            "/api/uploads/pdf",
+            files={"file": ("bchile_mixed.csv", mixed_csv, "text/csv")},
+        )
+        assert r_mixed.status_code == 200
+        body = r_mixed.json()
+        assert body["inserted_rows"] == 1
+        assert body["skipped_foreign_currency_rows"] == 1
+
+        usd_only_csv = (
+            "Banco de Chile;Estado de Cuenta Tarjeta de Crédito\n"
+            "Fecha;Descripción;Cuotas;Monto (USD)\n"
+            "06/03/2026;OPENAI;01/01;20.00\n"
+        ).encode("utf-8")
+        r_usd = client.post(
+            "/api/uploads/pdf",
+            files={"file": ("bchile_usd.csv", usd_only_csv, "text/csv")},
+        )
+        assert r_usd.status_code == 422
+        assert "USD" in r_usd.json()["detail"] or "dólar" in r_usd.json()["detail"].lower()

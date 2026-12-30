@@ -210,9 +210,141 @@ def parse_chilean_date(raw: str | None, *, reference_date: str | None = None) ->
     return None
 
 
+_USD_AMOUNT_RE = re.compile(
+    r"(?:(?<![A-Z])(?:USD|DOLAR(?:ES)?)(?![A-Z])|US\s*\$|\$\s*US|U\$[SD])",
+    re.IGNORECASE,
+)
+_USD_HEADER_TOKEN_RE = re.compile(
+    r"\b(?:USD|US|U\s*S|U\s*D|DOLAR|DOLARES)\b",
+    re.IGNORECASE,
+)
+_CLP_HEADER_TOKEN_RE = re.compile(
+    r"\b(?:CLP|PESO|PESOS)\b",
+    re.IGNORECASE,
+)
+_USD_SECTION_MARKERS = (
+    "MOVIMIENTOS INTERNACIONALES",
+    "COMPRAS INTERNACIONALES",
+    "FACTURACION INTERNACIONAL",
+    "OPERACIONES INTERNACIONALES",
+    "OPERACIONES EN DOLARES",
+    "MOVIMIENTOS EN DOLARES",
+    "CARGOS EN DOLARES",
+    "COMPRAS EN DOLARES",
+    "DETALLE EN DOLARES",
+    "ESTADO DE CUENTA EN DOLARES",
+)
+_CLP_SECTION_MARKERS = (
+    "MOVIMIENTOS NACIONALES",
+    "COMPRAS NACIONALES",
+    "FACTURACION NACIONAL",
+    "OPERACIONES NACIONALES",
+    "OPERACIONES EN PESOS",
+    "MOVIMIENTOS EN PESOS",
+    "COMPRAS EN PESOS",
+    "DETALLE EN PESOS",
+)
+_TRAILING_USD_DESC_RE = re.compile(r"(?:^|\s)(?:USD|US\$|\$US|U\$[SD])\s*$", re.IGNORECASE)
+_TRAILING_US_PREFIX_RE = re.compile(r"(?:^|\s)US\s*$", re.IGNORECASE)
+
+
+def is_usd_amount(raw: str | None) -> bool:
+    """Return True if a raw monetary string contains an explicit USD/dollar marker."""
+    if not raw:
+        return False
+    s = strip_accents(str(raw)).strip()
+    if not s:
+        return False
+    return bool(_USD_AMOUNT_RE.search(s))
+
+
+def is_usd_header(header: str) -> bool:
+    """Return True if a column or table header refers to USD/dollars and not CLP."""
+    if not header:
+        return False
+    s = strip_accents(header)
+    if _CLP_HEADER_TOKEN_RE.search(s):
+        return False
+    if is_usd_amount(s):
+        return True
+    norm = normalize_header(s)
+    return bool(_USD_HEADER_TOKEN_RE.search(norm))
+
+
+def is_foreign_currency_code(raw: str | None) -> bool:
+    """Return True if a currency column cell represents a non-CLP currency (e.g. USD, EUR)."""
+    if not raw:
+        return False
+    s = strip_accents(str(raw)).strip().upper()
+    if not s or s in {"-", "--", "N/A"}:
+        return False
+    if s in {"CLP", "$", "PESO", "PESOS", "PESO CHILENO", "PESOS CHILENOS"}:
+        return False
+    return True
+
+
+def is_usd_section_header(line: str) -> bool:
+    """Return True if a PDF line marks the start of an international/USD section or table."""
+    s = strip_accents(" ".join((line or "").split())).upper()
+    if not s or _PDF_DATE_START_RE.match(s):
+        return False
+    if any(marker in s for marker in _USD_SECTION_MARKERS):
+        return True
+    if re.match(r"^FECHA\b", s) and is_usd_header(s):
+        return True
+    return False
+
+
+def is_clp_section_header(line: str) -> bool:
+    """Return True if a PDF line marks the start of a national/CLP section or table."""
+    s = strip_accents(" ".join((line or "").split())).upper()
+    if not s or _PDF_DATE_START_RE.match(s):
+        return False
+    if any(marker in s for marker in _CLP_SECTION_MARKERS):
+        return True
+    if re.match(r"^FECHA\b", s) and not is_usd_header(s):
+        if _CLP_HEADER_TOKEN_RE.search(s) or "VALOR CUOTA" in s or "MONTO CUOTA" in s:
+            return True
+    return False
+
+
+def has_trailing_usd_marker(desc: str, amount_raw: str | None) -> bool:
+    """Detect USD markers split across description and amount by PDF line regexes."""
+    d = strip_accents(" ".join((desc or "").split())).strip()
+    if not d:
+        return False
+    if _TRAILING_USD_DESC_RE.search(d):
+        return True
+    if _TRAILING_US_PREFIX_RE.search(d):
+        amt = (amount_raw or "").strip().lstrip("-(").strip()
+        if amt.startswith("$"):
+            return True
+    return False
+
+
+def raise_if_usd_only(
+    raw_rows: list[object],
+    skipped_usd_rows: int,
+    header_text: str | None = None,
+) -> None:
+    """Raise ParserError if no CLP rows were parsed and the statement is USD-only."""
+    if raw_rows:
+        return
+    has_usd_header_line = any(
+        is_usd_section_header(line) or is_usd_header(line)
+        for line in (header_text or "").splitlines()
+        if line.strip()
+    )
+    if skipped_usd_rows > 0 or has_usd_header_line:
+        raise ParserError(
+            "La cartola contiene únicamente movimientos en dólares (USD), "
+            "los cuales no son soportados porque la aplicación opera en pesos chilenos (CLP)."
+        )
+
+
 def parse_clp_amount(raw: str | None) -> int | None:
-    """Parse a CLP monetary string into an integer, safely handling ,00/.00 decimals."""
-    if raw is None:
+    """Parse a CLP monetary string into an integer, rejecting explicit USD amounts."""
+    if raw is None or is_usd_amount(raw):
         return None
     s = str(raw).strip()
     if not s or s in {"-", "--", "N/A", "n/a"}:
@@ -231,7 +363,7 @@ def parse_clp_amount(raw: str | None) -> int | None:
     elif s.startswith("+"):
         s = s[1:].strip()
 
-    s = re.sub(r"(?:CLP|USD|\$)", "", s, flags=re.IGNORECASE).strip()
+    s = re.sub(r"(?:CLP|\$)", "", s, flags=re.IGNORECASE).strip()
     if not s or s in {"-", "--"}:
         return None
     if s.startswith("-"):
@@ -390,6 +522,7 @@ def find_column_index(
     aliases: tuple[str, ...],
     *,
     exclude: set[int] | None = None,
+    exclude_usd: bool = False,
 ) -> int | None:
     """Find the first column index matching any normalized alias (exact, then substring)."""
     excluded = exclude or set()
@@ -398,11 +531,15 @@ def find_column_index(
     for idx, h in enumerate(headers):
         if idx in excluded:
             continue
+        if exclude_usd and is_usd_header(h):
+            continue
         if h in norm_aliases:
             return idx
 
     for idx, h in enumerate(headers):
         if idx in excluded or not h:
+            continue
+        if exclude_usd and is_usd_header(h):
             continue
         if any(h.startswith(a + " ") or a in h for a in norm_aliases):
             return idx
@@ -557,7 +694,8 @@ def parse_credit_csv_rows(
     file_bytes: bytes | BinaryIO,
     *,
     required_header_groups: tuple[tuple[str, ...], ...],
-) -> tuple[str, str | None, str | None, str | None, str | None, list[tuple[str, str, str, int, int, int]]]:
+    return_skipped: bool = False,
+) -> tuple[str, str | None, str | None, str | None, str | None, list[tuple[str, str, str, int, int, int]]] | tuple[str, str | None, str | None, str | None, str | None, list[tuple[str, str, str, int, int, int]], int]:
     """Shared CSV table parser for Chilean credit card CSV statements."""
     text = decode_csv_text(file_bytes)
     preamble, headers, data_rows = extract_csv_table(text, required_header_groups)
@@ -585,6 +723,9 @@ def parse_credit_csv_rows(
     desc_col = find_column_index(headers, ("descripcion", "glosa", "comercio", "detalle"), exclude=used_cols)
     if desc_col is not None:
         used_cols.add(desc_col)
+    moneda_col = find_column_index(headers, ("moneda", "divisa", "currency"), exclude=used_cols)
+    if moneda_col is not None:
+        used_cols.add(moneda_col)
     cuotas_col = find_column_index(headers, ("cuotas", "cuota"), exclude=used_cols)
     if cuotas_col is not None:
         used_cols.add(cuotas_col)
@@ -592,6 +733,7 @@ def parse_credit_csv_rows(
         headers,
         ("valor cuota", "monto cuota", "monto facturado", "monto"),
         exclude=used_cols,
+        exclude_usd=True,
     )
     if valor_cuota_col is not None:
         used_cols.add(valor_cuota_col)
@@ -599,12 +741,20 @@ def parse_credit_csv_rows(
         headers,
         ("monto total", "monto operacion", "monto compra"),
         exclude=used_cols,
+        exclude_usd=True,
     )
     if monto_total_col is not None:
         used_cols.add(monto_total_col)
     titular_col = find_column_index(headers, ("titular", "tarjeta"), exclude=used_cols)
 
+    if valor_cuota_col is None and monto_total_col is None and any(is_usd_header(h) for h in headers):
+        raise ParserError(
+            "La cartola contiene únicamente montos en dólares (USD), "
+            "los cuales no son soportados porque la aplicación opera en pesos chilenos (CLP)."
+        )
+
     raw_rows: list[tuple[str, str, str, int, int, int]] = []
+    skipped_usd_rows = 0
     for row in data_rows:
         if date_col is None or desc_col is None or date_col >= len(row) or desc_col >= len(row):
             continue
@@ -616,19 +766,21 @@ def parse_credit_csv_rows(
         if not iso_date:
             continue
 
+        if moneda_col is not None and moneda_col < len(row) and is_foreign_currency_code(row[moneda_col]):
+            skipped_usd_rows += 1
+            continue
+
+        raw_vc = row[valor_cuota_col] if valor_cuota_col is not None and valor_cuota_col < len(row) else None
+        raw_mt = row[monto_total_col] if monto_total_col is not None and monto_total_col < len(row) else None
+        if is_usd_amount(raw_vc) or is_usd_amount(raw_mt):
+            skipped_usd_rows += 1
+            continue
+
         cuota_str = row[cuotas_col] if cuotas_col is not None and cuotas_col < len(row) else ""
         _, total_cuotas, cuotas_pendientes = parse_installment_spec(cuota_str)
 
-        vc_val = (
-            parse_clp_amount(row[valor_cuota_col])
-            if valor_cuota_col is not None and valor_cuota_col < len(row)
-            else None
-        )
-        mt_val = (
-            parse_clp_amount(row[monto_total_col])
-            if monto_total_col is not None and monto_total_col < len(row)
-            else None
-        )
+        vc_val = parse_clp_amount(raw_vc) if raw_vc is not None else None
+        mt_val = parse_clp_amount(raw_mt) if raw_mt is not None else None
         monto_total, valor_cuota = resolve_credit_amounts(mt_val, vc_val, total_cuotas)
         if monto_total == 0 and valor_cuota == 0:
             continue
@@ -645,6 +797,8 @@ def parse_credit_csv_rows(
 
         raw_rows.append((iso_date, desc_raw, titular, monto_total, cuotas_pendientes, valor_cuota))
 
+    raise_if_usd_only(raw_rows, skipped_usd_rows, preamble_text)
+
     billing_cycle = (
         statement_date[:7]
         if statement_date
@@ -654,6 +808,8 @@ def parse_credit_csv_rows(
             else datetime.now().strftime("%Y-%m")
         )
     )
+    if return_skipped:
+        return preamble_text, statement_date, next_due_date, card_last4, billing_cycle, raw_rows, skipped_usd_rows
     return preamble_text, statement_date, next_due_date, card_last4, billing_cycle, raw_rows
 
 
@@ -661,7 +817,8 @@ def parse_debit_csv_rows(
     file_bytes: bytes | BinaryIO,
     *,
     required_header_groups: tuple[tuple[str, ...], ...],
-) -> tuple[str | None, str | None, int | None, list[tuple[str, str, int, int, int | None]]]:
+    return_skipped: bool = False,
+) -> tuple[str | None, str | None, int | None, list[tuple[str, str, int, int, int | None]]] | tuple[str | None, str | None, int | None, list[tuple[str, str, int, int, int | None]], int]:
     """Shared CSV table parser for Chilean checking/debit CSV statements (dual or signed)."""
     text = decode_csv_text(file_bytes)
     preamble, headers, data_rows = extract_csv_table(text, required_header_groups)
@@ -681,18 +838,43 @@ def parse_debit_csv_rows(
     desc_col = find_column_index(headers, ("descripcion", "glosa", "detalle", "movimiento"), exclude=used_cols)
     if desc_col is not None:
         used_cols.add(desc_col)
-    cargo_col = find_column_index(headers, ("cargos", "cargo", "cheques y cargos", "cheques"), exclude=used_cols)
+    moneda_col = find_column_index(headers, ("moneda", "divisa", "currency"), exclude=used_cols)
+    if moneda_col is not None:
+        used_cols.add(moneda_col)
+    cargo_col = find_column_index(
+        headers,
+        ("cargos", "cargo", "cheques y cargos", "cheques"),
+        exclude=used_cols,
+        exclude_usd=True,
+    )
     if cargo_col is not None:
         used_cols.add(cargo_col)
-    abono_col = find_column_index(headers, ("abonos", "abono", "depositos y abonos", "depositos"), exclude=used_cols)
+    abono_col = find_column_index(
+        headers,
+        ("abonos", "abono", "depositos y abonos", "depositos"),
+        exclude=used_cols,
+        exclude_usd=True,
+    )
     if abono_col is not None:
         used_cols.add(abono_col)
-    monto_col = find_column_index(headers, ("monto", "importe"), exclude=used_cols)
+    monto_col = find_column_index(headers, ("monto", "importe"), exclude=used_cols, exclude_usd=True)
     if monto_col is not None:
         used_cols.add(monto_col)
-    saldo_col = find_column_index(headers, ("saldo", "saldo contable", "saldo disponible"), exclude=used_cols)
+    saldo_col = find_column_index(
+        headers,
+        ("saldo", "saldo contable", "saldo disponible"),
+        exclude=used_cols,
+        exclude_usd=True,
+    )
+
+    if cargo_col is None and abono_col is None and monto_col is None and any(is_usd_header(h) for h in headers):
+        raise ParserError(
+            "La cartola contiene únicamente montos en dólares (USD), "
+            "los cuales no son soportados porque la aplicación opera en pesos chilenos (CLP)."
+        )
 
     raw_rows: list[tuple[str, str, int, int, int | None]] = []
+    skipped_usd_rows = 0
     for row in data_rows:
         if date_col is None or desc_col is None or date_col >= len(row) or desc_col >= len(row):
             continue
@@ -703,21 +885,21 @@ def parse_debit_csv_rows(
         if not iso_date:
             continue
 
-        cargo_val = (
-            parse_clp_amount(row[cargo_col])
-            if cargo_col is not None and cargo_col < len(row)
-            else None
-        )
-        abono_val = (
-            parse_clp_amount(row[abono_col])
-            if abono_col is not None and abono_col < len(row)
-            else None
-        )
-        saldo_val = (
-            parse_clp_amount(row[saldo_col])
-            if saldo_col is not None and saldo_col < len(row)
-            else None
-        )
+        if moneda_col is not None and moneda_col < len(row) and is_foreign_currency_code(row[moneda_col]):
+            skipped_usd_rows += 1
+            continue
+
+        raw_cargo = row[cargo_col] if cargo_col is not None and cargo_col < len(row) else None
+        raw_abono = row[abono_col] if abono_col is not None and abono_col < len(row) else None
+        raw_monto = row[monto_col] if monto_col is not None and monto_col < len(row) else None
+        raw_saldo = row[saldo_col] if saldo_col is not None and saldo_col < len(row) else None
+        if any(is_usd_amount(v) for v in (raw_cargo, raw_abono, raw_monto, raw_saldo)):
+            skipped_usd_rows += 1
+            continue
+
+        cargo_val = parse_clp_amount(raw_cargo) if raw_cargo is not None else None
+        abono_val = parse_clp_amount(raw_abono) if raw_abono is not None else None
+        saldo_val = parse_clp_amount(raw_saldo) if raw_saldo is not None else None
 
         if cargo_col is not None or abono_col is not None:
             if abono_val is not None and abono_val > 0:
@@ -728,8 +910,8 @@ def parse_debit_csv_rows(
                 monto = abs(cargo_val)
             else:
                 continue
-        elif monto_col is not None and monto_col < len(row):
-            signed_val = parse_clp_amount(row[monto_col])
+        elif raw_monto is not None:
+            signed_val = parse_clp_amount(raw_monto)
             if signed_val is None or signed_val == 0:
                 continue
             is_income = 1 if signed_val > 0 else 0
@@ -739,9 +921,13 @@ def parse_debit_csv_rows(
 
         raw_rows.append((iso_date, desc_raw, monto, is_income, saldo_val))
 
+    raise_if_usd_only(raw_rows, skipped_usd_rows, preamble_text)
+
     if saldo_disponible is None and raw_rows:
         saldo_disponible = raw_rows[-1][4]
 
+    if return_skipped:
+        return statement_date, account_number, saldo_disponible, raw_rows, skipped_usd_rows
     return statement_date, account_number, saldo_disponible, raw_rows
 
 
@@ -875,21 +1061,34 @@ def parse_credit_pdf_lines(
     card_last4 = extract_card_last4(joined)
 
     in_table = False
+    in_usd_section = False
+    skipped_usd_rows = 0
     titular = "Titular"
     pending: list[str] = []
     raw_rows: list[tuple[str, str, str, int, int, int]] = []
     noise_prefixes = tuple(strip_accents(p).lower() for p in (*_CREDIT_NOISE_PREFIXES, *extra_noise_prefixes))
 
     def _try_match_credit(text_line: str) -> bool:
+        nonlocal skipped_usd_rows
         m_inst = _PDF_CREDIT_INSTALLMENT_RE.match(text_line)
         if m_inst:
             iso_date = parse_chilean_date(m_inst.group("date"), reference_date=statement_date)
             if not iso_date:
                 return False
             desc_raw = " ".join(m_inst.group("desc").split()).strip()
+            raw_mt = m_inst.group("monto_total")
+            raw_vc = m_inst.group("valor_cuota")
+            if (
+                has_trailing_usd_marker(desc_raw, raw_mt)
+                or has_trailing_usd_marker(desc_raw, raw_vc)
+                or is_usd_amount(raw_mt)
+                or is_usd_amount(raw_vc)
+            ):
+                skipped_usd_rows += 1
+                return True
             _, total_cuotas, cuotas_pendientes = parse_installment_spec(m_inst.group("cuota"))
-            mt_val = parse_clp_amount(m_inst.group("monto_total")) if m_inst.group("monto_total") else None
-            vc_val = parse_clp_amount(m_inst.group("valor_cuota"))
+            mt_val = parse_clp_amount(raw_mt) if raw_mt else None
+            vc_val = parse_clp_amount(raw_vc)
             monto_total, valor_cuota = resolve_credit_amounts(mt_val, vc_val, total_cuotas)
             raw_rows.append((iso_date, desc_raw, titular, monto_total, cuotas_pendientes, valor_cuota))
             return True
@@ -900,7 +1099,11 @@ def parse_credit_pdf_lines(
             if not iso_date:
                 return False
             desc_raw = " ".join(m_single.group("desc").split()).strip()
-            monto_val = parse_clp_amount(m_single.group("monto"))
+            raw_monto = m_single.group("monto")
+            if has_trailing_usd_marker(desc_raw, raw_monto) or is_usd_amount(raw_monto):
+                skipped_usd_rows += 1
+                return True
+            monto_val = parse_clp_amount(raw_monto)
             if monto_val is None:
                 return False
             raw_rows.append((iso_date, desc_raw, titular, monto_val, 0, monto_val))
@@ -912,6 +1115,19 @@ def parse_credit_pdf_lines(
         if not s:
             continue
         s_ascii_upper = strip_accents(s).upper()
+
+        if is_usd_section_header(s):
+            in_usd_section = True
+            pending.clear()
+            if re.search(r"^FECHA\s+(?:DESCRIPCION|GLOSA|COMERCIO|DETALLE)\b", s_ascii_upper):
+                in_table = True
+            continue
+        if is_clp_section_header(s):
+            in_usd_section = False
+            pending.clear()
+            if re.search(r"^FECHA\s+(?:DESCRIPCION|GLOSA|COMERCIO|DETALLE)\b", s_ascii_upper):
+                in_table = True
+            continue
 
         if re.search(r"^FECHA\s+(?:DESCRIPCION|GLOSA|COMERCIO|DETALLE)\b", s_ascii_upper):
             in_table = True
@@ -934,6 +1150,12 @@ def parse_credit_pdf_lines(
         if any(s_ascii_lower.startswith(p) for p in noise_prefixes):
             continue
 
+        if in_usd_section:
+            if _PDF_DATE_START_RE.match(s):
+                skipped_usd_rows += 1
+            pending.clear()
+            continue
+
         if _PDF_DATE_START_RE.match(s):
             pending = [s]
             if _try_match_credit(s):
@@ -942,6 +1164,8 @@ def parse_credit_pdf_lines(
             pending.append(s)
             if _try_match_credit(" ".join(pending)):
                 pending.clear()
+
+    raise_if_usd_only(raw_rows, skipped_usd_rows, joined)
 
     billing_cycle = (
         statement_date[:7]
@@ -963,6 +1187,7 @@ def parse_credit_pdf_lines(
         bank_id=bank_id,
         parser_id=parser_id,
         account_type="credit_cmr",
+        skipped_foreign_currency_rows=skipped_usd_rows,
     )
 
 
@@ -984,20 +1209,33 @@ def parse_debit_pdf_lines(
     saldo_disponible = extract_saldo_disponible(joined)
 
     in_table = False
+    in_usd_section = False
+    skipped_usd_rows = 0
     pending: list[str] = []
     raw_rows: list[tuple[str, str, int, int, int | None]] = []
     noise_prefixes = tuple(strip_accents(p).lower() for p in (*_DEBIT_NOISE_PREFIXES, *extra_noise_prefixes))
 
     def _try_match_debit(text_line: str) -> bool:
+        nonlocal skipped_usd_rows
         m_dual = _PDF_DEBIT_DUAL_RE.match(text_line)
         if m_dual:
             iso_date = parse_chilean_date(m_dual.group("date"), reference_date=statement_date)
             if not iso_date:
                 return False
             desc_raw = " ".join(m_dual.group("desc").split()).strip()
-            cargo_val = parse_clp_amount(m_dual.group("cargo"))
-            abono_val = parse_clp_amount(m_dual.group("abono"))
-            saldo_val = parse_clp_amount(m_dual.group("saldo"))
+            raw_cargo = m_dual.group("cargo")
+            raw_abono = m_dual.group("abono")
+            raw_saldo = m_dual.group("saldo")
+            if (
+                has_trailing_usd_marker(desc_raw, raw_cargo)
+                or has_trailing_usd_marker(desc_raw, raw_abono)
+                or any(is_usd_amount(v) for v in (raw_cargo, raw_abono, raw_saldo))
+            ):
+                skipped_usd_rows += 1
+                return True
+            cargo_val = parse_clp_amount(raw_cargo)
+            abono_val = parse_clp_amount(raw_abono)
+            saldo_val = parse_clp_amount(raw_saldo)
             if abono_val is not None and abono_val > 0:
                 is_income = 1
                 monto = abs(abono_val)
@@ -1015,8 +1253,17 @@ def parse_debit_pdf_lines(
             if not iso_date:
                 return False
             desc_raw = " ".join(m_signed.group("desc").split()).strip()
-            monto_val = parse_clp_amount(m_signed.group("monto"))
-            saldo_val = parse_clp_amount(m_signed.group("saldo"))
+            raw_monto = m_signed.group("monto")
+            raw_saldo = m_signed.group("saldo")
+            if (
+                has_trailing_usd_marker(desc_raw, raw_monto)
+                or is_usd_amount(raw_monto)
+                or is_usd_amount(raw_saldo)
+            ):
+                skipped_usd_rows += 1
+                return True
+            monto_val = parse_clp_amount(raw_monto)
+            saldo_val = parse_clp_amount(raw_saldo)
             if monto_val is None or monto_val == 0:
                 return False
             is_income = 1 if monto_val > 0 else 0
@@ -1031,6 +1278,19 @@ def parse_debit_pdf_lines(
             continue
         s_ascii_upper = strip_accents(s).upper()
 
+        if is_usd_section_header(s):
+            in_usd_section = True
+            pending.clear()
+            if re.search(r"^FECHA\s+(?:DESCRIPCION|DETALLE|GLOSA)\b", s_ascii_upper):
+                in_table = True
+            continue
+        if is_clp_section_header(s):
+            in_usd_section = False
+            pending.clear()
+            if re.search(r"^FECHA\s+(?:DESCRIPCION|DETALLE|GLOSA)\b", s_ascii_upper):
+                in_table = True
+            continue
+
         if re.search(r"^FECHA\s+(?:DESCRIPCION|DETALLE|GLOSA)\b", s_ascii_upper):
             in_table = True
             pending.clear()
@@ -1043,6 +1303,12 @@ def parse_debit_pdf_lines(
         if any(s_ascii_lower.startswith(p) for p in noise_prefixes):
             continue
 
+        if in_usd_section:
+            if _PDF_DATE_START_RE.match(s):
+                skipped_usd_rows += 1
+            pending.clear()
+            continue
+
         if _PDF_DATE_START_RE.match(s):
             pending = [s]
             if _try_match_debit(s):
@@ -1051,6 +1317,8 @@ def parse_debit_pdf_lines(
             pending.append(s)
             if _try_match_debit(" ".join(pending)):
                 pending.clear()
+
+    raise_if_usd_only(raw_rows, skipped_usd_rows, joined)
 
     if saldo_disponible is None and raw_rows:
         saldo_disponible = raw_rows[-1][4]
@@ -1065,4 +1333,5 @@ def parse_debit_pdf_lines(
         bank_id=bank_id,
         parser_id=parser_id,
         account_type="debit_checking",
+        skipped_foreign_currency_rows=skipped_usd_rows,
     )

@@ -48,6 +48,7 @@ def _get_duplicate_installment_ids_for_monto(conn) -> set[int]:
         FROM transactions
         WHERE account_type = 'credit_cmr'
           AND tx_type NOT IN ('pago_tarjeta', 'pago_anticipado')
+          AND COALESCE(categorized_by, '') != 'split_parent'
           AND (cuotas_pendientes >= 1 OR ABS(monto - ABS(valor_cuota)) > 10)
         ORDER BY billing_cycle ASC, id ASC
         """
@@ -202,6 +203,7 @@ def analytics_summary(
             LEFT JOIN categories c ON c.id = t.category_id
             LEFT JOIN subcategories s ON s.id = t.subcategory_id
             WHERE {month_col} = ? {titular_sql} {acct_sql}
+              AND COALESCE(t.categorized_by, '') != 'split_parent'
             """,
             params_month,
         ).fetchall()
@@ -703,6 +705,7 @@ def analytics_summary(
                 WHERE account_type = 'debit_checking'
                   AND billing_cycle > ?
                   AND purchase_date <= ?
+                  AND COALESCE(categorized_by, '') != 'split_parent'
                 """,
                 (selected_month, tx_bal_row["purchase_date"]),
             ).fetchall()
@@ -764,6 +767,7 @@ def analytics_summary(
                 FROM transactions t
                 WHERE t.account_type = ?
                   AND t.tx_type != 'pago_tarjeta'
+                  AND COALESCE(t.categorized_by, '') != 'split_parent'
                   AND {month_col} <= ?
                 """,
                 (acct, selected_month),

@@ -494,6 +494,8 @@ def build_installment_projections(
         WHERE t.cuotas_pendientes >= 1
           AND t.tx_type NOT IN ('pago_tarjeta', 'pago_anticipado', 'traspaso_propio', 'ahorro_inversion')
           AND t.valor_cuota > 0
+          AND COALESCE(t.categorized_by, '') != 'split_parent'
+          AND COALESCE(t.exclude_from_summary, FALSE) = FALSE
           {titular_sql}
           {card_sql}
         ORDER BY t.purchase_date DESC, t.id DESC
@@ -879,6 +881,7 @@ def compute_credit_cards_usage(
               {cid_sql}
               AND billing_cycle = ?
               AND tx_type = 'pago_anticipado'
+              AND COALESCE(categorized_by, '') != 'split_parent'
             """,
             (*cid_params, card_cycle),
         ).fetchone()[0]

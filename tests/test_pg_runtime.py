@@ -491,3 +491,124 @@ def test_runtime_config_tenant_and_helpers(monkeypatch, tmp_path):
     sqlite_wrap = dr_mod.CompatConnection(dummy, is_postgres=False)
     set_pg_tenant(sqlite_wrap, "not-a-uuid")  # no-op in SQLite
 
+
+def test_no_sqlite_datetime_now_in_runtime_code():
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    runtime_files = list((repo_root / "app" / "routers").glob("*.py")) + [
+        repo_root / "app" / name
+        for name in (
+            "auth.py",
+            "billing.py",
+            "analytics.py",
+            "projections.py",
+            "privacy.py",
+            "helpers.py",
+            "categorizer.py",
+            "db_runtime.py",
+        )
+    ]
+    offenders: list[str] = []
+    for path in runtime_files:
+        if not path.exists():
+            continue
+        text = path.read_text(encoding="utf-8")
+        if "datetime('now')" in text:
+            offenders.append(str(path.relative_to(repo_root)))
+    assert offenders == [], f"Found SQLite-only datetime('now') in runtime code: {offenders}"
+
+
+def test_ingest_debit_statement_reconciles_legacy_negative_amounts(tmp_path):
+    from types import SimpleNamespace
+    from app.db import get_conn, init_db
+    from app.db_runtime import CompatConnection
+    from app.migrations import migrate
+    from app.utils import make_legacy_signed_debit_dedup_key
+    from app.routers.uploads import _ingest_debit_statement
+
+    db_path = tmp_path / "debit_reconcile.db"
+    init_db(db_path)
+    migrate(db_path)
+
+    with get_conn(db_path) as raw_conn:
+        conn = CompatConnection(raw_conn, is_postgres=False)
+        # Insert a legacy signed negative debit transaction and a matching negative-monto existing tx
+        legacy_key = make_legacy_signed_debit_dedup_key("2026-02-10", "COMPRA TEST", -5000, 0, 1)
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, occurrence_index, account_type, purchase_date, purchase_month, billing_cycle,
+                description_raw, description_clean, titular_adicional, monto, saldo, is_income,
+                cuotas_pendientes, valor_cuota, tx_type, categorized_by, updated_at
+            )
+            VALUES (?, 1, 'debit_checking', '2026-02-10', '2026-02', '2026-02',
+                    'COMPRA TEST', 'Compra Test', 'Titular', -5000, NULL, 0,
+                    0, -5000, 'gasto', 'uncategorized', '2020-01-01 00:00:00')
+            """,
+            (legacy_key,),
+        )
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, occurrence_index, account_type, purchase_date, purchase_month, billing_cycle,
+                description_raw, description_clean, titular_adicional, monto, saldo, is_income,
+                cuotas_pendientes, valor_cuota, tx_type, categorized_by, updated_at
+            )
+            VALUES ('new-positive-key', 1, 'debit_checking', '2026-02-11', '2026-02', '2026-02',
+                    'COMPRA POS', 'Compra Pos', 'Titular', -3000, 10000, 0,
+                    0, -3000, 'gasto', 'uncategorized', '2020-01-01 00:00:00')
+            """
+        )
+
+        stmt = SimpleNamespace(
+            statement_date="2026-02-28",
+            billing_cycle="2026-02",
+            account_number="123456",
+            saldo_disponible=50000,
+            transactions=[
+                SimpleNamespace(
+                    dedup_key="reconciled-key-1",
+                    purchase_date="2026-02-10",
+                    purchase_month="2026-02",
+                    billing_cycle="2026-02",
+                    description_raw="COMPRA TEST",
+                    description_clean="Compra Test",
+                    monto=5000,
+                    saldo=20000,
+                    is_income=False,
+                    tx_type="gasto",
+                    occurrence_index=1,
+                ),
+                SimpleNamespace(
+                    dedup_key="new-positive-key",
+                    purchase_date="2026-02-11",
+                    purchase_month="2026-02",
+                    billing_cycle="2026-02",
+                    description_raw="COMPRA POS",
+                    description_clean="Compra Pos",
+                    monto=3000,
+                    saldo=10000,
+                    is_income=False,
+                    tx_type="gasto",
+                    occurrence_index=1,
+                ),
+            ],
+        )
+
+        summary = _ingest_debit_statement(conn, "cartola.pdf", stmt)
+        assert summary["skipped_rows"] == 2
+        row1 = conn.execute(
+            "SELECT monto, valor_cuota, updated_at FROM transactions WHERE dedup_key = 'reconciled-key-1'"
+        ).fetchone()
+        assert row1["monto"] == 5000
+        assert row1["valor_cuota"] == 5000
+        assert row1["updated_at"] != "2020-01-01 00:00:00"
+
+        row2 = conn.execute(
+            "SELECT monto, valor_cuota, updated_at FROM transactions WHERE dedup_key = 'new-positive-key'"
+        ).fetchone()
+        assert row2["monto"] == 3000
+        assert row2["valor_cuota"] == 3000
+        assert row2["updated_at"] != "2020-01-01 00:00:00"
+

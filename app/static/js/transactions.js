@@ -2,7 +2,7 @@ import { loadDashboard, updateUncategorizedBadge } from "./dashboard.js";
 import { closeModal, openModal } from "./navigation.js";
 import { getSubcategories, syncSubcategorySelect } from "./selects.js";
 import { state } from "./state.js";
-import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, suggestPattern, toast } from "./utils.js";
+import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, safeColor, suggestPattern, toast } from "./utils.js";
 
 export function distributeEqualSplit(totalAmount, count) {
   const total = Math.abs(Math.round(Number(totalAmount) || 0));
@@ -14,6 +14,62 @@ export function distributeEqualSplit(totalAmount, count) {
     parts.push(i === n - 1 ? base + rem : base);
   }
   return parts;
+}
+
+export function computeManualValorCuota(monto, cuotasPendientes) {
+  const m = Number(monto);
+  if (!Number.isFinite(m) || m <= 0) return 0;
+  const c = Math.max(0, Math.round(Number(cuotasPendientes) || 0));
+  if (c <= 1) return Math.round(m);
+  return Math.round(m / c);
+}
+
+export function buildManualTransactionPayload(values = {}) {
+  const accountType = values.accountType || "credit_cmr";
+  const isCmr = accountType === "credit_cmr";
+  const rawType = values.rawType || "gasto";
+  const txType = rawType === "transferencia_in" ? "transferencia" : rawType;
+  const isIncome = rawType === "ingreso" || rawType === "transferencia_in";
+  const monto = Math.round(Number(values.monto) || 0);
+  const cuotasPendientes = isCmr ? Math.max(0, Math.round(Number(values.cuotasPendientes) || 0)) : 0;
+
+  let valorCuota = null;
+  if (isCmr && cuotasPendientes > 0) {
+    const rawVc = values.valorCuota;
+    const parsedVc = rawVc !== null && rawVc !== undefined && String(rawVc).trim() !== ""
+      ? Math.round(Number(rawVc))
+      : NaN;
+    valorCuota = Number.isFinite(parsedVc) && parsedVc > 0
+      ? parsedVc
+      : computeManualValorCuota(Math.abs(monto), cuotasPendientes);
+  }
+
+  const showCats = txType !== "terceros" && txType !== "pago_anticipado";
+  const categoryId = showCats && values.categoryId ? Number(values.categoryId) : null;
+  const subcategoryId = showCats && values.subcategoryId ? Number(values.subcategoryId) : null;
+  const thirdPartyName = txType === "terceros"
+    ? String(values.thirdPartyName || "").trim() || null
+    : null;
+  const billingCycle = String(values.billingCycle || "").trim() || null;
+  const notes = String(values.notes || "").trim() || null;
+
+  return {
+    account_type: accountType,
+    credit_card_id: isCmr && values.creditCardId ? Number(values.creditCardId) : null,
+    tx_type: txType,
+    is_income: isIncome,
+    purchase_date: values.purchaseDate || "",
+    titular_adicional: isCmr ? (values.titularAdicional || "Titular") : "Titular",
+    description: String(values.description || ""),
+    monto,
+    cuotas_pendientes: cuotasPendientes,
+    valor_cuota: valorCuota,
+    category_id: categoryId,
+    subcategory_id: subcategoryId,
+    third_party_name: thirdPartyName,
+    billing_cycle: billingCycle,
+    notes,
+  };
 }
 
 export function validateSplitParts(totalAmount, parts) {
@@ -448,11 +504,11 @@ export function renderTxRowHtml(tx) {
   const dispMonto = (!isDebit && Number(tx.valor_cuota) < 0 && Number(tx.monto) > 0) ? -Number(tx.monto) : Number(tx.monto);
   let acctPill = `<span class="pill pill-info">CMR</span>`;
   if (tx.account_type === "credit_cmr" && tx.credit_card_name) {
-    const ccColor = tx.credit_card_color || "#4338ca";
+    const ccColor = safeColor(tx.credit_card_color, "#4338ca");
     const ccLabel = tx.credit_card_last4
       ? `${tx.credit_card_name} #${tx.credit_card_last4}`
       : tx.credit_card_name;
-    acctPill = `<span class="card-badge" style="--card-color:${esc(ccColor)}"><span class="card-badge-dot"></span>${esc(ccLabel)}</span>`;
+    acctPill = `<span class="card-badge" style="--card-color:${ccColor}"><span class="card-badge-dot"></span>${esc(ccLabel)}</span>`;
   } else if (tx.account_type === "debit_checking") {
     acctPill = `<span class="pill ${isIncome ? "pill-ok" : "pill-over"}">${isIncome ? "Débito · Abono" : "Débito · Cargo"}</span>`;
   } else if (tx.account_type === "mercado_pago") {

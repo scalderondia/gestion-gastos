@@ -63,13 +63,14 @@ def parse_bci_credit_lines(
 
 def parse_bci_credit_csv(file_bytes: bytes | BinaryIO) -> ParsedStatement:
     """Parse a Banco BCI credit card CSV export."""
-    _, statement_date, next_due_date, card_last4, billing_cycle, raw_rows = parse_credit_csv_rows(
+    _, statement_date, next_due_date, card_last4, billing_cycle, raw_rows, skipped_usd_rows = parse_credit_csv_rows(
         file_bytes,
         required_header_groups=(
             ("fecha", "fecha transaccion", "fecha compra"),
             ("descripcion", "glosa", "comercio", "detalle"),
             ("valor cuota", "monto cuota", "monto facturado", "monto"),
         ),
+        return_skipped=True,
     )
     transactions = build_credit_transactions(raw_rows, billing_cycle=billing_cycle)
     return ParsedStatement(
@@ -82,6 +83,7 @@ def parse_bci_credit_csv(file_bytes: bytes | BinaryIO) -> ParsedStatement:
         bank_id="bci",
         parser_id="bci_credit",
         account_type="credit_cmr",
+        skipped_foreign_currency_rows=skipped_usd_rows,
     )
 
 
@@ -101,13 +103,14 @@ def parse_bci_debit_lines(
 
 def parse_bci_debit_csv(file_bytes: bytes | BinaryIO) -> DebitStatement:
     """Parse a Banco BCI checking/Cuenta Vista CSV export."""
-    statement_date, account_number, saldo_disponible, raw_rows = parse_debit_csv_rows(
+    statement_date, account_number, saldo_disponible, raw_rows, skipped_usd_rows = parse_debit_csv_rows(
         file_bytes,
         required_header_groups=(
             ("fecha", "fecha transaccion", "fecha movimiento"),
             ("descripcion", "glosa", "detalle"),
             ("cargos", "cargo", "monto"),
         ),
+        return_skipped=True,
     )
     transactions, billing_cycle = build_debit_transactions(raw_rows)
     return DebitStatement(
@@ -119,6 +122,7 @@ def parse_bci_debit_csv(file_bytes: bytes | BinaryIO) -> DebitStatement:
         bank_id="bci",
         parser_id="bci_debit",
         account_type="debit_checking",
+        skipped_foreign_currency_rows=skipped_usd_rows,
     )
 
 
