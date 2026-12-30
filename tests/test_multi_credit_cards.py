@@ -828,3 +828,57 @@ def test_update_credit_card_limit_persists_and_updates_summary(client: TestClien
     assert sum_all["kpis"]["cmr_credit_limit"] != 9999999
 
 
+def test_issue140_global_summary_and_net_worth_vs_card_filtered_summary(client: TestClient):
+    card_a, card_b = _setup_two_cards(client)
+    cats = client.get("/api/categories").json()
+    food_cat_id = cats[0]["id"]
+    client.patch(f"/api/categories/{food_cat_id}", json={"monthly_budget": 300000})
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO uploads (filename, account_type, billing_cycle, saldo_disponible, total_rows, inserted_rows)
+            VALUES ('debit_nov.pdf', 'debit_checking', '2026-11', 1000000, 0, 0)
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, account_type, credit_card_id, purchase_date, purchase_month,
+                billing_cycle, description_raw, description_clean, titular_adicional,
+                monto, cuotas_pendientes, valor_cuota, tx_type, category_id, third_party_name,
+                exclude_from_summary
+            ) VALUES
+            ('i140_a_own', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'JUMBO A', 'JUMBO A', 'Titular', 120000, 0, 120000, 'gasto', ?, NULL, 0),
+            ('i140_b_tit', 'credit_cmr', ?, '2026-11-11', '2026-11', '2026-11', 'LIDER B', 'LIDER B', 'Titular', 50000, 0, 50000, 'gasto', ?, NULL, 0),
+            ('i140_b_adi', 'credit_cmr', ?, '2026-11-12', '2026-11', '2026-11', 'CAFE B', 'CAFE B', 'Adicional', 20000, 0, 20000, 'gasto', NULL, NULL, 0),
+            ('i140_b_ter', 'credit_cmr', ?, '2026-11-13', '2026-11', '2026-11', 'TERCERO B', 'TERCERO B', 'Titular', 30000, 0, 30000, 'tercero', NULL, 'Juan', 0),
+            ('i140_b_ign', 'credit_cmr', ?, '2026-11-14', '2026-11', '2026-11', 'IGNOR B', 'IGNOR B', 'Titular', 10000, 0, 10000, 'gasto', NULL, NULL, 1)
+            """,
+            (card_a, food_cat_id, card_b, food_cat_id, card_b, card_b, card_b),
+        )
+
+    sum_global = client.get("/api/analytics/summary?month=2026-11").json()
+    assert sum_global["kpis"]["credit_spent"] == 190000
+    assert sum_global["kpis"]["debit_balance"] == 1000000
+    assert len(sum_global["credit_cards_breakdown"]) >= 2
+
+    sum_b = client.get(f"/api/analytics/summary?month=2026-11&credit_card_id={card_b}").json()
+    assert sum_b["kpis"]["credit_spent"] == 70000
+    assert sum_b["kpis"]["titular_spent"] == 50000
+    assert sum_b["kpis"]["adicional_spent"] == 20000
+    assert sum_b["kpis"]["third_party_total"] == 30000
+    assert sum_b["kpis"]["ignored_credit_total"] == 10000
+    assert sum_b["kpis"]["cmr_credit_used"] == 100000
+    assert all(c["spent_1c"] == 50000 for c in sum_b["by_category"] if c["category_id"] == food_cat_id)
+    assert len(sum_b["top_expenses"]) == 2
+
+    nw = client.get("/api/analytics/net-worth").json()
+    by_card_nw = {c["credit_card_id"]: c for c in nw["liabilities"]["by_card"]}
+    assert card_a in by_card_nw and card_b in by_card_nw
+    assert by_card_nw[card_a]["current_cycle_1c"] == 120000
+    assert by_card_nw[card_b]["current_cycle_1c"] == 70000
+    assert nw["liabilities"]["cmr_current_1c"] == 190000
+
+
+

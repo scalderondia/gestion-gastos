@@ -15,12 +15,10 @@ export async function loadProjections() {
     titular,
     scenario,
   });
-  const nwQs = new URLSearchParams();
   if (creditCardId && creditCardId !== "all") {
     projQs.set("credit_card_id", creditCardId);
-    nwQs.set("credit_card_id", creditCardId);
   }
-  const nwUrl = nwQs.toString() ? `/api/analytics/net-worth?${nwQs}` : "/api/analytics/net-worth";
+  const nwUrl = "/api/analytics/net-worth";
   let data, nw, nwHistory;
   try {
     [data, nw, nwHistory] = await Promise.all([

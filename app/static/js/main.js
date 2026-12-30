@@ -313,13 +313,15 @@ async function init() {
     } else {
       toast("Todos los gastos fijos de este mes ya estaban cargados");
     }
-    loadMonthClosing(m, state.dash.data.kpis);
+    const g = state.dash.globalData || state.dash.data;
+    loadMonthClosing(m, g.kpis, g.month_forecast, { cards: g.credit_cards_breakdown || [] });
   });
   document.getElementById("importThirdPartyPendingBtn")?.addEventListener("click", async () => {
     const m = state.dash.month || new Date().toISOString().slice(0, 7);
     const res = await api(`/api/pending-items/import-third-party?month=${encodeURIComponent(m)}`, { method: "POST" });
     toast(res.inserted > 0 ? `${res.inserted} cuota(s) de terceros importadas` : "Todas las cuotas de terceros de este mes ya estaban cargadas");
-    loadMonthClosing(m, state.dash.data.kpis);
+    const g = state.dash.globalData || state.dash.data;
+    loadMonthClosing(m, g.kpis, g.month_forecast, { cards: g.credit_cards_breakdown || [] });
   });
   document.getElementById("exportCsvBtn")?.addEventListener("click", () => {
     const f = state.txFilters;
@@ -699,7 +701,8 @@ async function init() {
       }),
     });
     e.target.reset();
-    loadMonthClosing(m, state.dash.data.kpis);
+    const g = state.dash.globalData || state.dash.data;
+    loadMonthClosing(m, g.kpis, g.month_forecast, { cards: g.credit_cards_breakdown || [] });
   });
   document.getElementById("newReceivableForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -715,7 +718,8 @@ async function init() {
       }),
     });
     e.target.reset();
-    loadMonthClosing(m, state.dash.data.kpis);
+    const g = state.dash.globalData || state.dash.data;
+    loadMonthClosing(m, g.kpis, g.month_forecast, { cards: g.credit_cards_breakdown || [] });
   });
 
   document.getElementById("cmrLimitForm").addEventListener("submit", async (e) => {

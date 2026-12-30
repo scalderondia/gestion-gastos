@@ -18,19 +18,37 @@ export async function loadDashboard() {
     titular,
     account_type: accountType || "all",
   });
-  if (creditCardId && creditCardId !== "all") qs.set("credit_card_id", creditCardId);
-  const nwQs = new URLSearchParams();
-  if (creditCardId && creditCardId !== "all") nwQs.set("credit_card_id", creditCardId);
-  const nwUrl = nwQs.toString() ? `/api/analytics/net-worth?${nwQs}` : "/api/analytics/net-worth";
-  let data, nw;
+  const hasCardFilter = Boolean(creditCardId && creditCardId !== "all");
+  if (hasCardFilter) qs.set("credit_card_id", creditCardId);
+  const nwUrl = "/api/analytics/net-worth";
+  let data, globalData, nw;
   try {
-    [data, nw] = await Promise.all([
-      api(`/api/analytics/summary?${qs}`, { signal }),
-      api(nwUrl, { signal }).catch((err) => {
-        if (isAbortError(err)) throw err;
-        return null;
-      }),
-    ]);
+    if (hasCardFilter) {
+      const globalQs = new URLSearchParams({
+        month: month || "latest",
+        month_mode: monthMode,
+        amount_mode: "valor_cuota",
+        titular: "all",
+        account_type: "all",
+      });
+      [data, globalData, nw] = await Promise.all([
+        api(`/api/analytics/summary?${qs}`, { signal }),
+        api(`/api/analytics/summary?${globalQs}`, { signal }),
+        api(nwUrl, { signal }).catch((err) => {
+          if (isAbortError(err)) throw err;
+          return null;
+        }),
+      ]);
+    } else {
+      [data, nw] = await Promise.all([
+        api(`/api/analytics/summary?${qs}`, { signal }),
+        api(nwUrl, { signal }).catch((err) => {
+          if (isAbortError(err)) throw err;
+          return null;
+        }),
+      ]);
+      globalData = data;
+    }
     if (!isCurrent()) return;
   } catch (err) {
     if (isAbortError(err)) return;
@@ -40,9 +58,10 @@ export async function loadDashboard() {
     release();
   }
   state.dash.data = data;
+  state.dash.globalData = globalData;
   if (nw) state.netWorth = nw;
 
-  const months = data.available_months || [];
+  const months = globalData.available_months || [];
   if (months.length === 0) {
     syncMonthSelects([], null);
     document.getElementById("dashEmptyState").classList.remove("hidden");
@@ -54,16 +73,21 @@ export async function loadDashboard() {
   document.getElementById("dashEmptyState").classList.add("hidden");
   document.getElementById("dashContent").classList.remove("hidden");
 
-  syncMonthSelects(months, data.selected_month, { preserveTxMonth: state.tab === "transactions" });
+  syncMonthSelects(months, globalData.selected_month, { preserveTxMonth: state.tab === "transactions" });
   if (state.tab === "dashboard" && !state.openModal) {
     replaceHistoryState(null);
   }
 
-  updateUncategorizedBadge(data.kpis.total_uncategorized_count ?? data.kpis.uncategorized_count);
-  updatePendingReconciliationsBadge(data.kpis.pending_reconciliations_count || 0);
-  loadMonthClosing(data.selected_month, data.kpis, data.month_forecast);
-  renderKPIs(data.kpis);
-  renderCreditCardsBreakdown(data.credit_cards_breakdown || [], creditCardId, accountType);
+  updateUncategorizedBadge(globalData.kpis.total_uncategorized_count ?? globalData.kpis.uncategorized_count);
+  updatePendingReconciliationsBadge(globalData.kpis.pending_reconciliations_count || 0);
+  loadMonthClosing(globalData.selected_month, globalData.kpis, globalData.month_forecast, {
+    cards: globalData.credit_cards_breakdown || [],
+  });
+  renderKPIs(data.kpis, {
+    globalKpis: globalData.kpis,
+    globalForecast: globalData.month_forecast,
+  });
+  renderCreditCardsBreakdown(globalData.credit_cards_breakdown || [], creditCardId, accountType);
   renderBudgetBars(data.by_category);
   renderTotalSpentByCategory(data.by_category, data.kpis.own_spent);
   renderTopExpenses(data.top_expenses);
@@ -152,7 +176,29 @@ export function updateUncategorizedBadge(count) {
   }
 }
 
-export function renderKPIs(k) {
+export function resolveCardCupoBreakdown(nw, kpis, creditCardId) {
+  const used = Number(kpis?.cmr_credit_used || 0);
+  if (!nw?.liabilities) {
+    return { ownCmrUsed: used, thirdDebt: 0 };
+  }
+  if (creditCardId && creditCardId !== "all") {
+    const byCard = Array.isArray(nw.liabilities.by_card) ? nw.liabilities.by_card : [];
+    const cardEntry = byCard.find((c) => String(c.credit_card_id) === String(creditCardId));
+    if (cardEntry) {
+      return {
+        ownCmrUsed: Number(cardEntry.own_installments_debt || 0) + Number(cardEntry.current_cycle_1c || 0),
+        thirdDebt: Number(cardEntry.third_party_installments_debt || 0),
+      };
+    }
+    return { ownCmrUsed: used, thirdDebt: 0 };
+  }
+  return {
+    ownCmrUsed: Number(nw.liabilities.own_installments_debt || 0) + Number(nw.liabilities.cmr_current_1c || 0),
+    thirdDebt: Number(nw.liabilities.third_party_installments_debt || 0),
+  };
+}
+
+export function renderKPIs(k, opts = {}) {
   if (state.dash.accountType === "debit_checking") {
     const totalOut = k.debit_spent + k.transfers_total + k.payments_total;
     const netFlow = k.income_total - totalOut;
@@ -226,55 +272,64 @@ export function renderKPIs(k) {
     deltaBadgeHtml = `<span class="delta-badge ${dCls}" title="Total acumulado vs ${fmtCLP(k.prev_own_spent)} en ${fmtMonth(k.prev_month)}">${arrow} ${dPct > 0 ? "+" : ""}${dPct}% vs ${prevShort}</span>`;
   }
   const nw = state.netWorth || null;
+  const ccId = state.dash.creditCardId;
+  const hasCardFilter = Boolean(ccId && ccId !== "all");
   const limit = Number(k.cmr_credit_limit || 0);
   const used = Number(k.cmr_credit_used || 0);
-  const ownCmrUsed = nw
-    ? (nw.liabilities?.own_installments_debt || 0) + (nw.liabilities?.cmr_current_1c || 0)
-    : used;
-  const thirdDebt = nw?.liabilities?.third_party_installments_debt || 0;
+  const { ownCmrUsed, thirdDebt } = resolveCardCupoBreakdown(nw, k, ccId);
   const availCmr = limit > 0 ? limit - used : null;
   const pctCmr = limit > 0 ? Math.round((used / limit) * 100) : 0;
   const pctOwnCmr = limit > 0 ? Math.round((ownCmrUsed / limit) * 1000) / 10 : 0;
   const barColorCmr = pctCmr >= 90 ? "#e11d48" : pctCmr >= 70 ? "#f59e0b" : "#4f46e5";
 
-  const mf = state.dash.data?.month_forecast || null;
+  const savKpis = (hasCardFilter && opts.globalKpis) ? opts.globalKpis : k;
+  const mf = (hasCardFilter && opts.globalForecast !== undefined)
+    ? opts.globalForecast
+    : (state.dash.data?.month_forecast || null);
   const isCurMonth = Boolean(mf?.is_current_month);
-  const savRate = k.savings_rate_pct;
-  const netMonthCash = (k.income_total || 0) - (k.own_spent || 0);
-  const netSavFlow = k.net_savings_flow || 0;
+  const savRate = savKpis.savings_rate_pct;
+  const netMonthCash = (savKpis.income_total || 0) - (savKpis.own_spent || 0);
+  const netSavFlow = savKpis.net_savings_flow || 0;
   const savCardHtml = `
     <div class="kpi-card">
       <div class="kpi-label">
         <span>${isCurMonth ? "Ahorro Proyectado del Mes" : "Tasa de Ahorro Real"}</span>
         <span class="pill ${savRate == null ? "pill-info" : savRate >= 15 ? "pill-ok" : savRate >= 5 ? "pill-warn" : "pill-over"}" id="savRatePill">${savRate != null ? `${savRate}%` : "Sin ingresos"}</span>
       </div>
-      <div class="kpi-value" id="savCardValue" style="color:${netMonthCash >= 0 ? "#059669" : "#e11d48"}">${k.income_total > 0 ? `${netMonthCash >= 0 ? "+" : ""}${fmtCLP(netMonthCash)}` : "—"}</div>
+      <div class="kpi-value" id="savCardValue" style="color:${netMonthCash >= 0 ? "#059669" : "#e11d48"}">${savKpis.income_total > 0 ? `${netMonthCash >= 0 ? "+" : ""}${fmtCLP(netMonthCash)}` : "—"}</div>
       <div class="kpi-meta">
-        Ingresos: <strong>${fmtCLP(k.income_total || 0)}</strong>
+        Ingresos: <strong>${fmtCLP(savKpis.income_total || 0)}</strong>
         ${netSavFlow !== 0 ? ` · Apartado: <strong style="color:#0284c7">+${fmtCLP(netSavFlow)}</strong>` : ""}
         <div id="savProjectedLine" style="margin-top:3px;">${isCurMonth ? `<span style="color:#64748b;">Calculando proyección al cierre...</span>` : ""}</div>
-        ${(k.self_transfers_total || 0) > 0 ? `<div>Traspasos propios excluidos: ${fmtCLP(k.self_transfers_total)}</div>` : ""}
+        ${(savKpis.self_transfers_total || 0) > 0 ? `<div>Traspasos propios excluidos: ${fmtCLP(savKpis.self_transfers_total)}</div>` : ""}
       </div>
     </div>
   `;
 
-  const ccId = state.dash.creditCardId;
   const allCards = state.creditCards || [];
   const activeCards = allCards.filter((c) => Number(c.is_active) === 1);
-  const selectedCard = (ccId && ccId !== "all")
+  const selectedCard = hasCardFilter
     ? allCards.find((c) => String(c.id) === String(ccId))
     : null;
+  const globalCards = state.dash.globalData?.credit_cards_breakdown || state.dash.data?.credit_cards_breakdown || [];
+  const creditLabel = globalCards.length > 1 || activeCards.length > 1
+    ? "Tarjetas"
+    : (globalCards[0]?.name || activeCards[0]?.name || "CMR");
   const singleTargetCard = !selectedCard && activeCards.length === 1 ? activeCards[0] : null;
   const targetCard = selectedCard || singleTargetCard;
   const isMultiCardAll = !selectedCard && activeCards.length > 1;
   const limitBtnLabel = isMultiCardAll
     ? "Gestionar"
     : (limit > 0 ? "Editar cupo" : "Configurar");
+  const spendingCardTitle = selectedCard ? `Gasto ${esc(selectedCard.name)}` : "Gasto Propio del Período";
+  const spendingBreakdownLine = selectedCard
+    ? `Propio: <strong>${fmtCLP(k.credit_spent || 0)}</strong>${(k.third_party_total || 0) > 0 ? ` · Terc.: <strong>${fmtCLP(k.third_party_total)}</strong>` : ""}${(k.ignored_credit_total || 0) > 0 ? ` · Ignor.: <strong>${fmtCLP(k.ignored_credit_total)}</strong>` : ""}${(k.early_payments_total || 0) > 0 ? ` · Antic.: <strong>−${fmtCLP(k.early_payments_total)}</strong>` : ""}<br>Titular: <strong>${fmtCLP(k.titular_spent || 0)}</strong> · Adicional: <strong>${fmtCLP(k.adicional_spent || 0)}</strong>`
+    : `Cuotas/Fijos/Otros: <strong>${fmtCLP(otherOwnSpent)}</strong> · ${esc(creditLabel)}: <strong>${fmtCLP(k.credit_spent)}</strong>${k.debit_spent > 0 ? ` · Déb.: <strong>${fmtCLP(k.debit_spent)}</strong>` : ""}`;
 
   document.getElementById("kpiGrid").innerHTML = `
     <div class="kpi-card">
       <div class="kpi-label">
-        <span>Gasto Propio del Período</span>
+        <span>${spendingCardTitle}</span>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
           ${deltaBadgeHtml}
           ${k.total_budget > 0 ? `<span class="pill ${pct > 100 ? "pill-over" : pct >= 85 ? "pill-warn" : "pill-ok"}" title="Variables del mes (${fmtCLP(budgetedSpent)}) vs presupuesto (${fmtCLP(k.total_budget)})">${pct}% pres.</span>` : ""}
@@ -288,7 +343,7 @@ export function renderKPIs(k) {
         ${k.total_budget > 0
           ? `Variables: <strong>${fmtCLP(budgetedSpent)}</strong> / ${fmtCLP(k.total_budget)} · ${diff >= 0 ? `Quedan <strong>${fmtCLP(diff)}</strong>` : `Excedido <strong style="color:#e11d48">${fmtCLP(Math.abs(diff))}</strong>`}`
           : `Sin presupuesto variable configurado`}
-        <br>Cuotas/Fijos/Otros: <strong>${fmtCLP(otherOwnSpent)}</strong> · CMR: <strong>${fmtCLP(k.credit_spent)}</strong>${k.debit_spent > 0 ? ` · Déb.: <strong>${fmtCLP(k.debit_spent)}</strong>` : ""}
+        <br>${spendingBreakdownLine}
       </div>
     </div>
 
@@ -298,7 +353,7 @@ export function renderKPIs(k) {
       <div class="kpi-label">
         <span>${(() => {
           if (selectedCard) return `Cupo ${esc(selectedCard.name)}`;
-          return (state.dash.data?.credit_cards_breakdown || []).length > 1 || activeCards.length > 1
+          return globalCards.length > 1 || activeCards.length > 1
             ? "Cupo Tarjetas de Crédito"
             : "Cupo Tarjeta CMR";
         })()}</span>

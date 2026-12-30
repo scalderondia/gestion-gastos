@@ -61,7 +61,8 @@ let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeader
   formatCreditCardLabel, getSubcategories,
   renderSubOptionsHtml, renderTxBudgetTagHtml, renderTxRowHtml,
   getMatrixSeriesContext, getDefaultActiveMatrixKeys, ensureActiveMatrixSeries,
-  renderMatrixLineChart, renderMatrixStackedChart, renderHistoryChart;
+  renderMatrixLineChart, renderMatrixStackedChart, renderHistoryChart,
+  resolveCardCupoBreakdown, getClosingBillingLabel;
 
 test.before(async () => {
   ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders,
@@ -72,14 +73,14 @@ test.before(async () => {
     await load("navigation.js"));
   ({ state, VALID_TABS, historyNav, PREF_KEYS, getScopedPrefKey, readPref, writePref, clearUserPrefs, resetSessionState } =
     await load("state.js"));
-  ({ renderKPIs, loadDashboard } = await load("dashboard.js"));
+  ({ renderKPIs, loadDashboard, resolveCardCupoBreakdown } = await load("dashboard.js"));
   ({ loadTransactions } = await load("transactions.js"));
   ({ renderBillingCard, handleBillingReturnQueryParams } = await load("billing.js"));
   ({ isPurgeConfirmationValid } = await load("privacy.js"));
   ({ shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle } =
     await load("onboarding.js"));
   ({ renderNetWorth, loadProjections } = await load("projections.js"));
-  ({ renderMonthHealthCard, renderHistoryChart } = await load("history.js"));
+  ({ renderMonthHealthCard, renderHistoryChart, getClosingBillingLabel } = await load("history.js"));
   ({ validateSplitParts, distributeEqualSplit, computeManualValorCuota, buildManualTransactionPayload, renderSubOptionsHtml, renderTxBudgetTagHtml, renderTxRowHtml, renderTxReconciliationBadgeHtml } = await load("transactions.js"));
   ({ renderReconciliationCardHtml, formatAccountLabel } = await load("reconciliations.js"));
   ({ formatWhatIfDelta, buildWhatIfSimulationPayload, summarizeNetWorthHistoryDelta } = await load("whatif.js"));
@@ -1797,6 +1798,398 @@ test.describe("Frontend Unit Tests - Security UI Regressions (Issue #102)", () =
       global.document.getElementById = prevGetEl;
       global.window.innerWidth = prevInnerWidth;
       global.window.innerHeight = prevInnerHeight;
+    }
+  });
+});
+
+test.describe("Frontend Unit Tests - Issue #140 Card Filter Isolation", () => {
+  test("getClosingBillingLabel formats single, multi-card, projected, and fallback labels", () => {
+    assert.strictEqual(getClosingBillingLabel({ cards: [] }), "− Facturación CMR");
+    assert.strictEqual(getClosingBillingLabel({ cards: [], useProjected: true }), "− Facturación CMR (proyectada)");
+    assert.strictEqual(
+      getClosingBillingLabel({ cards: [{ credit_card_id: 2, name: "Cencosud" }] }),
+      "− Facturación Cencosud"
+    );
+    assert.strictEqual(
+      getClosingBillingLabel({ cards: [{ credit_card_id: 2, name: "Cencosud" }], useProjected: true }),
+      "− Facturación Cencosud (proyectada)"
+    );
+    assert.strictEqual(
+      getClosingBillingLabel({ cards: [{ credit_card_id: 1, name: "CMR" }, { credit_card_id: 2, name: "Cencosud" }] }),
+      "− Facturación Tarjetas"
+    );
+    assert.strictEqual(
+      getClosingBillingLabel({
+        cards: [{ credit_card_id: 1, name: "CMR" }, { credit_card_id: 2, name: "Cencosud" }],
+        useProjected: true,
+      }),
+      "− Facturación Tarjetas (proyectada)"
+    );
+  });
+
+  test("resolveCardCupoBreakdown scopes own/third debt to selected card from global netWorth", () => {
+    const nw = {
+      liabilities: {
+        own_installments_debt: 300000,
+        cmr_current_1c: 150000,
+        third_party_installments_debt: 90000,
+        by_card: [
+          { credit_card_id: 1, own_installments_debt: 200000, current_cycle_1c: 100000, third_party_installments_debt: 50000 },
+          { credit_card_id: 2, own_installments_debt: 100000, current_cycle_1c: 50000, third_party_installments_debt: 40000 },
+        ],
+      },
+    };
+    const allRes = resolveCardCupoBreakdown(nw, { cmr_credit_used: 540000 }, "all");
+    assert.strictEqual(allRes.ownCmrUsed, 450000);
+    assert.strictEqual(allRes.thirdDebt, 90000);
+
+    const card2Res = resolveCardCupoBreakdown(nw, { cmr_credit_used: 190000 }, "2");
+    assert.strictEqual(card2Res.ownCmrUsed, 150000);
+    assert.strictEqual(card2Res.thirdDebt, 40000);
+
+    const missingCardRes = resolveCardCupoBreakdown(nw, { cmr_credit_used: 75000 }, "999");
+    assert.strictEqual(missingCardRes.ownCmrUsed, 75000);
+    assert.strictEqual(missingCardRes.thirdDebt, 0);
+  });
+
+  test("renderKPIs with selected card uses card-scoped cupo, labels, and titular breakdown", () => {
+    const prevGetEl = global.document.getElementById;
+    const prevState = {
+      accountType: state.dash.accountType,
+      creditCardId: state.dash.creditCardId,
+      creditCards: state.creditCards,
+      netWorth: state.netWorth,
+      data: state.dash.data,
+      globalData: state.dash.globalData,
+    };
+
+    const kpiGridEl = { innerHTML: "" };
+    const editBtn = { addEventListener() {} };
+    global.document.getElementById = (id) => {
+      if (id === "kpiGrid") return kpiGridEl;
+      if (id === "editCmrLimitInlineBtn") return editBtn;
+      return prevGetEl(id);
+    };
+
+    try {
+      state.dash.accountType = "all";
+      state.dash.creditCardId = "2";
+      state.creditCards = [
+        { id: 1, name: "CMR Falabella", is_active: 1 },
+        { id: 2, name: "Cencosud", is_active: 1 },
+      ];
+      state.netWorth = {
+        liabilities: {
+          own_installments_debt: 300000,
+          cmr_current_1c: 150000,
+          third_party_installments_debt: 90000,
+          by_card: [
+            { credit_card_id: 1, own_installments_debt: 200000, current_cycle_1c: 100000, third_party_installments_debt: 50000 },
+            { credit_card_id: 2, own_installments_debt: 100000, current_cycle_1c: 50000, third_party_installments_debt: 40000 },
+          ],
+        },
+      };
+      state.dash.data = { by_category: [], month_forecast: null, credit_cards_breakdown: [{ credit_card_id: 2, name: "Cencosud" }] };
+      state.dash.globalData = {
+        by_category: [],
+        credit_cards_breakdown: [
+          { credit_card_id: 1, name: "CMR Falabella" },
+          { credit_card_id: 2, name: "Cencosud" },
+        ],
+      };
+
+      renderKPIs(
+        {
+          own_spent: 50000,
+          credit_spent: 50000,
+          debit_spent: 0,
+          third_party_total: 40000,
+          ignored_credit_total: 5000,
+          early_payments_total: 0,
+          titular_spent: 35000,
+          adicional_spent: 15000,
+          total_budget: 0,
+          cmr_credit_limit: 1000000,
+          cmr_credit_used: 190000,
+          income_total: 0,
+          savings_rate_pct: null,
+        },
+        {
+          globalKpis: { income_total: 1200000, own_spent: 400000, savings_rate_pct: 66.7, net_savings_flow: 0 },
+          globalForecast: { is_current_month: false },
+        }
+      );
+
+      assert.ok(kpiGridEl.innerHTML.includes("Gasto Cencosud"));
+      assert.ok(kpiGridEl.innerHTML.includes("Cupo Cencosud"));
+      assert.ok(kpiGridEl.innerHTML.includes("Titular: <strong>$35.000</strong>"));
+      assert.ok(kpiGridEl.innerHTML.includes("Adicional: <strong>$15.000</strong>"));
+      assert.ok(kpiGridEl.innerHTML.includes("Terc.: <strong>$40.000</strong>"));
+      assert.ok(kpiGridEl.innerHTML.includes("Ignor.: <strong>$5.000</strong>"));
+      assert.ok(kpiGridEl.innerHTML.includes("Propio: <strong>$150.000</strong>"));
+      assert.ok(kpiGridEl.innerHTML.includes("66.7%"));
+    } finally {
+      global.document.getElementById = prevGetEl;
+      state.dash.accountType = prevState.accountType;
+      state.dash.creditCardId = prevState.creditCardId;
+      state.creditCards = prevState.creditCards;
+      state.netWorth = prevState.netWorth;
+      state.dash.data = prevState.data;
+      state.dash.globalData = prevState.globalData;
+    }
+  });
+
+  test("loadDashboard keeps closing, forecast, netWorth, and card breakdown global when filtering by card", async () => {
+    const prevFetch = global.fetch;
+    const prevGetEl = global.document.getElementById;
+    const prevState = {
+      tab: state.tab,
+      month: state.dash.month,
+      monthMode: state.dash.monthMode,
+      titular: state.dash.titular,
+      accountType: state.dash.accountType,
+      creditCardId: state.dash.creditCardId,
+      creditCards: state.creditCards,
+      data: state.dash.data,
+      globalData: state.dash.globalData,
+      netWorth: state.netWorth,
+    };
+
+    const requestedUrls = [];
+    const elements = {};
+    const getOrCreateEl = (id) => {
+      if (!elements[id]) {
+        elements[id] = {
+          id,
+          innerHTML: "",
+          textContent: "",
+          value: "",
+          style: {},
+          options: [],
+          classList: createMockClassList(),
+          setAttribute() {},
+          addEventListener() {},
+          querySelectorAll: () => [],
+          querySelector: () => null,
+        };
+      }
+      return elements[id];
+    };
+
+    global.document.getElementById = (id) => getOrCreateEl(id);
+
+    const cardA = { credit_card_id: 1, name: "CMR Falabella", bank: "Falabella", credit_limit: 2000000, used_limit: 300000, available_limit: 1700000, utilization_pct: 15, period_spent: 300000, installments_remaining: 0, color: "#16a34a" };
+    const cardB = { credit_card_id: 2, name: "Cencosud", bank: "Scotiabank", credit_limit: 1000000, used_limit: 100000, available_limit: 900000, utilization_pct: 10, period_spent: 100000, installments_remaining: 0, color: "#2563eb" };
+
+    global.fetch = async (url) => {
+      const s = String(url);
+      requestedUrls.push(s);
+      if (s.startsWith("/api/analytics/net-worth")) {
+        return {
+          ok: true,
+          json: async () => ({
+            assets: { liquid_cash: 1000000, net_liquid_cash: 600000, fintual_balance: 0 },
+            liabilities: {
+              own_installments_debt: 0,
+              cmr_current_1c: 400000,
+              third_party_installments_debt: 0,
+              current_cycle_due: 400000,
+              by_card: [
+                { credit_card_id: 1, own_installments_debt: 0, current_cycle_1c: 300000, third_party_installments_debt: 0 },
+                { credit_card_id: 2, own_installments_debt: 0, current_cycle_1c: 100000, third_party_installments_debt: 0 },
+              ],
+            },
+            active_fixed_total: 200000,
+            emergency_months: 3,
+            emergency_target_months: 6,
+          }),
+        };
+      }
+      if (s.startsWith("/api/pending-items")) {
+        return { ok: true, json: async () => ({ items: [], payable_total: 0, receivable_total: 0, needs_seed: false }) };
+      }
+      if (s.startsWith("/api/analytics/summary")) {
+        const isFiltered = s.includes("credit_card_id=2");
+        return {
+          ok: true,
+          json: async () => (isFiltered
+            ? {
+                selected_month: "2026-11",
+                available_months: [],
+                kpis: {
+                  own_spent: 100000,
+                  credit_spent: 100000,
+                  debit_spent: 0,
+                  debit_balance: 0,
+                  mercado_pago_balance: 0,
+                  cash_balance: 0,
+                  third_party_total: 0,
+                  ignored_credit_total: 0,
+                  early_payments_total: 0,
+                  titular_spent: 100000,
+                  adicional_spent: 0,
+                  total_budget: 0,
+                  cmr_credit_limit: 1000000,
+                  cmr_credit_used: 100000,
+                  income_total: 0,
+                  savings_rate_pct: null,
+                  uncategorized_count: 0,
+                },
+                month_forecast: { is_current_month: true, day_of_month: 15, days_in_month: 30, days_remaining: 15, estimated_total: 300000, spent_total: 20000, remaining_total: 280000, overspent_total: 0, categories: [] },
+                by_category: [],
+                top_expenses: [],
+                income_by_category: [],
+                income_items: [],
+                credit_cards_breakdown: [cardB],
+              }
+            : {
+                selected_month: "2026-11",
+                available_months: ["2026-11"],
+                kpis: {
+                  own_spent: 400000,
+                  credit_spent: 400000,
+                  debit_spent: 0,
+                  debit_balance: 1000000,
+                  mercado_pago_balance: 0,
+                  cash_balance: 0,
+                  third_party_total: 0,
+                  ignored_credit_total: 0,
+                  early_payments_total: 0,
+                  total_budget: 500000,
+                  cmr_credit_limit: 3000000,
+                  cmr_credit_used: 400000,
+                  income_total: 1200000,
+                  savings_rate_pct: 66.7,
+                  uncategorized_count: 0,
+                },
+                month_forecast: { is_current_month: true, day_of_month: 15, days_in_month: 30, days_remaining: 15, estimated_total: 300000, spent_total: 180000, remaining_total: 120000, overspent_total: 0, categories: [] },
+                by_category: [],
+                top_expenses: [],
+                income_by_category: [],
+                income_items: [],
+                credit_cards_breakdown: [cardA, cardB],
+              }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    };
+
+    try {
+      state.tab = "dashboard";
+      state.dash.month = "2026-11";
+      state.dash.monthMode = "billing_cycle";
+      state.dash.titular = "all";
+      state.dash.accountType = "all";
+      state.dash.creditCardId = "2";
+      state.creditCards = [
+        { id: 1, name: "CMR Falabella", is_active: 1 },
+        { id: 2, name: "Cencosud", is_active: 1 },
+      ];
+
+      await loadDashboard();
+      // Wait for loadMonthClosing microtask to settle
+      await new Promise((r) => setImmediate(r));
+
+      const nwReqs = requestedUrls.filter((u) => u.startsWith("/api/analytics/net-worth"));
+      assert.strictEqual(nwReqs.length, 1);
+      assert.ok(!nwReqs[0].includes("credit_card_id"));
+
+      const summaryReqs = requestedUrls.filter((u) => u.startsWith("/api/analytics/summary"));
+      assert.strictEqual(summaryReqs.length, 2);
+      assert.ok(summaryReqs.some((u) => u.includes("credit_card_id=2")));
+      assert.ok(summaryReqs.some((u) => !u.includes("credit_card_id")));
+
+      // Empty filtered available_months must NOT trigger empty state
+      assert.strictEqual(elements.dashEmptyState.classList.contains("hidden"), true);
+      assert.strictEqual(elements.dashContent.classList.contains("hidden"), false);
+
+      // Closing summary must reflect GLOBAL debit (1.000.000) - GLOBAL billing (400.000) = 600.000
+      assert.ok(elements.monthClosingSummary.innerHTML.includes("− Facturación Tarjetas"));
+      assert.ok(elements.monthClosingSummary.innerHTML.includes("−$400.000"));
+      assert.ok(elements.monthClosingSummary.innerHTML.includes("$600.000"));
+
+      // Forecast must reflect GLOBAL closing (600.000) - GLOBAL remaining (120.000) = +480.000
+      assert.ok(elements.monthForecastBand.innerHTML.includes("$180.000"));
+      assert.ok(elements.monthForecastBand.innerHTML.includes("+$480.000"));
+
+      // Breakdown card stays visible with both cards and marks selected card active
+      assert.strictEqual(elements.dashCreditCardsCard.classList.contains("hidden"), false);
+      assert.ok(elements.dashCreditCardsGrid.innerHTML.includes("CMR Falabella"));
+      assert.ok(elements.dashCreditCardsGrid.innerHTML.includes("Cencosud"));
+      assert.ok(elements.dashCreditCardsGrid.innerHTML.includes('class="cc-breakdown-card active"'));
+      assert.ok(elements.dashCreditCardsGrid.innerHTML.includes('data-cc-id="2"'));
+    } finally {
+      global.fetch = prevFetch;
+      global.document.getElementById = prevGetEl;
+      state.tab = prevState.tab;
+      state.dash.month = prevState.month;
+      state.dash.monthMode = prevState.monthMode;
+      state.dash.titular = prevState.titular;
+      state.dash.accountType = prevState.accountType;
+      state.dash.creditCardId = prevState.creditCardId;
+      state.creditCards = prevState.creditCards;
+      state.dash.data = prevState.data;
+      state.dash.globalData = prevState.globalData;
+      state.netWorth = prevState.netWorth;
+    }
+  });
+
+  test("loadProjections sends credit_card_id to /api/projections but NOT to /api/analytics/net-worth", async () => {
+    const prevFetch = global.fetch;
+    const prevGetEl = global.document.getElementById;
+    const prevCard = state.projCreditCardId;
+    const requestedUrls = [];
+
+    global.document.getElementById = (id) => ({
+      value: id === "projHorizonSelect" ? "6" : id === "projTitularSelect" ? "all" : id === "projCreditCardSelect" ? "2" : "",
+      innerHTML: "",
+      textContent: "",
+      className: "",
+      classList: createMockClassList(),
+      addEventListener() {},
+      querySelectorAll: () => [],
+    });
+
+    global.fetch = async (url) => {
+      requestedUrls.push(String(url));
+      if (String(url).startsWith("/api/projections")) {
+        return { ok: true, json: async () => ({ months: [], by_card: [], active_plans: [], fixed_expenses: [], variable_expenses: [], fixed_incomes: [], third_party_summary: [] }) };
+      }
+      if (String(url).startsWith("/api/analytics/net-worth/history")) {
+        return { ok: true, json: async () => ({ items: [] }) };
+      }
+      return { ok: true, json: async () => ({ assets: {}, liabilities: {} }) };
+    };
+
+    try {
+      state.projCreditCardId = "2";
+      await loadProjections();
+
+      const projReq = requestedUrls.find((u) => u.startsWith("/api/projections"));
+      const nwReq = requestedUrls.find((u) => u.startsWith("/api/analytics/net-worth") && !u.includes("/history"));
+      assert.ok(projReq && projReq.includes("credit_card_id=2"));
+      assert.ok(nwReq && !nwReq.includes("credit_card_id"));
+    } finally {
+      global.fetch = prevFetch;
+      global.document.getElementById = prevGetEl;
+      state.projCreditCardId = prevCard;
+    }
+  });
+
+  test("drillDownToTransactions preserves state.dash.creditCardId", () => {
+    const prevCard = state.dash.creditCardId;
+    const prevTxCard = state.txFilters.creditCardId;
+    const prevTab = state.tab;
+    try {
+      state.tab = "dashboard";
+      state.dash.month = "2026-11";
+      state.dash.creditCardId = "2";
+      drillDownToTransactions({ categoryId: "1" });
+      assert.strictEqual(state.txFilters.creditCardId, "2");
+    } finally {
+      state.dash.creditCardId = prevCard;
+      state.txFilters.creditCardId = prevTxCard;
+      state.tab = prevTab;
     }
   });
 });
