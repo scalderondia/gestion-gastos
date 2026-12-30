@@ -347,6 +347,11 @@ def test_refunds_and_early_payments_affect_summary_and_credit_used(client: TestC
 def test_credit_card_negative_without_keyword_is_refund_gasto(client: TestClient):
     """Negative TC amount without payment/refund keywords must be gasto, not pago_tarjeta."""
     lines = [
+        "Detalle de Movimientos",
+        "Tarjeta CMR",
+        "Número de tarjeta ******0000",
+        "Periodo de Facturación 30/10/2026 al 29/11/2026",
+        "FECHA DESCRIPCIÓN TITULAR/ADICIONAL MONTO CUOTAS PENDIENTES VALOR CUOTA",
         "10/11/2026 AMAZON MARKETPLACE Titular $20.000 0 $20.000",
         "12/11/2026 AMAZON MARKETPLACE Titular $15.000 0 -$15.000",
         "15/11/2026 PAGO TARJETA CMR Titular $20.000 0 -$20.000",
@@ -386,22 +391,22 @@ def test_inactive_card_stale_cycle_excluded_from_current_1c(client: TestClient):
         conn.execute(
             """
             INSERT INTO transactions (
-                purchase_date, billing_cycle, account_type, tx_type, description_raw,
-                description_clean, monto, cuotas_total, cuotas_pendientes, valor_cuota,
-                credit_card_id, categorized_by, tx_hash
-            ) VALUES (?, ?, 'credit_cmr', 'gasto', 'Compra vieja', 'Compra vieja', 40000, 1, 0, 40000, ?, 'uncategorized', 'hash_old_c2')
+                dedup_key, purchase_date, purchase_month, billing_cycle, account_type, tx_type,
+                description_raw, description_clean, monto, cuotas_pendientes, valor_cuota,
+                credit_card_id, categorized_by
+            ) VALUES ('hash_old_c2', ?, ?, ?, 'credit_cmr', 'gasto', 'Compra vieja', 'Compra vieja', 40000, 0, 40000, ?, 'uncategorized')
             """,
-            ("2026-06-05", "2026-06", c2),
+            ("2026-06-05", "2026-06", "2026-06", c2),
         )
         conn.execute(
             """
             INSERT INTO transactions (
-                purchase_date, billing_cycle, account_type, tx_type, description_raw,
-                description_clean, monto, cuotas_total, cuotas_pendientes, valor_cuota,
-                credit_card_id, categorized_by, tx_hash
-            ) VALUES (?, ?, 'credit_cmr', 'gasto', 'Compra actual', 'Compra actual', 15000, 1, 0, 15000, ?, 'uncategorized', 'hash_cur_c1')
+                dedup_key, purchase_date, purchase_month, billing_cycle, account_type, tx_type,
+                description_raw, description_clean, monto, cuotas_pendientes, valor_cuota,
+                credit_card_id, categorized_by
+            ) VALUES ('hash_cur_c1', ?, ?, ?, 'credit_cmr', 'gasto', 'Compra actual', 'Compra actual', 15000, 0, 15000, ?, 'uncategorized')
             """,
-            ("2026-11-05", "2026-11", c1),
+            ("2026-11-05", "2026-11", "2026-11", c1),
         )
         proj = build_installment_projections(conn, months_ahead=3, scenario="plan")
 
