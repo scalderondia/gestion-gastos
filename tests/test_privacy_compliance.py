@@ -31,6 +31,7 @@ ALL_DOMAIN_TABLES = (
     "pending_items",
     "projection_partner_incomes",
     "monthly_category_budgets",
+    "net_worth_snapshots",
 )
 
 
@@ -124,6 +125,9 @@ def _seed_all_domain_tables() -> None:
         conn.execute(
             "INSERT OR REPLACE INTO monthly_category_budgets (month, category_id, budget) VALUES ('2026-11', ?, 180000)",
             (cat_id,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO net_worth_snapshots (month, total_assets, total_liabilities, net_worth, source) VALUES ('2026-11', 500000, 100000, 400000, 'manual')"
         )
 
 
@@ -428,3 +432,212 @@ def test_pg_export_and_purge_strict_tenant_isolation(tmp_path, monkeypatch):
         admin.dispose()
         monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
         command.downgrade(cfg, "base")
+
+
+# ---------------- Additional unit & edge-case coverage ----------------
+
+
+def test_privacy_serialize_cell_and_csv_bytes_edge_cases():
+    from datetime import date, datetime, timezone
+    from app.privacy import _rows_to_csv_bytes, _serialize_cell
+
+    uid = uuid.uuid4()
+    dt = datetime(2026, 5, 1, 14, 30, 0, tzinfo=timezone.utc)
+    d = date(2026, 5, 1)
+
+    assert _serialize_cell(None) == ""
+    assert _serialize_cell(True) == "true"
+    assert _serialize_cell(False) == "false"
+    assert _serialize_cell(dt) == dt.isoformat()
+    assert _serialize_cell(d) == "2026-05-01"
+    assert _serialize_cell(uid) == str(uid)
+    assert _serialize_cell(0.95) == "0.95"
+    assert _serialize_cell("=SUM(A1:A2)") == "'=SUM(A1:A2)"
+    assert _serialize_cell("+1+1") == "'+1+1"
+    assert _serialize_cell("-100") == "'-100"
+    assert _serialize_cell("@cmd") == "'@cmd"
+    assert _serialize_cell("\tcmd") == "'\tcmd"
+    assert _serialize_cell("\rcmd") == "'\rcmd"
+
+    raw = _rows_to_csv_bytes(
+        ["col1", "col2"],
+        [("a;b", 'quote "here"\nline2 áéíóúñ')],
+    )
+    text_out = raw.decode("utf-8-sig")
+    rows = list(csv.reader(io.StringIO(text_out), delimiter=";"))
+    assert rows[0] == ["col1", "col2"]
+    assert rows[1] == ["a;b", 'quote "here"\nline2 áéíóúñ']
+
+
+def test_privacy_export_includes_reconciliations_nullable_joins_and_manifest(privacy_local_env):
+    from app.db import init_db
+    from app.migrations import migrate
+
+    init_db(privacy_local_env)
+    migrate(privacy_local_env)
+
+    with get_conn(privacy_local_env) as conn:
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                purchase_date, purchase_month, billing_cycle, account_type, tx_type,
+                description_raw, description_clean, monto,
+                cuotas_pendientes, valor_cuota,
+                category_id, subcategory_id, credit_card_id,
+                dedup_key, occurrence_index, exclude_from_summary
+            ) VALUES
+            ('2026-04-01', '2026-04', '2026-04', 'debit_checking', 'traspaso_propio',
+             '=CMD|calc', '=CMD|calc', 50000, 0, 50000,
+             NULL, NULL, NULL, 'rec-src-1', 1, 1),
+            ('2026-04-01', '2026-04', '2026-04', 'credit_cmr', 'pago_tarjeta',
+             'PAGO CMR', 'PAGO CMR', -50000, 0, -50000,
+             NULL, NULL, NULL, 'rec-tgt-1', 1, 1)
+            """
+        )
+        ids = [r[0] for r in conn.execute("SELECT id FROM transactions ORDER BY id ASC").fetchall()]
+        conn.execute(
+            """
+            INSERT INTO transaction_reconciliations (
+                source_tx_id, target_tx_id, kind, status, confidence,
+                match_reason, created_by
+            ) VALUES (?, ?, 'card_payment', 'confirmed', 98, 'same day & amount', 'auto')
+            """,
+            (ids[0], ids[1]),
+        )
+
+    with TestClient(app) as client:
+        resp = client.get("/api/privacy/export")
+        assert resp.status_code == 200
+        assert resp.headers.get("pragma") == "no-cache"
+        cd = resp.headers.get("content-disposition", "")
+        assert "gestion-gastos-export-" in cd
+        assert cd.endswith('.zip"') or cd.endswith(".zip")
+
+        with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+            manifest = json.loads(zf.read("manifest.json"))
+            assert manifest["backend"] == "sqlite"
+            assert "Ley 21.719 (Chile)" in manifest["compliance"]
+            assert manifest["exported_at"]
+
+            rec_rows = list(csv.DictReader(io.StringIO(zf.read("transaction_reconciliations.csv").decode("utf-8-sig")), delimiter=";"))
+            assert len(rec_rows) == 1
+            assert rec_rows[0]["confidence"] == "98"
+            assert rec_rows[0]["status"] == "confirmed"
+
+            tx_rows = list(csv.DictReader(io.StringIO(zf.read("transactions.csv").decode("utf-8-sig")), delimiter=";"))
+            assert len(tx_rows) == 2
+            assert any(r["description_clean"] == "'=CMD|calc" for r in tx_rows)
+            assert all(r["category_name"] == "" and r["subcategory_name"] == "" and r["credit_card_name"] == "" for r in tx_rows)
+
+
+def test_privacy_export_auth_user_missing_from_users_table(privacy_auth_env):
+    from app.auth import AuthUser
+    from app.db import init_db
+    from app.migrations import migrate
+    from app.privacy import build_user_export_zip
+
+    init_db(privacy_auth_env)
+    migrate(privacy_auth_env)
+
+    ghost = AuthUser(id=str(uuid.uuid4()), email="ghost@example.com", display_name="Ghost")
+    zip_bytes, _ = build_user_export_zip(ghost)
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        manifest = json.loads(zf.read("manifest.json"))
+        profile_entry = next(f for f in manifest["files"] if f["filename"] == "account_profile.csv")
+        assert profile_entry["row_count"] == 0
+
+
+def test_privacy_purge_local_deleted_counts_and_backup_preservation(privacy_local_env):
+    from app.db import init_db
+    from app.migrations import migrate
+    from app.privacy import purge_account
+
+    init_db(privacy_local_env)
+    migrate(privacy_local_env)
+    backup_database(privacy_local_env)
+    unrelated = privacy_local_env.parent / "backups" / "unrelated_keep.txt"
+    unrelated.write_text("keep me", encoding="utf-8")
+
+    res = purge_account(None)
+    assert "users" not in res["deleted_counts"]
+    assert "refresh_tokens" not in res["deleted_counts"]
+    assert res["backups_removed"] >= 1
+    assert unrelated.exists()
+    assert res["purged_at"]
+
+    # Purge when backups dir does not exist
+    for p in (privacy_local_env.parent / "backups").iterdir():
+        p.unlink()
+    (privacy_local_env.parent / "backups").rmdir()
+    res2 = purge_account(None)
+    assert res2["backups_removed"] == 0
+
+
+def test_privacy_router_validation_and_security_edge_cases(privacy_auth_env, privacy_local_env, monkeypatch):
+    # Auth mode edge cases
+    monkeypatch.setenv("GASTOS_DB_PATH", str(privacy_auth_env))
+    monkeypatch.setenv("GASTOS_AUTH_ENABLED", "1")
+    auth_mod.reset_rate_limiter()
+
+    with TestClient(app) as client:
+        # Unauthenticated purge -> 401
+        assert client.post("/api/privacy/purge", json={"confirmation": "ELIMINAR"}).status_code == 401
+
+        reg = client.post(
+            "/api/auth/register",
+            json={"email": "edge@example.com", "password": "Password123!", "display_name": "Edge"},
+        )
+        assert reg.status_code == 201
+        csrf = client.cookies.get("gg_csrf_token")
+
+        # Forged CSRF token -> 403
+        r_forged = client.post(
+            "/api/privacy/purge",
+            json={"confirmation": "ELIMINAR", "password": "Password123!"},
+            headers={"X-CSRF-Token": "forged-token"},
+        )
+        assert r_forged.status_code == 403
+
+        # Empty password string -> 401
+        r_empty_pw = client.post(
+            "/api/privacy/purge",
+            json={"confirmation": "ELIMINAR", "password": ""},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert r_empty_pw.status_code == 401
+
+        # Lowercase confirmation -> 400
+        r_lower = client.post(
+            "/api/privacy/purge",
+            json={"confirmation": "eliminar", "password": "Password123!"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert r_lower.status_code == 400
+
+        # Pydantic 422s: missing confirmation, empty confirmation, >32 chars, password >128 chars
+        assert client.post("/api/privacy/purge", json={}, headers={"X-CSRF-Token": csrf}).status_code == 422
+        assert client.post("/api/privacy/purge", json={"confirmation": ""}, headers={"X-CSRF-Token": csrf}).status_code == 422
+        assert client.post("/api/privacy/purge", json={"confirmation": "E" * 33}, headers={"X-CSRF-Token": csrf}).status_code == 422
+        assert client.post("/api/privacy/purge", json={"confirmation": "ELIMINAR", "password": "x" * 129}, headers={"X-CSRF-Token": csrf}).status_code == 422
+
+        # Whitespace-padded confirmation "  ELIMINAR  " -> 200
+        r_ok = client.post(
+            "/api/privacy/purge",
+            json={"confirmation": "  ELIMINAR  ", "password": "Password123!"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert r_ok.status_code == 200
+
+    # Local mode rate limiting
+    monkeypatch.setenv("GASTOS_DB_PATH", str(privacy_local_env))
+    monkeypatch.setenv("GASTOS_AUTH_ENABLED", "0")
+    auth_mod.reset_rate_limiter()
+    with TestClient(app) as client:
+        for _ in range(5):
+            assert client.get("/api/privacy/export").status_code == 200
+        assert client.get("/api/privacy/export").status_code == 429
+
+        for _ in range(5):
+            assert client.post("/api/privacy/purge", json={"confirmation": "ELIMINAR"}).status_code == 200
+        assert client.post("/api/privacy/purge", json={"confirmation": "ELIMINAR"}).status_code == 429
+

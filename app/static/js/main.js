@@ -9,6 +9,7 @@ import { closeOnboardingWizard, initOnboarding, loadWorkspace, openOnboardingWiz
 import { renderActivePlans, renderThirdPartySummary, syncActivePlansFilterButtons } from "./plans.js";
 import { wirePrivacyControls } from "./privacy.js";
 import { loadProjections } from "./projections.js";
+import { initWhatIfControls } from "./whatif.js";
 import { loadRules, renderRulesTable, toggleEditRuleFields } from "./rules.js";
 import { loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter } from "./selects.js";
 import { handleUploadCardReassign, handleUploadDownload, handleUploadRollback, loadSettings, openCreditCardModal, renderCategoriesManager, renderCreditCardsManager, viewUploadTransactions, wireDropzone } from "./settings.js";
@@ -259,6 +260,24 @@ async function init() {
       state.projections?.months?.[0]?.month || null
     );
     renderActivePlans(state.projections?.active_plans || [], state.projections?.total_active_interest || 0);
+  });
+  initWhatIfControls();
+  document.getElementById("saveNetWorthSnapshotBtn")?.addEventListener("click", async () => {
+    const notesStr = await promptDialog({
+      title: "Guardar snapshot de Patrimonio Neto",
+      message: "Nota opcional para este snapshot (dejar vacío para omitir):",
+      defaultValue: "",
+      placeholder: "Ej. Cierre mensual",
+      allowEmpty: true,
+    });
+    if (notesStr === null) return;
+    await api("/api/analytics/net-worth/snapshots", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ notes: notesStr.trim() || null }),
+    });
+    toast("Snapshot de Patrimonio Neto guardado");
+    loadProjections();
   });
   document.getElementById("editFintualInlineBtn")?.addEventListener("click", async () => {
     const cur = state.netWorth?.assets?.fintual_balance ?? 0;

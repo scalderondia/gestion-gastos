@@ -628,3 +628,252 @@ def test_pg_schema_revision_validation(pg_schema, tmp_path):
         )
     )
     assert rep_head.committed is True
+
+
+# ---------------- Additional unit tests for app/migrate_sqlite_to_pg.py ----------------
+
+
+def test_derive_user_uuid_and_normalize_database_url():
+    from app.migrate_sqlite_to_pg import derive_user_uuid, normalize_database_url
+
+    with pytest.raises(ValueError):
+        derive_user_uuid("")
+    with pytest.raises(ValueError):
+        derive_user_uuid("   ")
+
+    assert derive_user_uuid("  User@Example.COM ") == derive_user_uuid("user@example.com")
+    assert normalize_database_url("  postgres://u:p@h:5432/db  ") == "postgresql+psycopg://u:p@h:5432/db"
+    assert normalize_database_url("postgresql+psycopg://u:p@h/db") == "postgresql+psycopg://u:p@h/db"
+
+
+def test_sqlite_type_validators_edge_cases():
+    from app.migrate_sqlite_to_pg import (
+        DataValidationError,
+        parse_sqlite_bool,
+        parse_sqlite_date,
+        parse_sqlite_timestamptz,
+        validate_int_range,
+        validate_text_no_nul,
+    )
+
+    # parse_sqlite_bool
+    assert parse_sqlite_bool(None, default=True, table="t", column="c", row_id=1) is True
+    assert parse_sqlite_bool(False, default=True, table="t", column="c", row_id=1) is False
+    assert parse_sqlite_bool(" 0 ", default=True, table="t", column="c", row_id=1) is False
+    assert parse_sqlite_bool(" 1 ", default=False, table="t", column="c", row_id=1) is True
+    with pytest.raises(DataValidationError):
+        parse_sqlite_bool(2, default=False, table="t", column="c", row_id=1)
+    with pytest.raises(DataValidationError):
+        parse_sqlite_bool([], default=False, table="t", column="c", row_id=1)
+
+    # parse_sqlite_date
+    d = date(2026, 4, 15)
+    assert parse_sqlite_date(d, nullable=False, table="t", column="c", row_id=1) == d
+    with pytest.raises(DataValidationError):
+        parse_sqlite_date(None, nullable=False, table="t", column="c", row_id=1)
+    with pytest.raises(DataValidationError):
+        parse_sqlite_date(datetime(2026, 4, 15), nullable=False, table="t", column="c", row_id=1)
+    with pytest.raises(DataValidationError):
+        parse_sqlite_date(12345, nullable=False, table="t", column="c", row_id=1)
+
+    # parse_sqlite_timestamptz
+    naive_dt = datetime(2026, 4, 15, 10, 30, 0)
+    assert parse_sqlite_timestamptz(naive_dt, table="t", column="c", row_id=1) == naive_dt.replace(tzinfo=timezone.utc)
+    aware_dt = datetime(2026, 4, 15, 12, 30, 0, tzinfo=timezone.utc)
+    assert parse_sqlite_timestamptz(aware_dt, table="t", column="c", row_id=1) == aware_dt
+    assert parse_sqlite_timestamptz("2026-04-15T12:00:00+02:00", table="t", column="c", row_id=1) == datetime(2026, 4, 15, 10, 0, 0, tzinfo=timezone.utc)
+    with pytest.raises(DataValidationError):
+        parse_sqlite_timestamptz("", table="t", column="c", row_id=1)
+    with pytest.raises(DataValidationError):
+        parse_sqlite_timestamptz("not-a-timestamp", table="t", column="c", row_id=1)
+
+    # validate_int_range
+    with pytest.raises(DataValidationError):
+        validate_int_range(None, bits=32, nullable=False, table="t", column="c", row_id=1)
+    with pytest.raises(DataValidationError):
+        validate_int_range(True, bits=32, nullable=False, table="t", column="c", row_id=1)
+    with pytest.raises(DataValidationError):
+        validate_int_range(-(2**31) - 1, bits=32, nullable=False, table="t", column="c", row_id=1)
+
+    # validate_text_no_nul
+    with pytest.raises(DataValidationError):
+        validate_text_no_nul(None, nullable=False, table="t", column="c", row_id=1)
+    assert validate_text_no_nul(12345, nullable=False, table="t", column="c", row_id=1) == "12345"
+
+
+def test_open_sqlite_readonly_missing_and_schema_missing_column(tmp_path):
+    from app.migrate_sqlite_to_pg import SchemaValidationError, _open_sqlite_readonly, extract_sqlite_snapshot
+
+    with pytest.raises(SchemaValidationError):
+        _open_sqlite_readonly(tmp_path / "does_not_exist.db")
+
+    with pytest.raises(SchemaValidationError):
+        _open_sqlite_readonly(tmp_path)  # directory instead of file
+
+    db_path = tmp_path / "missing_col.db"
+    _create_populated_sqlite(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("ALTER TABLE categories DROP COLUMN color")
+
+    with pytest.raises(SchemaValidationError, match="missing columns"):
+        extract_sqlite_snapshot(db_path)
+
+
+def test_fk_validation_hard_and_nullable_fks(tmp_path):
+    from app.migrate_sqlite_to_pg import ForeignKeyIntegrityError, _validate_and_fix_fks
+
+    def _base_tables():
+        return {
+            "categories": [{"id": 1, "name": "Cat", "color": "#000000", "monthly_budget": 0, "sort_order": 0}],
+            "subcategories": [{"id": 10, "category_id": 1, "name": "Sub"}],
+            "rules": [{"id": 20, "pattern": "P", "match_type": "contains", "titular_filter": "all", "tx_type": "gasto", "category_id": 1, "subcategory_id": 10, "priority": 0, "exclude_from_summary": False, "created_at": datetime.now(timezone.utc)}],
+            "credit_cards": [{"id": 30, "name": "C", "credit_limit": 0, "billing_day": 20, "due_day": 5, "color": "#000000", "is_active": True, "created_at": datetime.now(timezone.utc)}],
+            "uploads": [{"id": 40, "filename": "f.pdf", "account_type": "credit_cmr", "credit_card_id": 30, "billing_cycle": "2026-01", "total_rows": 0, "inserted_rows": 0, "updated_rows": 0, "skipped_rows": 0, "uploaded_at": datetime.now(timezone.utc)}],
+            "transactions": [{"id": 50, "purchase_date": date(2026, 1, 1), "billing_cycle": "2026-01", "account_type": "credit_cmr", "tx_type": "gasto", "description_raw": "X", "description_clean": "X", "monto": 100, "cuota_num": 1, "cuotas_total": 1, "cuotas_pendientes": 0, "valor_cuota": 100, "category_id": 1, "subcategory_id": 10, "rule_id": 20, "upload_id": 40, "credit_card_id": 30, "dedup_key": "k1", "occurrence_index": 1, "exclude_from_summary": False, "created_at": datetime.now(timezone.utc)}],
+            "fixed_expenses": [],
+            "pending_items": [],
+            "monthly_category_budgets": [],
+            "app_settings": [],
+            "transaction_reconciliations": [],
+        }
+
+    # Hard FK: monthly_category_budgets.category_id
+    t1 = _base_tables()
+    t1["monthly_category_budgets"] = [{"id": 1, "month": "2026-01", "category_id": 999, "budget": 1000}]
+    with pytest.raises(ForeignKeyIntegrityError, match="monthly_category_budgets.category_id"):
+        _validate_and_fix_fks(t1, nullify_orphans=True)
+
+    # Hard FK: transaction_reconciliations.source_tx_id & target_tx_id
+    t2 = _base_tables()
+    t2["transaction_reconciliations"] = [{"id": 1, "source_tx_id": 999, "target_tx_id": 50, "kind": "card_payment", "confidence": 95, "status": "suggested", "created_by": "auto", "created_at": datetime.now(timezone.utc), "updated_at": datetime.now(timezone.utc)}]
+    with pytest.raises(ForeignKeyIntegrityError, match="source_tx_id"):
+        _validate_and_fix_fks(t2, nullify_orphans=True)
+
+    t3 = _base_tables()
+    t3["transaction_reconciliations"] = [{"id": 1, "source_tx_id": 50, "target_tx_id": 999, "kind": "card_payment", "confidence": 95, "status": "suggested", "created_by": "auto", "created_at": datetime.now(timezone.utc), "updated_at": datetime.now(timezone.utc)}]
+    with pytest.raises(ForeignKeyIntegrityError, match="target_tx_id"):
+        _validate_and_fix_fks(t3, nullify_orphans=True)
+
+    # Nullable FKs: reject when nullify_orphans=False, nullify when True
+    t4 = _base_tables()
+    t4["rules"][0]["category_id"] = 999
+    t4["rules"][0]["subcategory_id"] = 999
+    t4["uploads"][0]["credit_card_id"] = 999
+    t4["transactions"][0]["category_id"] = 999
+    t4["transactions"][0]["subcategory_id"] = 999
+    t4["transactions"][0]["upload_id"] = 999
+    t4["transactions"][0]["credit_card_id"] = 999
+    with pytest.raises(ForeignKeyIntegrityError):
+        _validate_and_fix_fks(t4, nullify_orphans=False)
+
+    nullified = _validate_and_fix_fks(t4, nullify_orphans=True)
+    assert nullified == 7
+    assert t4["rules"][0]["category_id"] is None
+    assert t4["rules"][0]["subcategory_id"] is None
+    assert t4["uploads"][0]["credit_card_id"] is None
+    assert t4["transactions"][0]["category_id"] is None
+    assert t4["transactions"][0]["subcategory_id"] is None
+    assert t4["transactions"][0]["upload_id"] is None
+    assert t4["transactions"][0]["credit_card_id"] is None
+
+
+def test_reconciliations_convert_summary_remap_and_parity_mismatch():
+    from app.migrate_sqlite_to_pg import (
+        MigrationVerificationError,
+        SchemaValidationError,
+        _assert_parity,
+        _compute_summary_from_tables,
+        _convert_row,
+        _remap_row,
+    )
+
+    with pytest.raises(SchemaValidationError, match="Unknown table"):
+        _convert_row("nonexistent_table", {"id": 1})
+
+    rec_raw = {
+        "id": 7,
+        "source_tx_id": 100,
+        "target_tx_id": 200,
+        "kind": "card_payment",
+        "status": "confirmed",
+        "confidence": 95,
+        "match_reason": "exact match",
+        "prev_source_tx_type": "gasto",
+        "prev_target_tx_type": "pago_tarjeta",
+        "created_by": "auto",
+        "created_at": "2026-02-01 12:00:00",
+        "updated_at": "2026-02-02 12:00:00",
+    }
+    rec_conv = _convert_row("transaction_reconciliations", rec_raw)
+    assert rec_conv["id"] == 7
+    assert rec_conv["confidence"] == 95
+    assert rec_conv["status"] == "confirmed"
+
+    remapped = _remap_row(
+        "transaction_reconciliations",
+        rec_conv,
+        "u-1",
+        {"transactions": {100: 1000, 200: 2000}},
+        preserve_ids=False,
+    )
+    assert "id" not in remapped
+    assert remapped["source_tx_id"] == 1000
+    assert remapped["target_tx_id"] == 2000
+    assert remapped["user_id"] == "u-1"
+
+    tables = {
+        "categories": [],
+        "subcategories": [],
+        "rules": [],
+        "credit_cards": [],
+        "uploads": [],
+        "transactions": [],
+        "fixed_expenses": [],
+        "pending_items": [],
+        "monthly_category_budgets": [],
+        "app_settings": [],
+        "projection_partner_incomes": [],
+        "transaction_reconciliations": [rec_conv],
+        "net_worth_snapshots": [],
+    }
+    s1 = _compute_summary_from_tables(tables)
+    assert s1.counts["transaction_reconciliations"] == 1
+
+    # Parity mismatch detection
+    s2 = _compute_summary_from_tables({**tables, "transaction_reconciliations": []})
+    with pytest.raises(MigrationVerificationError, match="parity verification failed"):
+        _assert_parity(s1, s2)
+
+
+def test_migrate_config_errors_and_cli_exit_codes(tmp_path, monkeypatch, capsys):
+    from app.migrate_sqlite_to_pg import MigrationConfig, MigrationError, main, migrate_sqlite_to_pg
+
+    db_path = tmp_path / "cli.db"
+    _create_populated_sqlite(db_path)
+
+    with pytest.raises(ValueError, match="batch_size"):
+        migrate_sqlite_to_pg(MigrationConfig(sqlite_path=db_path, batch_size=0, dry_run=True))
+
+    with pytest.raises(MigrationError, match="DATABASE_URL"):
+        migrate_sqlite_to_pg(MigrationConfig(sqlite_path=db_path, database_url=None, dry_run=False, user_email="a@b.com"))
+
+    # CLI offline dry-run with --nullify-orphans
+    rc = main(["--sqlite-path", str(db_path), "--user-email", "cli@example.com", "--dry-run", "--nullify-orphans", "--batch-size", "2"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "DRY-RUN" in out
+
+    # CLI MigrationError -> exit 1
+    rc_err = main(["--sqlite-path", str(tmp_path / "missing.db"), "--user-email", "cli@example.com", "--dry-run"])
+    assert rc_err == 1
+    assert "Migration failed" in capsys.readouterr().err
+
+    # CLI unexpected Exception -> exit 1
+    def _boom(*a, **kw):
+        raise RuntimeError("unexpected failure")
+
+    monkeypatch.setattr("app.migrate_sqlite_to_pg.migrate_sqlite_to_pg", _boom)
+    rc_unexp = main(["--sqlite-path", str(db_path), "--user-email", "cli@example.com", "--dry-run"])
+    assert rc_unexp == 1
+    assert "Unexpected migration error" in capsys.readouterr().err
+

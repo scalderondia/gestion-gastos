@@ -2,6 +2,7 @@ import { populateThirdPartySuggestions, renderActivePlans, renderThirdPartySumma
 import { loadCategories, loadCreditCards } from "./selects.js";
 import { state } from "./state.js";
 import { api, appliesToMonth, beginRequest, esc, fmtCLP, fmtMonth, formatActiveMonths, hideTooltip, isAbortError, safeColor, showTooltip, toast } from "./utils.js";
+import { renderWhatIfPanel, runWhatIfSimulation, summarizeNetWorthHistoryDelta } from "./whatif.js";
 
 export async function loadProjections() {
   const { signal, isCurrent, release } = beginRequest("projections");
@@ -20,11 +21,12 @@ export async function loadProjections() {
     nwQs.set("credit_card_id", creditCardId);
   }
   const nwUrl = nwQs.toString() ? `/api/analytics/net-worth?${nwQs}` : "/api/analytics/net-worth";
-  let data, nw;
+  let data, nw, nwHistory;
   try {
-    [data, nw] = await Promise.all([
+    [data, nw, nwHistory] = await Promise.all([
       api(`/api/projections?${projQs}`, { signal }),
       api(nwUrl, { signal }),
+      api("/api/analytics/net-worth/history?limit=24", { signal }).catch(() => null),
     ]);
     if (!isCurrent()) return;
   } catch (err) {
@@ -36,6 +38,7 @@ export async function loadProjections() {
   }
   state.projections = data;
   state.netWorth = nw;
+  state.netWorthHistory = nwHistory;
 
   const deltaBadge = document.getElementById("projScenarioDeltaBadge");
   if (deltaBadge && data.comparison) {
@@ -52,6 +55,7 @@ export async function loadProjections() {
   }
 
   renderNetWorth(nw);
+  renderNetWorthHistory(nwHistory);
   renderProjCreditCardsBreakdown(data.by_card || []);
   renderProjectionChart(data.months);
   renderFixedItems(data.fixed_expenses || [], data.active_fixed_total || 0, "fixedExpensesList", "fixedTotalSub");
@@ -61,9 +65,122 @@ export async function loadProjections() {
   populateThirdPartySuggestions(data.active_plans || []);
   renderProjectionMonthCards(data.months);
   renderActivePlans(data.active_plans, data.total_active_interest || 0);
+  renderWhatIfPanel();
+  if (state.whatIf?.active && ((state.whatIf.newPurchases?.length || 0) > 0 || (state.whatIf.prepayments?.length || 0) > 0)) {
+    await runWhatIfSimulation({ onUpdated: (res) => applyWhatIfResultToView(res) });
+  } else if (state.selectedProjMonth) {
+    selectProjMonth(state.selectedProjMonth);
+  }
+}
+
+export function applyWhatIfResultToView(simResult) {
+  const base = state.projections;
+  if (!base) return;
+  const activeMonths = simResult ? simResult.months : base.months;
+  const activeCards = simResult ? simResult.by_card : (base.by_card || []);
+  const baselineOverlay = simResult ? simResult.baseline_months : null;
+
+  renderProjCreditCardsBreakdown(activeCards);
+  renderProjectionChart(activeMonths, baselineOverlay);
+  renderProjectionMonthCards(activeMonths);
   if (state.selectedProjMonth) {
     selectProjMonth(state.selectedProjMonth);
   }
+}
+
+export function renderNetWorthHistory(history) {
+  const wrap = document.getElementById("netWorthHistorySection");
+  if (!wrap) return;
+  if (!history || !Array.isArray(history.items) || history.items.length === 0) {
+    wrap.innerHTML = `<p class="card-sub" style="margin:10px 0 0;">Aún no hay snapshots mensuales. Haz clic en <strong>Guardar snapshot</strong> para registrar la evolución de tu Patrimonio Neto.</p>`;
+    return;
+  }
+
+  const items = history.items;
+  const { momLabel, periodLabel, momDelta } = summarizeNetWorthHistoryDelta(history);
+  const momColor = momDelta === null || momDelta === undefined ? "#64748b" : momDelta >= 0 ? "#059669" : "#be123c";
+  const momBg = momDelta === null || momDelta === undefined ? "#f1f5f9" : momDelta >= 0 ? "#ecfdf5" : "#fff1f2";
+
+  const w = 680;
+  const h = 150;
+  const padL = 58;
+  const padR = 20;
+  const padT = 18;
+  const padB = 26;
+  const cw = w - padL - padR;
+  const ch = h - padT - padB;
+  const vals = items.map((x) => Number(x.net_worth || 0));
+  const minV = Math.min(...vals, 0);
+  const maxV = Math.max(...vals, 100000);
+  const span = Math.max(1, maxV - minV);
+  const stepX = items.length > 1 ? cw / (items.length - 1) : 0;
+
+  const pts = items.map((it, i) => {
+    const x = items.length === 1 ? padL + cw / 2 : padL + i * stepX;
+    const y = padT + ch - ((Number(it.net_worth || 0) - minV) / span) * ch;
+    return { x, y, item: it };
+  });
+
+  const lineD = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
+  const zeroY = padT + ch - ((0 - minV) / span) * ch;
+
+  wrap.innerHTML = `
+    <div class="nw-history-header">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span style="font-weight:700;font-size:13px;color:#0f172a;">Evolución Mensual (${items.length})</span>
+        <span class="pill" style="background:${momBg};color:${momColor};font-weight:600;">${esc(momLabel)}</span>
+        ${periodLabel ? `<span class="card-sub">${esc(periodLabel)}</span>` : ""}
+      </div>
+    </div>
+    ${items.length >= 1 ? `
+      <svg class="nw-history-svg" viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;max-height:160px;">
+        <line x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${w - padR}" y2="${zeroY.toFixed(1)}" stroke="#e2e8f0" stroke-dasharray="3 3" />
+        <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" font-size="10" fill="#64748b">${Math.round(maxV / 1000)}k</text>
+        <text x="${padL - 6}" y="${padT + ch}" text-anchor="end" font-size="10" fill="#64748b">${Math.round(minV / 1000)}k</text>
+        ${pts.length > 1 ? `<path d="${lineD}" fill="none" stroke="#0284c7" stroke-width="2.5" />` : ""}
+        ${pts.map((p) => `
+          <g class="nw-pt" data-m="${p.item.month}" data-nw="${p.item.net_worth}" data-assets="${p.item.total_assets}" data-liab="${p.item.total_liabilities}" data-ef="${p.item.emergency_months}" style="cursor:pointer;">
+            <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="#0284c7" stroke="#ffffff" stroke-width="1.5" />
+            <text x="${p.x.toFixed(1)}" y="${h - 6}" text-anchor="middle" font-size="10" fill="#475569">${fmtMonth(p.item.month).slice(0, 3)} ${p.item.month.slice(2, 4)}</text>
+          </g>
+        `).join("")}
+      </svg>
+    ` : ""}
+    <div class="nw-snapshot-list">
+      ${[...items].reverse().slice(0, 6).map((it) => `
+        <div class="nw-snapshot-row">
+          <span><strong>${fmtMonth(it.month)}</strong> <span class="pill" style="font-size:10px;padding:1px 6px;background:${it.source === "manual" ? "#eff6ff" : "#f1f5f9"};color:${it.source === "manual" ? "#1d4ed8" : "#475569"};">${it.source === "manual" ? "Manual" : "Auto"}</span>${it.notes ? ` <span class="card-sub">· ${esc(it.notes)}</span>` : ""}</span>
+          <span style="display:flex;align-items:center;gap:8px;">
+            <strong style="color:${it.net_worth >= 0 ? "#0284c7" : "#be123c"};">${fmtCLP(it.net_worth)}</strong>
+            <button type="button" class="btn-icon nw-del-btn" data-m="${it.month}" title="Eliminar snapshot">&times;</button>
+          </span>
+        </div>
+      `).join("")}
+    </div>
+  `;
+
+  wrap.querySelectorAll(".nw-pt").forEach((pt) => {
+    pt.addEventListener("mousemove", (e) => {
+      const d = pt.dataset;
+      showTooltip(
+        e,
+        `<strong>${fmtMonth(d.m)}</strong><br>
+        Patrimonio Neto: <strong>${fmtCLP(Number(d.nw))}</strong><br>
+        Activos: ${fmtCLP(Number(d.assets))} · Pasivos: −${fmtCLP(Number(d.liab))}<br>
+        Fondo Emergencia: ${Number(d.ef).toFixed(1)} meses`
+      );
+    });
+    pt.addEventListener("mouseleave", hideTooltip);
+  });
+
+  wrap.querySelectorAll(".nw-del-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const m = btn.dataset.m;
+      await api(`/api/analytics/net-worth/snapshots/${encodeURIComponent(m)}`, { method: "DELETE" });
+      toast(`Snapshot ${fmtMonth(m)} eliminado`);
+      loadProjections();
+    });
+  });
 }
 
 export function renderNetWorth(nw) {
@@ -388,7 +505,7 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
   });
 }
 
-export function renderProjectionChart(months) {
+export function renderProjectionChart(months, baselineOverlay = null) {
   const container = document.getElementById("projChartContainer");
   if (!months || months.length === 0) {
     container.innerHTML = `<p class="card-sub">No hay datos para proyectar.</p>`;
@@ -398,6 +515,8 @@ export function renderProjectionChart(months) {
   // 1. Calculate cumulative savings and executive KPIs
   let cumSavings = 0;
   const cumSavingsArr = [];
+  let baseCumSavings = 0;
+  const baseCumArr = [];
   let maxDrop = 0;
   let reliefMonth = "—";
   let reliefDropAmt = 0;
@@ -406,6 +525,10 @@ export function renderProjectionChart(months) {
     const bal = Number(m.projected_balance || 0);
     cumSavings += bal;
     cumSavingsArr.push(cumSavings);
+    if (Array.isArray(baselineOverlay) && baselineOverlay[i]) {
+      baseCumSavings += Number(baselineOverlay[i].projected_balance || 0);
+      baseCumArr.push(baseCumSavings);
+    }
     if (i > 0) {
       const prevCmr = Number(months[i - 1].cmr_total || 0);
       const curCmr = Number(m.cmr_total || 0);
@@ -473,7 +596,7 @@ export function renderProjectionChart(months) {
   ) * 1.25;
 
   // Right axis (Ahorro Acumulado)
-  const maxRight = Math.max(...cumSavingsArr.map((v) => Math.abs(v)), 100000) * 1.15;
+  const maxRight = Math.max(...cumSavingsArr.map((v) => Math.abs(v)), ...baseCumArr.map((v) => Math.abs(v)), 100000) * 1.15;
 
   const step = chartW / months.length;
   const bw = Math.min(34, step * 0.52);
@@ -547,7 +670,18 @@ export function renderProjectionChart(months) {
   const cumPathD = cumPoints.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
   const cumDots = cumPoints.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="#0284c7" stroke="var(--chart-stroke-contrast)" stroke-width="1.5" />`).join("");
 
+  let baseOverlaySvg = "";
+  if (baseCumArr.length === months.length && baseCumArr.length > 0) {
+    const basePts = baseCumArr.map((v, i) => {
+      const cx = padL + i * step + step / 2;
+      const cy = padT + chartH - (v / maxRight) * chartH;
+      return `${i === 0 ? "M" : "L"} ${cx.toFixed(1)} ${cy.toFixed(1)}`;
+    }).join(" ");
+    baseOverlaySvg = `<path d="${basePts}" fill="none" stroke="#94a3b8" stroke-width="2" stroke-dasharray="5 4" opacity="0.9" />`;
+  }
+
   const linesSvg = `
+    ${baseOverlaySvg}
     <!-- Line: Cuotas CMR -->
     <path d="${cmrPathD}" fill="none" stroke="#8b5cf6" stroke-width="2.5" stroke-dasharray="4 3" opacity="0.9" />
     ${cmrDots}
@@ -657,8 +791,9 @@ export function renderDetailMiniList(title, color, total, rowsHtml, emptyText) {
 
 export function selectProjMonth(ym) {
   state.selectedProjMonth = ym;
-  renderProjectionMonthCards(state.projections.months);
-  const bucket = state.projections.months.find((m) => m.month === ym);
+  const activeMonths = state.whatIf?.active && state.whatIf?.result ? state.whatIf.result.months : state.projections.months;
+  renderProjectionMonthCards(activeMonths);
+  const bucket = activeMonths.find((m) => m.month === ym);
   const detail = document.getElementById("projMonthDetail");
   if (!bucket) {
     detail.classList.add("hidden");
@@ -717,7 +852,7 @@ export function selectProjMonth(ym) {
               .map(
                 (it) => `
                 <tr>
-                  <td data-label="Compra"><strong>${esc(it.description)}</strong> <span style="color:#64748b">(${it.purchase_date})</span>${it.credit_card_name ? ` <span class="cc-badge"><i class="cc-dot" style="background:${safeColor(it.credit_card_color)}"></i>${esc(it.credit_card_last4 ? `${it.credit_card_name} #${it.credit_card_last4}` : it.credit_card_name)}</span>` : ""}</td>
+                  <td data-label="Compra"><strong>${esc(it.description)}</strong> <span style="color:#64748b">(${it.purchase_date})</span>${it.is_simulated ? ` <span class="pill" style="background:#f3e8ff;color:#7e22ce;font-size:10px;padding:1px 6px;">Simulado</span>` : ""}${it.is_prepaid ? ` <span class="pill" style="background:#ecfdf5;color:#047857;font-size:10px;padding:1px 6px;">Prepagado</span>` : ""}${it.credit_card_name ? ` <span class="cc-badge"><i class="cc-dot" style="background:${safeColor(it.credit_card_color)}"></i>${esc(it.credit_card_last4 ? `${it.credit_card_name} #${it.credit_card_last4}` : it.credit_card_name)}</span>` : ""}</td>
                   <td data-label="Tipo"><span class="pill ${it.tx_type === "terceros" ? "pill-teal" : "pill-info"}">${it.tx_type === "terceros" ? "Terceros" : "Propio"}</span></td>
                   <td data-label="Categoría / Tercero">${it.tx_type === "terceros" ? esc(it.third_party_name || "Por cobrar") : esc(it.category_name || "Sin categorizar")}</td>
                   <td class="num" data-label="Cuota">${it.cuota_actual_en_mes} / ${it.cuotas_pendientes_base}</td>
