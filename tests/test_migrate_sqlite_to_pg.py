@@ -614,18 +614,38 @@ def test_pg_schema_revision_validation(pg_schema, tmp_path):
             )
         )
 
-    # Minimum required revision 0002 must succeed
+    # Minimum required revision 0002 must reject non-empty bank_accounts
+    # (pre-0012 PG schema lacks bank_accounts table and bank_account_id columns)
     command.upgrade(cfg, "0002")
+    with pytest.raises(SchemaValidationError, match="bank_accounts"):
+        migrate_sqlite_to_pg(
+            MigrationConfig(
+                sqlite_path=db_path,
+                database_url=TEST_DB_URL,
+                user_email="rev0002_ba@example.com",
+            )
+        )
+
+    # Minimum required revision 0002 must succeed when no bank_accounts rows exist
+    import shutil
+
+    db_0002_path = tmp_path / "rev_check_0002.db"
+    shutil.copy2(db_path, db_0002_path)
+    with get_conn(db_0002_path) as conn:
+        conn.execute("UPDATE uploads SET bank_account_id = NULL")
+        conn.execute("UPDATE transactions SET bank_account_id = NULL")
+        conn.execute("DELETE FROM bank_accounts")
+
     rep_0002 = migrate_sqlite_to_pg(
         MigrationConfig(
-            sqlite_path=db_path,
+            sqlite_path=db_0002_path,
             database_url=TEST_DB_URL,
             user_email="rev0002@example.com",
         )
     )
     assert rep_0002.committed is True
 
-    # Current head (>= 0006) must also succeed
+    # Current head (>= 0012) must also succeed with full data including bank_accounts
     command.upgrade(cfg, "head")
     rep_head = migrate_sqlite_to_pg(
         MigrationConfig(
