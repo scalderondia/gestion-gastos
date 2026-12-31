@@ -53,6 +53,17 @@ def _get_duplicate_installment_ids_for_monto(conn) -> set[int]:
           AND tx_type NOT IN ('pago_tarjeta', 'pago_anticipado')
           AND COALESCE(categorized_by, '') != 'split_parent'
           AND (cuotas_pendientes >= 1 OR ABS(monto - ABS(valor_cuota)) > 10)
+          AND EXISTS (
+              SELECT 1 FROM transactions o
+              WHERE o.account_type = 'credit_cmr'
+                AND o.id != transactions.id
+                AND o.billing_cycle != transactions.billing_cycle
+                AND COALESCE(o.monto, 0) = COALESCE(transactions.monto, 0)
+                AND (
+                    o.credit_card_id = transactions.credit_card_id
+                    OR (o.credit_card_id IS NULL AND transactions.credit_card_id IS NULL)
+                )
+          )
         ORDER BY billing_cycle ASC, id ASC
         """
     ).fetchall()

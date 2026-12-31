@@ -74,14 +74,30 @@ def _annotate_tx_budget_rows(conn, rows: list[dict], month_mode: str = "billing_
     if not rows:
         return rows
     has_fixed_psico = _has_fixed_psicologo(conn)
-    base_budgets = {
-        int(r["id"]): int(r["monthly_budget"] or 0)
-        for r in conn.execute("SELECT id, monthly_budget FROM categories").fetchall()
-    }
-    month_overrides = {
-        (str(r["month"]), int(r["category_id"])): int(r["budget"] or 0)
-        for r in conn.execute("SELECT month, category_id, budget FROM monthly_category_budgets").fetchall()
-    }
+    cat_ids = sorted({int(r["category_id"]) for r in rows if r.get("category_id") is not None})
+    months = sorted(
+        {str(m) for r in rows for m in (r.get("billing_cycle"), r.get("purchase_month")) if m}
+    )
+    base_budgets: dict[int, int] = {}
+    month_overrides: dict[tuple[str, int], int] = {}
+    if cat_ids:
+        cat_ph = ",".join("?" for _ in cat_ids)
+        base_budgets = {
+            int(r["id"]): int(r["monthly_budget"] or 0)
+            for r in conn.execute(
+                f"SELECT id, monthly_budget FROM categories WHERE id IN ({cat_ph})", cat_ids
+            ).fetchall()
+        }
+        if months:
+            mon_ph = ",".join("?" for _ in months)
+            month_overrides = {
+                (str(r["month"]), int(r["category_id"])): int(r["budget"] or 0)
+                for r in conn.execute(
+                    "SELECT month, category_id, budget FROM monthly_category_budgets "
+                    f"WHERE category_id IN ({cat_ph}) AND month IN ({mon_ph})",
+                    [*cat_ids, *months],
+                ).fetchall()
+            }
     for row in rows:
         in_b, reason = _compute_tx_budget_status(
             row, has_fixed_psico, base_budgets, month_overrides, month_mode=month_mode
