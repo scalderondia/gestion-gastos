@@ -163,7 +163,8 @@ export function renderHistoryMonthsBar(matrix) {
 export function renderMonthForecastBand(month, closingBalance, forecast) {
   const el = document.getElementById("monthForecastBand");
   if (!el) return;
-  if (!forecast || !forecast.is_current_month || !(forecast.estimated_total > 0)) {
+  const showBand = Boolean(forecast && (forecast.is_current_month || forecast.is_future_month) && forecast.estimated_total > 0);
+  if (!showBand) {
     el.classList.add("hidden");
     el.innerHTML = "";
     return;
@@ -232,9 +233,13 @@ export function renderMonthForecastBand(month, closingBalance, forecast) {
     ? `<div style="margin-top:8px;font-size:11.5px;color:#92400e;">⚠ Hay <strong>${fmtCLP(uncat1c)}</strong> en gastos sin categorizar este mes (ya descontados del Neto, pero aún no rebajados de sus variables). <button type="button" id="forecastGoUncatBtn" class="btn btn-secondary btn-sm btn-quick-inline" style="margin-left:4px;">Categorizar →</button></div>`
     : "";
 
+  const forecastTitle = forecast.is_future_month
+    ? `📈 Proyección de ${fmtMonth(month)} (Por iniciar · ${forecast.days_in_month} días)`
+    : `📈 Cómo va ${fmtMonth(month)} — Proyección de cierre (Día ${forecast.day_of_month} de ${forecast.days_in_month})`;
+
   el.innerHTML = `
     <div class="forecast-band-head">
-      <div class="forecast-band-title">📈 Cómo va ${fmtMonth(month)} — Proyección de cierre (Día ${forecast.day_of_month} de ${forecast.days_in_month})</div>
+      <div class="forecast-band-title">${forecastTitle}</div>
       <button type="button" id="toggleForecastBreakdownBtn" class="btn btn-secondary btn-sm btn-quick-inline">
         ${expanded ? "Ocultar desglose ▴" : `Ver desglose variables (${cats.length}) ▾`}
       </button>
