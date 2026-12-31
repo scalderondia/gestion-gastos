@@ -170,13 +170,29 @@ def test_pending_item_move_to_next_month(client: TestClient):
     moved = client.patch(f"/api/pending-items/{item_id}", json={"month": next_ym})
     assert moved.status_code == 200
     assert moved.json()["month"] == next_ym
+    assert moved.json()["origin_month"] == current_ym
 
     cur_res = client.get(f"/api/pending-items?month={current_ym}").json()
     assert not any(it["id"] == item_id for it in cur_res["items"])
 
     nxt_res = client.get(f"/api/pending-items?month={next_ym}").json()
-    assert any(it["id"] == item_id for it in nxt_res["items"])
+    moved_item = next((it for it in nxt_res["items"] if it["id"] == item_id), None)
+    assert moved_item is not None
+    assert moved_item["is_carryover"] is True
+    assert moved_item["origin_month"] == current_ym
     assert nxt_res["receivable_total"] == 25000
+    assert nxt_res["carryover_receivable_total"] == 25000
+
+    # Mover un mes más adelante debe preservar el mes de origen original
+    next2_ym = add_months(current_ym, 2)
+    moved2 = client.patch(f"/api/pending-items/{item_id}", json={"month": next2_ym})
+    assert moved2.status_code == 200
+    assert moved2.json()["origin_month"] == current_ym
+
+    # Volver al mes de origen limpia origin_month
+    reverted = client.patch(f"/api/pending-items/{item_id}", json={"month": current_ym})
+    assert reverted.status_code == 200
+    assert reverted.json()["origin_month"] is None
 
 
 def test_no_n_plus_one_rules_query_on_categorize_and_upload(client: TestClient, monkeypatch):

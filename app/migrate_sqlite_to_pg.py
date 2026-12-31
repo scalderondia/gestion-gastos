@@ -336,6 +336,7 @@ pending_items_tbl = Table(
     Column("direction", Text, nullable=False),
     Column("is_done", Boolean, nullable=False),
     Column("settled_month", Text, nullable=True),
+    Column("origin_month", Text, nullable=True),
     Column("notes", Text, nullable=True),
 )
 
@@ -864,6 +865,7 @@ def _convert_row(table: str, row: dict[str, Any]) -> dict[str, Any]:
             "direction": txt("direction"),
             "is_done": b("is_done", default=False),
             "settled_month": txt("settled_month", nullable=True),
+            "origin_month": txt("origin_month", nullable=True),
             "notes": txt("notes", nullable=True),
         }
     if table == "projection_partner_incomes":
@@ -1218,6 +1220,7 @@ def _compute_summary_from_tables(tables: dict[str, list[dict[str, Any]]]) -> Mig
                 "direction": r["direction"],
                 "is_done": r["is_done"],
                 "settled_month": r["settled_month"],
+                "origin_month": r["origin_month"],
                 "notes": r["notes"],
             }
             for r in tables["pending_items"]
