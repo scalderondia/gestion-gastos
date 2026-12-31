@@ -327,6 +327,20 @@ body {
   background: #fff1f2;
 }
 
+.btn-move-ghost {
+  background: transparent;
+  color: var(--primary);
+  border: 1px solid transparent;
+  padding: 5px 7px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.btn-move-ghost:hover {
+  background: #eff6ff;
+}
+
 .input,
 select.input {
   border: 1px solid var(--border);
@@ -3920,6 +3934,10 @@ select.input {
 
 [data-theme="dark"] .btn-danger-ghost:hover {
   background: var(--danger-bg);
+}
+
+[data-theme="dark"] .btn-move-ghost:hover {
+  background: rgba(59, 130, 246, 0.18);
 }
 
 [data-theme="dark"] .segmented {

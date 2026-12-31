@@ -216,11 +216,12 @@ def update_pending_item(
         row = conn.execute("SELECT * FROM pending_items WHERE id=?", (item_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Pendiente no encontrado.")
+        new_month = payload.month.strip() if payload.month is not None else row["month"]
         name = payload.name.strip() if payload.name is not None else row["name"]
         amount = payload.amount if payload.amount is not None else row["amount"]
         is_done = bool(payload.is_done) if payload.is_done is not None else bool(row["is_done"])
         if payload.is_done is True:
-            settled_month = (payload.settled_month or "").strip() or row["month"]
+            settled_month = (payload.settled_month or "").strip() or new_month
         elif payload.is_done is False:
             settled_month = None
         elif "settled_month" in payload.model_fields_set:
@@ -229,8 +230,8 @@ def update_pending_item(
             settled_month = row["settled_month"]
         notes = payload.notes if payload.notes is not None else row["notes"]
         conn.execute(
-            "UPDATE pending_items SET name=?, amount=?, is_done=?, settled_month=?, notes=? WHERE id=?",
-            (name, amount, is_done, settled_month, notes, item_id),
+            "UPDATE pending_items SET month=?, name=?, amount=?, is_done=?, settled_month=?, notes=? WHERE id=?",
+            (new_month, name, amount, is_done, settled_month, notes, item_id),
         )
         updated = conn.execute("SELECT * FROM pending_items WHERE id=?", (item_id,)).fetchone()
     return dict(updated)

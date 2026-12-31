@@ -239,6 +239,7 @@ class PendingItemCreate(BaseModel):
 
 
 class PendingItemPatch(BaseModel):
+    month: str | None = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
     name: str | None = None
     amount: int | None = Field(default=None, ge=0)
     is_done: bool | None = None
