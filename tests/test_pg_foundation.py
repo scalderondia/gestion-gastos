@@ -63,8 +63,9 @@ def test_single_alembic_head_and_chain():
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ROOT / "alembic"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0012"]
+    assert script.get_heads() == ["0013"]
     assert [r.revision for r in script.walk_revisions()] == [
+        "0013",
         "0012",
         "0011",
         "0010",

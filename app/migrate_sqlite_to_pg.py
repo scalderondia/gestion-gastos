@@ -1348,6 +1348,7 @@ def compute_pg_summary(conn: Any, user_id: uuid.UUID) -> MigrationSummary:
     has_upload_r2 = _pg_column_exists(conn, "uploads", "storage_key")
     has_upload_bank_account_id = _pg_column_exists(conn, "uploads", "bank_account_id")
     has_tx_bank_account_id = _pg_column_exists(conn, "transactions", "bank_account_id")
+    has_pending_origin_month = _pg_column_exists(conn, "pending_items", "origin_month")
     for table in TABLES:
         if table in _OPTIONAL_PG_TABLES and not _pg_table_exists(conn, table):
             tables[table] = []
@@ -1359,6 +1360,7 @@ def compute_pg_summary(conn: Any, user_id: uuid.UUID) -> MigrationSummary:
             and not (table == "transactions" and c == "bank_account_id" and not has_tx_bank_account_id)
             and not (table == "uploads" and c in _R2_UPLOAD_COLS and not has_upload_r2)
             and not (table == "uploads" and c == "bank_account_id" and not has_upload_bank_account_id)
+            and not (table == "pending_items" and c == "origin_month" and not has_pending_origin_month)
         ]
         cols = [tbl.c[c] for c in col_names]
         order_cols = (
@@ -1379,6 +1381,9 @@ def compute_pg_summary(conn: Any, user_id: uuid.UUID) -> MigrationSummary:
                 null_backfill.update({c: None for c in _R2_UPLOAD_COLS})
             if not has_upload_bank_account_id:
                 null_backfill["bank_account_id"] = None
+        elif table == "pending_items":
+            if not has_pending_origin_month:
+                null_backfill["origin_month"] = None
         if null_backfill:
             tables[table] = [{**dict(r), **null_backfill} for r in rows]
         else:
@@ -1723,6 +1728,7 @@ def migrate_sqlite_to_pg(config: MigrationConfig) -> MigrationReport:
                 has_upload_r2 = _pg_column_exists(conn, "uploads", "storage_key")
                 has_upload_bank_account_id = _pg_column_exists(conn, "uploads", "bank_account_id")
                 has_tx_bank_account_id = _pg_column_exists(conn, "transactions", "bank_account_id")
+                has_pending_origin_month = _pg_column_exists(conn, "pending_items", "origin_month")
                 id_map: dict[str, dict[int, int]] = {t: {} for t in ID_TABLES}
                 for table in TABLES:
                     tbl = TABLE_MAP[table]
@@ -1759,6 +1765,13 @@ def migrate_sqlite_to_pg(config: MigrationConfig) -> MigrationReport:
                                 )
                             for p in payloads:
                                 p.pop("bank_account_id", None)
+                    if table == "pending_items" and not has_pending_origin_month:
+                        if any(p.get("origin_month") is not None for p in payloads):
+                            raise SchemaValidationError(
+                                "PostgreSQL schema missing column 'pending_items.origin_month'; run 'alembic upgrade head'."
+                            )
+                        for p in payloads:
+                            p.pop("origin_month", None)
                     if table == "transactions":
                         if not has_tx_bank_account_id:
                             if any(p.get("bank_account_id") is not None for p in payloads):
