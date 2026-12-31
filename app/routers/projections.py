@@ -130,6 +130,17 @@ def list_pending_items(
                 """,
                 (ym, ym),
             ).fetchall()
+        forwarded_rows = conn.execute(
+            """
+            SELECT * FROM pending_items
+            WHERE origin_month IS NOT NULL
+              AND origin_month <= ?
+              AND month > ?
+              AND (is_done = FALSE OR settled_month >= ?)
+            ORDER BY amount DESC, id ASC
+            """,
+            (ym, ym, ym),
+        ).fetchall()
 
     carryover_items = []
     for r in carryover_rows:
@@ -137,6 +148,8 @@ def list_pending_items(
         stored_origin = (d.get("origin_month") or "").strip()
         d["is_carryover"] = True
         d["origin_month"] = stored_origin if (stored_origin and stored_origin < d["month"]) else d["month"]
+        d["is_forwarded"] = False
+        d["forwarded_to_month"] = None
         d["is_open_in_view"] = _is_open_in_month(d, ym)
         carryover_items.append(d)
     carryover_items.sort(key=lambda x: (0 if x["is_open_in_view"] else 1, -(int(x["amount"])), x["id"]))
@@ -148,6 +161,17 @@ def list_pending_items(
         is_manual_carry = bool(stored_origin and stored_origin < d["month"])
         d["is_carryover"] = is_manual_carry
         d["origin_month"] = stored_origin if is_manual_carry else d["month"]
+        d["is_forwarded"] = False
+        d["forwarded_to_month"] = None
+        d["is_open_in_view"] = _is_open_in_month(d, ym)
+        own_items.append(d)
+    for r in forwarded_rows:
+        d = dict(r)
+        stored_origin = (d.get("origin_month") or "").strip()
+        d["is_carryover"] = bool(stored_origin and stored_origin < ym)
+        d["origin_month"] = stored_origin or d["month"]
+        d["is_forwarded"] = True
+        d["forwarded_to_month"] = d["month"]
         d["is_open_in_view"] = _is_open_in_month(d, ym)
         own_items.append(d)
     own_items.sort(key=lambda x: (0 if x["is_open_in_view"] else 1, -(int(x["amount"])), x["id"]))
