@@ -293,6 +293,32 @@ def compute_bank_accounts_balances(
     }
 
 
+def compute_wallet_balance(
+    conn: sqlite3.Connection,
+    acct: str,
+    init_val: int,
+    *,
+    selected_month: str | None = None,
+    month_col: str = "t.billing_cycle",
+) -> int:
+    """Saldo de billetera (mercado_pago/cash): inicial + abonos - cargos (incluye pago_tarjeta)."""
+    month_sql = f" AND {month_col} <= ?" if selected_month else ""
+    params: list = [acct]
+    if selected_month:
+        params.append(selected_month)
+    row = conn.execute(
+        f"""
+        SELECT COALESCE(SUM(CASE WHEN t.is_income = TRUE OR t.tx_type = 'ingreso' THEN ABS(t.valor_cuota) ELSE -ABS(t.valor_cuota) END), 0) AS net
+        FROM transactions t
+        WHERE t.account_type = ?
+          AND COALESCE(t.categorized_by, '') != 'split_parent'
+          {month_sql}
+        """,
+        params,
+    ).fetchone()
+    return int(init_val) + int(row["net"] or 0)
+
+
 def compute_net_worth(
     conn: sqlite3.Connection,
     credit_card_id: int | None = None,
@@ -316,20 +342,8 @@ def compute_net_worth(
     by_bank_account = ba_balances["by_bank_account"]
 
     # Saldo Mercado Pago y Efectivo = saldo inicial + abonos - cargos
-    def _acct_net(acct: str, init_val: int) -> int:
-        row = conn.execute(
-            """
-            SELECT COALESCE(SUM(CASE WHEN is_income = TRUE OR tx_type = 'ingreso' THEN ABS(valor_cuota) ELSE -ABS(valor_cuota) END), 0) AS net
-            FROM transactions
-            WHERE account_type = ?
-              AND COALESCE(categorized_by, '') != 'split_parent'
-            """,
-            (acct,),
-        ).fetchone()
-        return init_val + int(row["net"] or 0)
-
-    mp_balance = _acct_net("mercado_pago", init_mp)
-    cash_balance = _acct_net("cash", init_cash)
+    mp_balance = compute_wallet_balance(conn, "mercado_pago", init_mp)
+    cash_balance = compute_wallet_balance(conn, "cash", init_cash)
 
     proj = build_installment_projections(
         conn, months_ahead=12, scenario="plan", credit_card_id=credit_card_id

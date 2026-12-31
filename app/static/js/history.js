@@ -654,6 +654,13 @@ export function populateHistoryCategorySelect(matrix) {
   }
 }
 
+export function filterHistoryByMonths(monthlyHistory, selectedMonths) {
+  const rows = (monthlyHistory || []).filter((d) => d.own_spent > 0);
+  if (!Array.isArray(selectedMonths)) return rows;
+  const sel = new Set(selectedMonths);
+  return rows.filter((d) => sel.has(d.month));
+}
+
 export function populateHistorySubcategorySelect(matrix) {
   const sel = document.getElementById("historySubcategorySelect");
   if (!sel) return;
@@ -726,7 +733,7 @@ export function renderHistoryChartFiltered() {
     : "";
 
   if (selKey === "all" || !matrix) {
-    const validHist = (data.monthly_history || []).filter((d) => d.own_spent > 0);
+    const validHist = filterHistoryByMonths(data.monthly_history, state.dash.historyMonths);
     const closedHist = validHist.filter((d) => !partialMonths.has(d.month));
     const avgBase = closedHist.length > 0 ? closedHist : validHist;
     const avgRef = matrix?.avg_total || (avgBase.length ? Math.round(avgBase.reduce((s, d) => s + d.own_spent, 0) / avgBase.length) : 0);

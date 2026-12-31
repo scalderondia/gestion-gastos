@@ -12,6 +12,7 @@ from app.analytics import (
     compute_bank_accounts_balances,
     compute_month_pacing,
     compute_net_worth,
+    compute_wallet_balance,
     delete_net_worth_snapshot,
     ensure_current_month_net_worth_snapshot,
     list_net_worth_snapshots,
@@ -274,11 +275,13 @@ def analytics_summary(
             for rr in confirmed_rec_rows:
                 s_id = int(rr["source_tx_id"])
                 t_id = int(rr["target_tx_id"])
-                if s_id in row_ids_in_scope and t_id in row_ids_in_scope:
-                    if rr["kind"] == "card_payment":
-                        dedup_payment_target_ids.add(t_id)
-                    elif rr["kind"] == "internal_transfer":
-                        dedup_transfer_target_ids.add(t_id)
+                if t_id not in row_ids_in_scope:
+                    continue
+                if rr["kind"] == "card_payment":
+                    # Pagos inter-ciclo: la pata destino se descarta aunque el origen caiga en otro mes.
+                    dedup_payment_target_ids.add(t_id)
+                elif rr["kind"] == "internal_transfer" and s_id in row_ids_in_scope:
+                    dedup_transfer_target_ids.add(t_id)
 
         for r in tx_rows:
             if r["exclude_from_summary"]:
@@ -346,7 +349,9 @@ def analytics_summary(
                 continue
             if r["tx_type"] == "transferencia":
                 transfers_total += int(r["effective_amount"])
-                continue
+                if r["account_type"] not in ("debit_checking", "mercado_pago", "cash") or r["is_income"]:
+                    continue
+                # Transferencia saliente de débito sin regla: cuenta como gasto propio.
 
             amt = int(r["effective_amount"])
             own_spent += amt
@@ -714,22 +719,14 @@ def analytics_summary(
 
         settings = _read_settings(conn)
 
-        def _wallet_balance(acct: str, init_val: int) -> int:
-            net_row = conn.execute(
-                f"""
-                SELECT COALESCE(SUM(CASE WHEN is_income = TRUE OR tx_type = 'ingreso' THEN monto ELSE -monto END), 0) AS net
-                FROM transactions t
-                WHERE t.account_type = ?
-                  AND t.tx_type != 'pago_tarjeta'
-                  AND COALESCE(t.categorized_by, '') != 'split_parent'
-                  AND {month_col} <= ?
-                """,
-                (acct, selected_month),
-            ).fetchone()
-            return init_val + int(net_row["net"] or 0)
-
-        mercado_pago_balance = _wallet_balance("mercado_pago", settings["initial_balance_mercado_pago"])
-        cash_balance = _wallet_balance("cash", settings["initial_balance_cash"])
+        mercado_pago_balance = compute_wallet_balance(
+            conn, "mercado_pago", settings["initial_balance_mercado_pago"],
+            selected_month=selected_month, month_col=month_col,
+        )
+        cash_balance = compute_wallet_balance(
+            conn, "cash", settings["initial_balance_cash"],
+            selected_month=selected_month, month_col=month_col,
+        )
 
         by_card = compute_credit_cards_usage(conn, credit_card_id=credit_card_id)
         period_spent_by_card: dict[int | None, int] = defaultdict(int)
@@ -919,7 +916,9 @@ def analytics_category_matrix(
                 SUM(CASE WHEN COALESCE(t.cuotas_pendientes, 0) = 0 THEN {amount_col} ELSE 0 END) AS total_no_inst
             FROM transactions t
             LEFT JOIN subcategories s ON s.id = t.subcategory_id
-            WHERE t.tx_type = 'gasto'
+            WHERE (t.tx_type = 'gasto'
+                   OR (t.tx_type = 'transferencia' AND t.is_income = FALSE
+                       AND t.account_type IN ('debit_checking', 'mercado_pago', 'cash')))
               AND COALESCE(t.exclude_from_summary, FALSE) = FALSE
               {titular_sql} {acct_sql} {skip_sql}
             GROUP BY m, t.category_id, t.subcategory_id, s.name, t.account_type
@@ -994,7 +993,21 @@ def analytics_category_matrix(
 
     months_list = selected_months
     n_closed = max(len(closed_months), 1)
-    total_budget = sum(int(c["monthly_budget"]) for c in categories)
+    overrides_by_month: dict[str, dict[int, int]] = defaultdict(dict)
+    with runtime_conn(tenant_id) as conn_ov:
+        for orow in conn_ov.execute("SELECT month, category_id, budget FROM monthly_category_budgets").fetchall():
+            overrides_by_month[str(orow["month"])][int(orow["category_id"])] = int(orow["budget"])
+
+    def _eff_budget(c, m: str) -> int:
+        return overrides_by_month.get(m, {}).get(int(c["id"]), int(c["monthly_budget"]))
+
+    budget_months = closed_months or months_list
+    if budget_months:
+        total_budget = round(
+            sum(_eff_budget(c, m) for c in categories for m in budget_months) / len(budget_months)
+        )
+    else:
+        total_budget = sum(int(c["monthly_budget"]) for c in categories)
 
     def _median_int(vals: list[int]) -> int:
         if not vals:
@@ -1006,7 +1019,9 @@ def analytics_category_matrix(
     rows_out = []
     for c in categories:
         cid = c["id"]
-        budget = int(c["monthly_budget"])
+        budget_bm = {m: _eff_budget(c, m) for m in months_list}
+        budget_vals = [budget_bm[m] for m in budget_months]
+        budget = round(sum(budget_vals) / len(budget_vals)) if budget_vals else int(c["monthly_budget"])
         bm = {m: cat_month[cid].get(m, 0) for m in months_list}
         bm_no_inst = {m: cat_month_no_inst[cid].get(m, 0) for m in months_list}
         total_cat = sum(bm.values())
@@ -1051,6 +1066,7 @@ def analytics_category_matrix(
             "name": c["name"],
             "color": c["color"],
             "budget": budget,
+            "budget_by_month": budget_bm,
             "by_month": bm,
             "by_month_no_installments": bm_no_inst,
             "by_month_credit": {m: cat_month_cred[cid].get(m, 0) for m in months_list},
@@ -1064,8 +1080,8 @@ def analytics_category_matrix(
             "max_month": max(closed_vals) if closed_vals else 0,
             "min_month_no_installments": min(closed_vals_no_inst) if closed_vals_no_inst else 0,
             "max_month_no_installments": max(closed_vals_no_inst) if closed_vals_no_inst else 0,
-            "months_over_budget": sum(1 for v in closed_vals if budget > 0 and v > budget),
-            "months_over_budget_no_installments": sum(1 for v in closed_vals_no_inst if budget > 0 and v > budget),
+            "months_over_budget": sum(1 for m, v in zip(closed_months, closed_vals) if budget_bm[m] > 0 and v > budget_bm[m]),
+            "months_over_budget_no_installments": sum(1 for m, v in zip(closed_months, closed_vals_no_inst) if budget_bm[m] > 0 and v > budget_bm[m]),
             "pct_vs_budget": pct_vs,
             "pct_no_installments_vs_budget": pct_no_inst_vs,
             "subcategories": subs_out,

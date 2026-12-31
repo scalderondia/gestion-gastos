@@ -143,37 +143,12 @@ def _annotate_tx_reconciliations(conn, rows: list[dict]) -> list[dict]:
     return rows
 
 
-@router.get("/api/transactions")
-def list_transactions(
-    month: str | None = None,
-    months: str | None = None,
-    month_mode: Literal["billing_cycle", "purchase_month"] = "billing_cycle",
-    account_type: AccountFilter = "all",
-    credit_card_id: int | None = None,
-    bank_account_id: int | None = None,
-    tx_type: Literal[
-        "all",
-        "gasto",
-        "terceros",
-        "pago_tarjeta",
-        "pago_anticipado",
-        "ingreso",
-        "transferencia",
-        "ahorro_inversion",
-        "traspaso_propio",
-    ] = "all",
-    titular: Literal["all", "Titular", "Adicional"] = "all",
-    category_id: str | None = None,
-    subcategory_id: str | None = None,
-    only_uncategorized: bool = False,
-    budget_scope: Literal["all", "in_budget", "out_budget"] = "all",
-    upload_id: int | None = None,
-    search: str | None = None,
-    limit: int = Query(default=100, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
-    include_split_parents: bool = False,
-    tenant_id: str | None = Depends(get_tenant_user_id),
-):
+def _build_tx_filters(
+    *, month, months, month_mode, account_type, credit_card_id, bank_account_id, tx_type,
+    titular, category_id, subcategory_id, only_uncategorized, upload_id, search,
+    include_split_parents,
+) -> tuple[list[str], list]:
+    """Builder de filtros compartido por list_transactions y export_transactions_csv."""
     clauses = ["1=1"]
     params: list = []
 
@@ -236,6 +211,48 @@ def list_transactions(
             "OR LOWER(COALESCE(t.third_party_name, '')) LIKE LOWER(?) OR LOWER(COALESCE(t.notes, '')) LIKE LOWER(?))"
         )
         params.extend([q, q, q, q])
+
+    return clauses, params
+
+
+@router.get("/api/transactions")
+def list_transactions(
+    month: str | None = None,
+    months: str | None = None,
+    month_mode: Literal["billing_cycle", "purchase_month"] = "billing_cycle",
+    account_type: AccountFilter = "all",
+    credit_card_id: int | None = None,
+    bank_account_id: int | None = None,
+    tx_type: Literal[
+        "all",
+        "gasto",
+        "terceros",
+        "pago_tarjeta",
+        "pago_anticipado",
+        "ingreso",
+        "transferencia",
+        "ahorro_inversion",
+        "traspaso_propio",
+    ] = "all",
+    titular: Literal["all", "Titular", "Adicional"] = "all",
+    category_id: str | None = None,
+    subcategory_id: str | None = None,
+    only_uncategorized: bool = False,
+    budget_scope: Literal["all", "in_budget", "out_budget"] = "all",
+    upload_id: int | None = None,
+    search: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    include_split_parents: bool = False,
+    tenant_id: str | None = Depends(get_tenant_user_id),
+):
+    clauses, params = _build_tx_filters(
+        month=month, months=months, month_mode=month_mode, account_type=account_type,
+        credit_card_id=credit_card_id, bank_account_id=bank_account_id, tx_type=tx_type,
+        titular=titular, category_id=category_id, subcategory_id=subcategory_id,
+        only_uncategorized=only_uncategorized, upload_id=upload_id, search=search,
+        include_split_parents=include_split_parents,
+    )
 
     where_sql = " AND ".join(clauses)
 
@@ -1090,62 +1107,35 @@ def unsplit_transaction(tx_id: int, tenant_id: str | None = Depends(get_tenant_u
 @router.get("/api/export/transactions.csv")
 def export_transactions_csv(
     month: str | None = None,
+    months: str | None = None,
     month_mode: Literal["billing_cycle", "purchase_month"] = "billing_cycle",
     account_type: AccountFilter = "all",
+    credit_card_id: int | None = None,
     bank_account_id: int | None = None,
     tx_type: str = "all",
     titular: str = "all",
     category_id: str | None = None,
     subcategory_id: str | None = None,
     only_uncategorized: bool = False,
+    budget_scope: Literal["all", "in_budget", "out_budget"] = "all",
+    upload_id: int | None = None,
     search: str | None = None,
     include_split_parents: bool = False,
     tenant_id: str | None = Depends(get_tenant_user_id),
 ):
-    month_col = "t.billing_cycle" if month_mode == "billing_cycle" else "t.purchase_month"
-    where = ["1=1"]
-    params: list = []
-    if not include_split_parents:
-        where.append("COALESCE(t.categorized_by, '') != 'split_parent'")
-    if month and month != "all":
-        where.append(f"{month_col} = ?")
-        params.append(month)
-    if account_type != "all":
-        where.append("t.account_type = ?")
-        params.append(account_type)
-    if bank_account_id is not None:
-        where.append("t.bank_account_id = ?")
-        params.append(bank_account_id)
-    if tx_type and tx_type != "all":
-        where.append("t.tx_type = ?")
-        params.append(tx_type)
-    if titular in ("Titular", "Adicional"):
-        where.append("t.titular_adicional = ?")
-        params.append(titular)
-    if category_id == "none":
-        where.append("t.category_id IS NULL")
-    elif category_id and category_id.isdigit():
-        where.append("t.category_id = ?")
-        params.append(int(category_id))
-    if subcategory_id == "none":
-        where.append("t.subcategory_id IS NULL")
-    elif subcategory_id and subcategory_id.isdigit():
-        where.append("t.subcategory_id = ?")
-        params.append(int(subcategory_id))
-    if only_uncategorized:
-        where.append("t.categorized_by = 'uncategorized'")
-    if search and search.strip():
-        where.append("(LOWER(t.description_clean) LIKE ? OR LOWER(t.description_raw) LIKE ?)")
-        q = f"%{search.strip().lower()}%"
-        params.extend([q, q])
+    where, params = _build_tx_filters(
+        month=month, months=months, month_mode=month_mode, account_type=account_type,
+        credit_card_id=credit_card_id, bank_account_id=bank_account_id, tx_type=tx_type,
+        titular=titular, category_id=category_id, subcategory_id=subcategory_id,
+        only_uncategorized=only_uncategorized, upload_id=upload_id, search=search,
+        include_split_parents=include_split_parents,
+    )
 
     with runtime_conn(tenant_id) as conn:
         rows = conn.execute(
             f"""
-            SELECT t.purchase_date, t.billing_cycle, t.account_type, t.description_clean,
-                   t.titular_adicional, t.tx_type, COALESCE(c.name, '') AS category_name,
-                   COALESCE(s.name, '') AS subcategory_name, COALESCE(t.third_party_name, '') AS third_party_name,
-                   t.cuotas_pendientes, t.valor_cuota, t.monto, t.saldo
+            SELECT t.*, COALESCE(c.name, '') AS category_name,
+                   COALESCE(s.name, '') AS subcategory_name, COALESCE(t.third_party_name, '') AS third_party_name
             FROM transactions t
             LEFT JOIN categories c ON c.id = t.category_id
             LEFT JOIN subcategories s ON s.id = t.subcategory_id
@@ -1154,6 +1144,10 @@ def export_transactions_csv(
             """,
             params,
         ).fetchall()
+        if budget_scope != "all":
+            annotated = _annotate_tx_budget_rows(conn, [dict(r) for r in rows], month_mode=month_mode)
+            want_in = budget_scope == "in_budget"
+            rows = [r for r in annotated if bool(r["in_budget"]) is want_in]
 
     buf = io.StringIO()
     buf.write("\ufeff")  # UTF-8 BOM para Excel en Windows
