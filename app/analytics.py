@@ -104,9 +104,44 @@ def compute_bank_accounts_balances(
                 """,
                 (up_id, up_id),
             ).fetchone()
-            upload_is_desc[up_id] = bool(
-                bounds and bounds["first_dt"] and bounds["last_dt"] and bounds["first_dt"] > bounds["last_dt"]
-            )
+            if bounds and bounds["first_dt"] and bounds["last_dt"]:
+                if bounds["first_dt"] > bounds["last_dt"]:
+                    upload_is_desc[up_id] = True
+                elif bounds["first_dt"] < bounds["last_dt"]:
+                    upload_is_desc[up_id] = False
+                else:
+                    # Same-day upload: infer row order from saldo progression.
+                    rows = conn.execute(
+                        """
+                        SELECT monto, is_income, tx_type, saldo
+                        FROM transactions
+                        WHERE upload_id = ? AND saldo IS NOT NULL
+                        ORDER BY id ASC
+                        """,
+                        (up_id,),
+                    ).fetchall()
+                    desc_votes = 0
+                    asc_votes = 0
+                    for i in range(len(rows) - 1):
+                        a, b = rows[i], rows[i + 1]
+                        diff = int(b["saldo"]) - int(a["saldo"])
+                        signed_a = (
+                            int(a["monto"])
+                            if (a["is_income"] == 1 or a["tx_type"] == "ingreso")
+                            else -int(a["monto"])
+                        )
+                        signed_b = (
+                            int(b["monto"])
+                            if (b["is_income"] == 1 or b["tx_type"] == "ingreso")
+                            else -int(b["monto"])
+                        )
+                        if diff == -signed_a:
+                            desc_votes += 1
+                        if diff == signed_b:
+                            asc_votes += 1
+                    upload_is_desc[up_id] = desc_votes > asc_votes
+            else:
+                upload_is_desc[up_id] = False
         return upload_is_desc[up_id]
 
     by_bank_account: list[dict] = []
