@@ -4,7 +4,7 @@ from pathlib import Path
 from app.db import get_conn
 
 
-CURRENT_SCHEMA_VERSION = 14
+CURRENT_SCHEMA_VERSION = 15
 
 
 def migrate(db_path: Path | None = None) -> None:
@@ -642,6 +642,11 @@ def migrate(db_path: Path | None = None) -> None:
                 """,
                 (default_ba_id,),
             )
+
+        # v15: token_version para revocar JWT de acceso/refresh de forma inmediata
+        cols_users = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if cols_users and "token_version" not in cols_users:
+            conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
 
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
