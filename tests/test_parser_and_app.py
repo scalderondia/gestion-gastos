@@ -1122,7 +1122,7 @@ def test_audit_regression_fixes_dedup_networth_filters_and_rules(client: TestCli
     assert nw["assets"]["third_party_receivable"] == 300000
     assert nw["liabilities"]["third_party_installments_debt"] == 300000
     assert nw["liabilities"]["own_installments_debt"] == 4 * 158421
-    assert nw["liabilities"]["cmr_current_1c"] == 10000
+    assert nw["liabilities"]["cmr_current_1c"] == 10000 + 200000
     assert nw["liabilities"]["current_cycle_own_installments"] == 158421
     # Issue #153: el 1c del ciclo facturado impago (prev_ym, JUMBO 200000) también es deuda exigible
     billed_unpaid_1c = 200000
@@ -1131,7 +1131,11 @@ def test_audit_regression_fixes_dedup_networth_filters_and_rules(client: TestCli
     assert nw["assets"]["net_liquid_cash"] == 1300000 - due
     assert nw["assets"]["emergency_liquid_cash"] == 1300000 - due
     assert nw["emergency_months"] == round(nw["assets"]["emergency_liquid_cash"] / nw["monthly_base_burn"], 2)
-    assert nw["net_worth"] == 1300000 - (4 * 158421) - 10000
+    assert nw["net_worth"] == 1300000 - (4 * 158421) - 10000 - billed_unpaid_1c
+    liab = nw["liabilities"]
+    assert liab["total_liabilities"] == (
+        liab["own_installments_debt"] + liab["third_party_installments_debt"] + liab["cmr_current_1c"]
+    )
 
     # Verificar filtros GET /api/transactions con ahorro_inversion y traspaso_propio (antes daba 422)
     r_sav = client.get("/api/transactions?tx_type=ahorro_inversion")
@@ -1765,3 +1769,55 @@ def test_used_limit_includes_billed_unpaid_1c_when_new_cycle_open(client: TestCl
     # Overpayment on B clamps at 0 and does not affect A.
     assert by_card[b]["billed_unpaid_1c"] == 0
     assert by_card[b]["used_limit"] == 0
+
+
+def test_billed_unpaid_1c_respects_payments_and_older_cycles(client: TestClient):
+    """Issue #153: paid cycles are not counted; older unpaid cycles are."""
+    from app.db import get_conn
+    from app.projections import build_installment_projections
+
+    def _ins(conn, key, cycle, tx_type, amount, cid):
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, purchase_date, purchase_month, billing_cycle, account_type, tx_type,
+                description_raw, description_clean, monto, cuotas_pendientes, valor_cuota,
+                credit_card_id, categorized_by
+            ) VALUES (?, ?, ?, ?, 'credit_cmr', ?, 'x', 'x', ?, 0, ?, ?, 'uncategorized')
+            """,
+            (key, f"{cycle}-05", cycle, cycle, tx_type, amount, amount, cid),
+        )
+
+    with get_conn() as conn:
+        ids = {}
+        for n, l4 in (("P", "1"), ("O", "2"), ("S", "3"), ("T", "4")):
+            ids[n] = conn.execute(
+                "INSERT INTO credit_cards (name, bank, last4, credit_limit, is_active) "
+                f"VALUES ('{n}','F','{l4 * 4}',1000000,1)"
+            ).lastrowid
+        # P: prior cycle fully paid by pago_tarjeta in the open cycle.
+        _ins(conn, "p1", "2026-11", "gasto", 40000, ids["P"])
+        _ins(conn, "p2", "2026-12", "pago_tarjeta", -40000, ids["P"])
+        _ins(conn, "p3", "2026-12", "gasto", 5000, ids["P"])
+        # O: two older unpaid cycles; partial payment is applied FIFO.
+        _ins(conn, "o1", "2026-10", "gasto", 30000, ids["O"])
+        _ins(conn, "o2", "2026-11", "gasto", 20000, ids["O"])
+        _ins(conn, "o3", "2026-12", "pago_tarjeta", -35000, ids["O"])
+        _ins(conn, "o4", "2026-12", "gasto", 1000, ids["O"])
+        # S: only the latest cycle exists -> nothing billed-unpaid.
+        _ins(conn, "s1", "2026-12", "gasto", 7000, ids["S"])
+        # T: no payments, only the immediately previous cycle.
+        _ins(conn, "t1", "2026-11", "gasto", 9000, ids["T"])
+        _ins(conn, "t2", "2026-12", "gasto", 1000, ids["T"])
+        proj = build_installment_projections(conn, reference_cycle="2026-12", months_ahead=2, scenario="plan")
+
+    by = {c["credit_card_id"]: c for c in proj["by_card"]}
+    assert by[ids["P"]]["billed_unpaid_1c"] == 0
+    assert by[ids["P"]]["used_limit"] == 5000
+    # FIFO: 35000 pays 2026-10 (30000) and 5000 of 2026-11 -> 15000 left unpaid.
+    assert by[ids["O"]]["billed_unpaid_1c"] == 15000
+    assert by[ids["O"]]["used_limit"] == 16000
+    assert by[ids["S"]]["billed_unpaid_1c"] == 0
+    assert by[ids["S"]]["used_limit"] == 7000
+    assert by[ids["T"]]["billed_unpaid_1c"] == 9000
+    assert by[ids["T"]]["used_limit"] == 10000

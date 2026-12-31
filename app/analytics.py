@@ -341,7 +341,10 @@ def compute_net_worth(
     third_party_installments_debt = sum(int(c["third_party_installments_debt"]) for c in by_card)
     # Las cuotas de terceros también se deben al banco CMR (se compensan con third_party_receivable en Patrimonio Neto)
     third_party_receivable = third_party_installments_debt
-    cmr_current_unbilled = sum(int(c["current_cycle_1c"]) for c in by_card)
+    # Includes 1c charges of billed-but-unpaid cycles so liabilities match used_limit (#153).
+    cmr_current_unbilled = sum(
+        int(c["current_cycle_1c"]) + int(c.get("billed_unpaid_1c", 0)) for c in by_card
+    )
     current_cycle_own_installments = sum(int(c.get("current_cycle_own_installments", 0)) for c in by_card)
     current_cycle_due = sum(int(c.get("current_cycle_due", 0)) for c in by_card)
     total_credit_limit = sum(int(c["credit_limit"]) for c in by_card)

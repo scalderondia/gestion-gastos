@@ -888,16 +888,71 @@ def compute_credit_cards_usage(
         ).fetchone()[0]
         return int(c1 or 0), int(ep or 0)
 
+    def _card_billed_unpaid_1c(cid: int | None, open_cycle: str) -> int:
+        """1c charges of billed cycles (< open_cycle) not yet settled by payments.
+
+        Each older cycle is netted by its own ``pago_anticipado`` rows; remaining
+        ``pago_tarjeta`` / ``pago_anticipado`` rows posted in later cycles are applied
+        FIFO (oldest cycle first), clamped at 0 per card.
+        """
+        cid_sql = "AND credit_card_id IS NULL" if cid is None else "AND credit_card_id = ?"
+        cid_params: tuple = () if cid is None else (cid,)
+        cycles = [
+            r[0]
+            for r in conn.execute(
+                f"""
+                SELECT DISTINCT billing_cycle
+                FROM transactions
+                WHERE account_type = 'credit_cmr'
+                  {cid_sql}
+                  AND billing_cycle < ?
+                  AND cuotas_pendientes = 0
+                  AND tx_type IN ('gasto', 'terceros')
+                  AND COALESCE(exclude_from_summary, FALSE) = FALSE
+                ORDER BY billing_cycle
+                """,
+                (*cid_params, open_cycle),
+            ).fetchall()
+            if r[0]
+        ]
+        if not cycles:
+            return 0
+        oldest = cycles[0]
+        pay_rows = conn.execute(
+            f"""
+            SELECT billing_cycle, COALESCE(SUM(ABS(valor_cuota)), 0)
+            FROM transactions
+            WHERE account_type = 'credit_cmr'
+              {cid_sql}
+              AND billing_cycle >= ?
+              AND billing_cycle <= ?
+              AND tx_type = 'pago_tarjeta'
+              AND COALESCE(categorized_by, '') != 'split_parent'
+            GROUP BY billing_cycle
+            """,
+            (*cid_params, oldest, open_cycle),
+        ).fetchall()
+        pay_by_cycle = {r[0]: int(r[1] or 0) for r in pay_rows}
+        owed: list[tuple[str, int]] = []
+        for cyc in cycles:
+            c1, ep = _card_cycle_1c_ep(cid, cyc)
+            owed.append((cyc, max(0, c1 - ep)))
+        total = 0
+        for i, (cyc, amount) in enumerate(owed):
+            # pago_tarjeta rows posted after the cycle closes (strictly later cycles).
+            later_pool = sum(v for k, v in pay_by_cycle.items() if k > cyc)
+            consumed = sum(owed[j][1] for j in range(i))  # FIFO: older cycles absorb first
+            available = max(0, later_pool - consumed)
+            total += max(0, amount - available)
+        return total
+
     def _card_current_cycle_1c_parts(cid: int | None) -> tuple[int, int, int, str | None]:
         """Returns (open-cycle 1c, open-cycle early payments, billed-unpaid 1c, cycle)."""
         card_cycle = effective_cycle
         if not card_cycle:
             return 0, 0, 0, None
         c1, ep = _card_cycle_1c_ep(cid, card_cycle)
-        # The immediately previous (billed) cycle stays unpaid until the next statement
-        # is imported; its 1-installment charges still consume the credit limit.
-        prev_c1, prev_ep = _card_cycle_1c_ep(cid, add_months(card_cycle, -1))
-        return c1, ep, max(0, prev_c1 - prev_ep), card_cycle
+        return c1, ep, _card_billed_unpaid_1c(cid, card_cycle), card_cycle
 
     def _build_entry(
         cid: int | None,
