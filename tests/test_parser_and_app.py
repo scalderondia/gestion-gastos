@@ -1718,3 +1718,47 @@ def test_manual_debit_vs_credit_transaction_amounts(client):
     })
     assert res_credit.status_code == 200
     assert res_credit.json()["monto"] == -5000
+
+
+def test_used_limit_includes_billed_unpaid_1c_when_new_cycle_open(client: TestClient):
+    """Issue #153: 1-installment charges of the previous billed cycle still count in used_limit."""
+    from app.db import get_conn
+    from app.projections import build_installment_projections
+
+    def _ins(conn, key, cycle, tx_type, amount, cid):
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, purchase_date, purchase_month, billing_cycle, account_type, tx_type,
+                description_raw, description_clean, monto, cuotas_pendientes, valor_cuota,
+                credit_card_id, categorized_by
+            ) VALUES (?, ?, ?, ?, 'credit_cmr', ?, 'x', 'x', ?, 0, ?, ?, 'uncategorized')
+            """,
+            (key, f"{cycle}-05", cycle, cycle, tx_type, amount, amount, cid),
+        )
+
+    with get_conn() as conn:
+        a = conn.execute(
+            "INSERT INTO credit_cards (name, bank, last4, credit_limit, is_active) VALUES ('A','F','1111',1000000,1)"
+        ).lastrowid
+        b = conn.execute(
+            "INSERT INTO credit_cards (name, bank, last4, credit_limit, is_active) VALUES ('B','F','2222',1000000,1)"
+        ).lastrowid
+        _ins(conn, "a_old", "2026-10", "gasto", 30000, a)
+        _ins(conn, "a_new", "2026-11", "gasto", 10000, a)
+        _ins(conn, "b_old", "2026-10", "gasto", 50000, b)
+        _ins(conn, "b_pay", "2026-10", "pago_anticipado", -20000, b)
+        _ins(conn, "b_over", "2026-10", "pago_anticipado", -100000, b)
+        proj = build_installment_projections(conn, reference_cycle="2026-11", months_ahead=2, scenario="plan")
+
+    by_card = {c["credit_card_id"]: c for c in proj["by_card"]}
+    ca = by_card[a]
+    assert ca["current_cycle_1c"] == 10000
+    assert ca["billed_unpaid_1c"] == 30000
+    assert ca["used_limit"] == 40000
+    assert ca["available_limit"] == 960000
+    assert ca["utilization_pct"] == 4.0
+    assert ca["current_cycle_due"] == 40000
+    # Overpayment on B clamps at 0 and does not affect A.
+    assert by_card[b]["billed_unpaid_1c"] == 0
+    assert by_card[b]["used_limit"] == 0
