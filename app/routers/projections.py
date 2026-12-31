@@ -134,8 +134,9 @@ def list_pending_items(
     carryover_items = []
     for r in carryover_rows:
         d = dict(r)
+        stored_origin = (d.get("origin_month") or "").strip()
         d["is_carryover"] = True
-        d["origin_month"] = d["month"]
+        d["origin_month"] = stored_origin if (stored_origin and stored_origin < d["month"]) else d["month"]
         d["is_open_in_view"] = _is_open_in_month(d, ym)
         carryover_items.append(d)
     carryover_items.sort(key=lambda x: (0 if x["is_open_in_view"] else 1, -(int(x["amount"])), x["id"]))
@@ -143,8 +144,10 @@ def list_pending_items(
     own_items = []
     for r in rows:
         d = dict(r)
-        d["is_carryover"] = False
-        d["origin_month"] = d["month"]
+        stored_origin = (d.get("origin_month") or "").strip()
+        is_manual_carry = bool(stored_origin and stored_origin < d["month"])
+        d["is_carryover"] = is_manual_carry
+        d["origin_month"] = stored_origin if is_manual_carry else d["month"]
         d["is_open_in_view"] = _is_open_in_month(d, ym)
         own_items.append(d)
     own_items.sort(key=lambda x: (0 if x["is_open_in_view"] else 1, -(int(x["amount"])), x["id"]))
@@ -216,11 +219,18 @@ def update_pending_item(
         row = conn.execute("SELECT * FROM pending_items WHERE id=?", (item_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Pendiente no encontrado.")
+        new_month = payload.month.strip() if payload.month is not None else row["month"]
+        existing_origin = (row["origin_month"] if "origin_month" in row.keys() else None) or None
+        if new_month != row["month"]:
+            base_origin = existing_origin or row["month"]
+            origin_month = base_origin if base_origin < new_month else None
+        else:
+            origin_month = existing_origin
         name = payload.name.strip() if payload.name is not None else row["name"]
         amount = payload.amount if payload.amount is not None else row["amount"]
         is_done = bool(payload.is_done) if payload.is_done is not None else bool(row["is_done"])
         if payload.is_done is True:
-            settled_month = (payload.settled_month or "").strip() or row["month"]
+            settled_month = (payload.settled_month or "").strip() or new_month
         elif payload.is_done is False:
             settled_month = None
         elif "settled_month" in payload.model_fields_set:
@@ -229,8 +239,8 @@ def update_pending_item(
             settled_month = row["settled_month"]
         notes = payload.notes if payload.notes is not None else row["notes"]
         conn.execute(
-            "UPDATE pending_items SET name=?, amount=?, is_done=?, settled_month=?, notes=? WHERE id=?",
-            (name, amount, is_done, settled_month, notes, item_id),
+            "UPDATE pending_items SET month=?, origin_month=?, name=?, amount=?, is_done=?, settled_month=?, notes=? WHERE id=?",
+            (new_month, origin_month, name, amount, is_done, settled_month, notes, item_id),
         )
         updated = conn.execute("SELECT * FROM pending_items WHERE id=?", (item_id,)).fetchone()
     return dict(updated)

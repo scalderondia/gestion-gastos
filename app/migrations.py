@@ -4,7 +4,7 @@ from pathlib import Path
 from app.db import get_conn
 
 
-CURRENT_SCHEMA_VERSION = 14
+CURRENT_SCHEMA_VERSION = 15
 
 
 def migrate(db_path: Path | None = None) -> None:
@@ -642,6 +642,11 @@ def migrate(db_path: Path | None = None) -> None:
                 """,
                 (default_ba_id,),
             )
+
+        if user_ver < 15:
+            cols_pend_v15 = {r[1] for r in conn.execute("PRAGMA table_info(pending_items)").fetchall()}
+            if "origin_month" not in cols_pend_v15:
+                conn.execute("ALTER TABLE pending_items ADD COLUMN origin_month TEXT")
 
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 

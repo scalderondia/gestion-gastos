@@ -45,6 +45,13 @@ export function fmtMonth(ym) {
   return `${MONTH_NAMES[idx] || m} ${y}`;
 }
 
+export function shiftMonth(ym, delta) {
+  if (!ym || !ym.includes("-")) return ym || "";
+  const [y, m] = ym.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
 export function esc(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")

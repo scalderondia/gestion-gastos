@@ -146,6 +146,55 @@ def test_pending_items_needs_seed_and_post_seed_idempotent(client: TestClient):
     assert next_ym in r_seed_all.json()["seeded_months"]
 
 
+def test_pending_item_move_to_next_month(client: TestClient):
+    current_ym = datetime.now().strftime("%Y-%m")
+    next_ym = add_months(current_ym, 1)
+
+    created = client.post(
+        "/api/pending-items",
+        json={
+            "month": current_ym,
+            "name": "Reembolso Juan",
+            "amount": 25000,
+            "direction": "receivable",
+        },
+    )
+    assert created.status_code == 200
+    item_id = created.json()["id"]
+
+    # Formato de mes inválido debe ser rechazado
+    bad = client.patch(f"/api/pending-items/{item_id}", json={"month": "2026-13"})
+    assert bad.status_code == 422
+
+    # Mover manualmente al mes siguiente (incluso siendo mes futuro)
+    moved = client.patch(f"/api/pending-items/{item_id}", json={"month": next_ym})
+    assert moved.status_code == 200
+    assert moved.json()["month"] == next_ym
+    assert moved.json()["origin_month"] == current_ym
+
+    cur_res = client.get(f"/api/pending-items?month={current_ym}").json()
+    assert not any(it["id"] == item_id for it in cur_res["items"])
+
+    nxt_res = client.get(f"/api/pending-items?month={next_ym}").json()
+    moved_item = next((it for it in nxt_res["items"] if it["id"] == item_id), None)
+    assert moved_item is not None
+    assert moved_item["is_carryover"] is True
+    assert moved_item["origin_month"] == current_ym
+    assert nxt_res["receivable_total"] == 25000
+    assert nxt_res["carryover_receivable_total"] == 25000
+
+    # Mover un mes más adelante debe preservar el mes de origen original
+    next2_ym = add_months(current_ym, 2)
+    moved2 = client.patch(f"/api/pending-items/{item_id}", json={"month": next2_ym})
+    assert moved2.status_code == 200
+    assert moved2.json()["origin_month"] == current_ym
+
+    # Volver al mes de origen limpia origin_month
+    reverted = client.patch(f"/api/pending-items/{item_id}", json={"month": current_ym})
+    assert reverted.status_code == 200
+    assert reverted.json()["origin_month"] is None
+
+
 def test_no_n_plus_one_rules_query_on_categorize_and_upload(client: TestClient, monkeypatch):
     cats = client.get("/api/categories").json()
     trans_cat = next(c for c in cats if c["name"] == "Transporte")

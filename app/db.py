@@ -172,6 +172,7 @@ CREATE TABLE IF NOT EXISTS pending_items (
     direction TEXT NOT NULL DEFAULT 'payable',  -- payable | receivable
     is_done INTEGER NOT NULL DEFAULT 0,
     settled_month TEXT,                         -- YYYY-MM en que se pagó/cobró (congela meses pasados)
+    origin_month TEXT,                          -- YYYY-MM de origen si se movió manualmente a otro mes
     notes TEXT
 );
 

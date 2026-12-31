@@ -3,7 +3,7 @@ import { renderCategoryAverages, renderCategoryMatrix } from "./matrix.js";
 import { drillDownToTransactions, switchTab } from "./navigation.js";
 import { MONTH_SHORT, readPref, state, writePref } from "./state.js";
 import { syncMonthSelects, syncSharedFilterButtons } from "./selects.js";
-import { api, beginRequest, esc, fmtCLP, fmtMonth, fmtShortCLP, hideTooltip, isAbortError, safeColor, showTooltip, toast } from "./utils.js";
+import { api, beginRequest, esc, fmtCLP, fmtMonth, fmtShortCLP, hideTooltip, isAbortError, safeColor, shiftMonth, showTooltip, toast } from "./utils.js";
 
 export async function loadHistory() {
   syncSharedFilterButtons();
@@ -561,6 +561,8 @@ export async function loadMonthClosing(month, kpis, forecast = null, opts = {}) 
 
   renderMonthHealthCard(month, kpis, activeForecast, globalByCat);
 
+  const nextMonth = shiftMonth(month, 1);
+  const nextMonthLabel = fmtMonth(nextMonth);
   const renderPendList = (list, elId, emptyMsg) => {
     const el = document.getElementById(elId);
     if (list.length === 0) {
@@ -580,6 +582,9 @@ export async function loadMonthClosing(month, kpis, forecast = null, opts = {}) 
             ? ` <span class="pill" style="font-size:10px;padding:1px 6px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;" title="Contabilizado al cierre de ${fmtMonth(month)}; ${it.direction === "receivable" ? "cobrado" : "pagado"} en ${fmtMonth(it.settled_month)}">${it.direction === "receivable" ? "Cobrado" : "Pagado"} en ${esc(fmtMonth(it.settled_month).slice(0, 3))} ${String(it.settled_month).slice(2, 4)}</span>`
             : "";
           const rowHighlight = it.is_carryover && openInView ? "background:#fffbeb;border-color:#fde68a;" : "";
+          const moveBtn = openInView
+            ? `<button type="button" class="btn-move-ghost pend-move" title="Pasar a ${esc(nextMonthLabel)}" aria-label="Pasar a ${esc(nextMonthLabel)}">→</button>`
+            : "";
           return `
         <div class="top-item pend-row" data-pend-id="${it.id}" data-carryover="${it.is_carryover ? "1" : "0"}" data-origin="${esc(it.origin_month || "")}" style="padding:6px 8px;${rowHighlight}">
           <label class="checkbox-label" style="flex:1;min-width:0;">
@@ -588,6 +593,7 @@ export async function loadMonthClosing(month, kpis, forecast = null, opts = {}) 
           </label>
           <div class="item-controls">
             <input type="number" class="inline-input pend-amt" value="${it.amount}" min="0" step="1" style="width:88px;text-align:right;${closedInView ? "opacity:0.5;" : ""}" />
+            ${moveBtn}
             <button type="button" class="btn-danger-ghost pend-del" title="Eliminar">✕</button>
           </div>
         </div>
@@ -623,6 +629,18 @@ export async function loadMonthClosing(month, kpis, forecast = null, opts = {}) 
         toast("Monto actualizado");
         loadMonthClosing(month, kpis, activeForecast, { cards });
       });
+      const moveEl = row.querySelector(".pend-move");
+      if (moveEl) {
+        moveEl.addEventListener("click", async () => {
+          await api(`/api/pending-items/${id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ month: nextMonth }),
+          });
+          toast(`Movido a ${nextMonthLabel}`);
+          loadMonthClosing(month, kpis, activeForecast, { cards });
+        });
+      }
       row.querySelector(".pend-del").addEventListener("click", async () => {
         await api(`/api/pending-items/${id}`, { method: "DELETE" });
         loadMonthClosing(month, kpis, activeForecast, { cards });
