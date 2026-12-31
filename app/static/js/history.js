@@ -581,15 +581,18 @@ export async function loadMonthClosing(month, kpis, forecast = null, opts = {}) 
           const settledTag = settledLater
             ? ` <span class="pill" style="font-size:10px;padding:1px 6px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;" title="Contabilizado al cierre de ${fmtMonth(month)}; ${it.direction === "receivable" ? "cobrado" : "pagado"} en ${fmtMonth(it.settled_month)}">${it.direction === "receivable" ? "Cobrado" : "Pagado"} en ${esc(fmtMonth(it.settled_month).slice(0, 3))} ${String(it.settled_month).slice(2, 4)}</span>`
             : "";
+          const movedTag = it.is_forwarded && it.forwarded_to_month
+            ? ` <span class="pill" style="font-size:10px;padding:1px 6px;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;" title="Contabilizado al cierre de ${fmtMonth(month)}; pasado a ${fmtMonth(it.forwarded_to_month)}">→ ${esc(fmtMonth(it.forwarded_to_month).slice(0, 3))} ${String(it.forwarded_to_month).slice(2, 4)}</span>`
+            : "";
           const rowHighlight = it.is_carryover && openInView ? "background:#fffbeb;border-color:#fde68a;" : "";
-          const moveBtn = openInView
+          const moveBtn = openInView && !it.is_forwarded
             ? `<button type="button" class="btn-move-ghost pend-move" title="Pasar a ${esc(nextMonthLabel)}" aria-label="Pasar a ${esc(nextMonthLabel)}">→</button>`
             : "";
           return `
         <div class="top-item pend-row" data-pend-id="${it.id}" data-carryover="${it.is_carryover ? "1" : "0"}" data-origin="${esc(it.origin_month || "")}" style="padding:6px 8px;${rowHighlight}">
           <label class="checkbox-label" style="flex:1;min-width:0;">
             <input type="checkbox" class="pend-done" ${closedInView ? "checked" : ""} />
-            <span class="item-label-text" style="font-weight:600;${closedInView ? "text-decoration:line-through;color:#94a3b8;" : ""}">${esc(it.name)}${carryTag}${settledTag}</span>
+            <span class="item-label-text" style="font-weight:600;${closedInView ? "text-decoration:line-through;color:#94a3b8;" : ""}">${esc(it.name)}${carryTag}${movedTag}${settledTag}</span>
           </label>
           <div class="item-controls">
             <input type="number" class="inline-input pend-amt" value="${it.amount}" min="0" step="1" style="width:88px;text-align:right;${closedInView ? "opacity:0.5;" : ""}" />
@@ -637,7 +640,7 @@ export async function loadMonthClosing(month, kpis, forecast = null, opts = {}) 
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ month: nextMonth }),
           });
-          toast(`Movido a ${nextMonthLabel}`);
+          toast(`Pasado a ${nextMonthLabel} (el cierre de ${fmtMonth(month)} se mantiene congelado)`);
           loadMonthClosing(month, kpis, activeForecast, { cards });
         });
       }

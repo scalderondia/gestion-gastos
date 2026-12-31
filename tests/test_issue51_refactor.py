@@ -173,7 +173,12 @@ def test_pending_item_move_to_next_month(client: TestClient):
     assert moved.json()["origin_month"] == current_ym
 
     cur_res = client.get(f"/api/pending-items?month={current_ym}").json()
-    assert not any(it["id"] == item_id for it in cur_res["items"])
+    cur_item = next((it for it in cur_res["items"] if it["id"] == item_id), None)
+    assert cur_item is not None
+    assert cur_item["is_forwarded"] is True
+    assert cur_item["forwarded_to_month"] == next_ym
+    assert cur_item["is_open_in_view"] is True
+    assert cur_res["receivable_total"] == 25000
 
     nxt_res = client.get(f"/api/pending-items?month={next_ym}").json()
     moved_item = next((it for it in nxt_res["items"] if it["id"] == item_id), None)
