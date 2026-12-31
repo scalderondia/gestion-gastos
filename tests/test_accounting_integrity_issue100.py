@@ -231,6 +231,48 @@ def test_split_future_debit_tx_does_not_duplicate_debit_balance_adjustment(clien
     assert kpis["debit_balance"] == 500000
 
 
+def test_same_day_newest_first_upload_does_not_reverse_later_tx(client: TestClient):
+    """
+    Regresión: cuando un upload de débito tiene todos sus movimientos nuevos en la
+    misma fecha (ej. Falabella exporta más reciente → más antiguo), no debe asumir
+    orden ascendente ni sumar como `debit_future_expense` un gasto posterior al saldo
+    ancla movido al mes anterior.
+    """
+    cat_id = client.get("/api/categories").json()[0]["id"]
+    with get_conn(_db_path()) as conn:
+        up_id = conn.execute(
+            """
+            INSERT INTO uploads (filename, account_type, billing_cycle, saldo_disponible)
+            VALUES ('deb_same_day.pdf', 'debit_checking', '2026-12', 1429477)
+            """,
+        ).lastrowid
+        # Orden real en el tiempo: Constanza -> Sandra -> khipu (insertado newest-first)
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, occurrence_index, account_type, purchase_date, purchase_month, billing_cycle,
+                description_raw, description_clean, titular_adicional, monto, saldo, is_income,
+                cuotas_pendientes, valor_cuota, tx_type, category_id, categorized_by, upload_id
+            ) VALUES
+                ('sd-1', 1, 'debit_checking', '2027-01-04', '2027-01', '2027-01',
+                 'KHIPU', 'Transf. para khipu CLBS E', 'Titular', 697796, 1429477, 0,
+                 0, 697796, 'gasto', ?, 'manual', ?),
+                ('sd-2', 1, 'debit_checking', '2027-01-04', '2027-01', '2026-12',
+                 'SANDRA', 'Transf. para Sandra Valdes', 'Titular', 20000, 2127273, 0,
+                 0, 20000, 'gasto', ?, 'manual', ?),
+                ('sd-3', 1, 'debit_checking', '2027-01-04', '2027-01', '2026-12',
+                 'CONSTANZA', 'Transf. para Constanza Pav', 'Titular', 300000, 2147273, 0,
+                 0, 300000, 'gasto', ?, 'manual', ?)
+            """,
+            (cat_id, up_id, cat_id, up_id, cat_id, up_id),
+        )
+
+    kpis = client.get("/api/analytics/summary", params={"month": "2026-12"}).json()["kpis"]
+    assert kpis["debit_raw_balance"] == 2127273
+    assert kpis["debit_future_expense"] == 0
+    assert kpis["debit_balance"] == 2127273
+
+
 # ---------------------------------------------------------------------------
 # 2. Colisión #55 (Cartolas) <-> #56 (Splits)
 # ---------------------------------------------------------------------------
