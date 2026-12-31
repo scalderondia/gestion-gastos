@@ -514,3 +514,85 @@ def test_card_payment_normalizes_target_tx_type_and_dismisses_stale_suggestions(
         with get_conn(db_file) as conn:
             tgt_row = conn.execute("SELECT tx_type FROM transactions WHERE id = ?", (tgt_id,)).fetchone()
             assert tgt_row["tx_type"] == "gasto"
+
+
+def test_card_payment_holiday_window_suggests_with_keyword_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    db_file = tmp_path / "holiday_window.db"
+    monkeypatch.setenv("GASTOS_DB_PATH", str(db_file))
+    init_db(db_file)
+    seed_initial_data(db_file)
+    migrate(db_file)
+
+    with TestClient(app) as client:
+        with get_conn(db_file) as conn:
+            # 5 days apart (e.g., 30/12 in CMR vs 04/01 in CC over New Year's weekend) with payment keyword
+            src_kw = _insert_tx(
+                conn,
+                dedup_key="deb-holiday-kw",
+                account_type="debit_checking",
+                purchase_date="2027-01-04",
+                description="Transf para Pago Tarjeta CMR",
+                monto=3708780,
+                is_income=0,
+                tx_type="pago_tarjeta",
+                categorized_by="rule",
+            )
+            tgt_kw = _insert_tx(
+                conn,
+                dedup_key="cmr-holiday-kw",
+                account_type="credit_cmr",
+                purchase_date="2026-12-30",
+                description="PAGO TARJETA CMR",
+                monto=3708780,
+                valor_cuota=-3708780,
+                is_income=0,
+                tx_type="pago_tarjeta",
+                categorized_by="rule",
+            )
+            # 5 days apart WITHOUT payment keyword should NOT be suggested
+            _insert_tx(
+                conn,
+                dedup_key="deb-holiday-nokw",
+                account_type="debit_checking",
+                purchase_date="2027-01-04",
+                description="MOVIMIENTO GENERICO",
+                monto=123456,
+                is_income=0,
+                tx_type="gasto",
+                categorized_by="uncategorized",
+            )
+            _insert_tx(
+                conn,
+                dedup_key="cmr-holiday-nokw",
+                account_type="credit_cmr",
+                purchase_date="2026-12-30",
+                description="ABONO GENERICO",
+                monto=123456,
+                valor_cuota=-123456,
+                is_income=0,
+                tx_type="gasto",
+                categorized_by="uncategorized",
+            )
+
+        res = client.post("/api/reconciliations/run", json={"month": "2027-01"})
+        assert res.status_code == 200
+        data = res.json()
+        assert data["auto_confirmed"] == 0
+        assert data["suggested"] == 1
+
+        with get_conn(db_file) as conn:
+            rows = conn.execute(
+                "SELECT source_tx_id, target_tx_id, kind, status, confidence, match_reason FROM transaction_reconciliations"
+            ).fetchall()
+            assert len(rows) == 1
+            r = dict(rows[0])
+            assert r == {
+                "source_tx_id": src_kw,
+                "target_tx_id": tgt_kw,
+                "kind": "card_payment",
+                "status": "suggested",
+                "confidence": 82,
+                "match_reason": "exact_amount+5d+payment_kw",
+            }
