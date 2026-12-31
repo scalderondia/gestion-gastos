@@ -1124,9 +1124,12 @@ def test_audit_regression_fixes_dedup_networth_filters_and_rules(client: TestCli
     assert nw["liabilities"]["own_installments_debt"] == 4 * 158421
     assert nw["liabilities"]["cmr_current_1c"] == 10000
     assert nw["liabilities"]["current_cycle_own_installments"] == 158421
-    assert nw["liabilities"]["current_cycle_due"] == 10000 + 158421
-    assert nw["assets"]["net_liquid_cash"] == 1300000 - (10000 + 158421)
-    assert nw["assets"]["emergency_liquid_cash"] == 1300000 - (10000 + 158421)
+    # Issue #153: el 1c del ciclo facturado impago (prev_ym, JUMBO 200000) también es deuda exigible
+    billed_unpaid_1c = 200000
+    due = 10000 + 158421 + billed_unpaid_1c
+    assert nw["liabilities"]["current_cycle_due"] == due
+    assert nw["assets"]["net_liquid_cash"] == 1300000 - due
+    assert nw["assets"]["emergency_liquid_cash"] == 1300000 - due
     assert nw["emergency_months"] == round(nw["assets"]["emergency_liquid_cash"] / nw["monthly_base_burn"], 2)
     assert nw["net_worth"] == 1300000 - (4 * 158421) - 10000
 
