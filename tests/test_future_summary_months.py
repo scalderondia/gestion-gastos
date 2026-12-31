@@ -247,3 +247,28 @@ def test_pending_items_future_month_needs_seed_and_idempotent_seed(tmp_path: Pat
         assert "Contribuciones Trimestral" in names
         assert "Seguro Otro Mes" not in names
         assert any("Maria" in n for n in names)
+
+
+def test_month_forecast_flags_for_future_month(tmp_path: Path, monkeypatch):
+    import calendar
+
+    db_path = tmp_path / "forecast_future.db"
+    monkeypatch.setenv("GASTOS_DB_PATH", str(db_path))
+
+    current_ym = _current_ym()
+    next_ym = add_months(current_ym, 1)
+    ny, nm = map(int, next_ym.split("-"))
+    next_days = calendar.monthrange(ny, nm)[1]
+
+    with TestClient(app) as client:
+        cur_data = client.get(f"/api/analytics/summary?month={current_ym}").json()
+        cur_fc = cur_data["month_forecast"]
+        assert cur_fc["is_current_month"] is True
+        assert cur_fc["is_future_month"] is False
+
+        fut_data = client.get(f"/api/analytics/summary?month={next_ym}").json()
+        fut_fc = fut_data["month_forecast"]
+        assert fut_fc["is_current_month"] is False
+        assert fut_fc["is_future_month"] is True
+        assert fut_fc["day_of_month"] == 0
+        assert fut_fc["days_remaining"] == next_days
