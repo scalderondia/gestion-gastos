@@ -68,7 +68,10 @@ def test_duplicate_installment_ids_match_full_scan(tmp_path):
             n += 1
             _insert(conn, n, cycle, pd, 90000, 30000, None)
         # Misma compra en dos tarjetas distintas: no deben colapsar entre sí
-        for card in (None, 1):
+        card_id = conn.execute(
+            "INSERT INTO credit_cards (name, bank, last4, credit_limit, is_active) VALUES ('Card A', 'Falabella', '1234', 1000000, 1)"
+        ).lastrowid
+        for card in (None, card_id):
             for cycle in ("2025-04", "2025-05"):
                 n += 1
                 _insert(conn, n, cycle, "2025-04-01", 60000, 20000, card)
@@ -98,8 +101,8 @@ def test_annotate_budget_rows_bounded_lookup_matches_full(tmp_path):
     db = tmp_path / "t.db"
     init_db(db)
     with get_conn(db) as conn:
-        cats = [r["id"] for r in conn.execute("SELECT id FROM categories ORDER BY id LIMIT 2")]
-        c1, c2 = cats
+        c1 = conn.execute("INSERT INTO categories (name) VALUES ('Cat A')").lastrowid
+        c2 = conn.execute("INSERT INTO categories (name) VALUES ('Cat B')").lastrowid
         conn.execute("UPDATE categories SET monthly_budget = 100 WHERE id = ?", (c1,))
         conn.execute("UPDATE categories SET monthly_budget = 100 WHERE id = ?", (c2,))
         # override en mes de la página: c1 sin presupuesto; overrides fuera de página irrelevantes
