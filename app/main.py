@@ -4,11 +4,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import subprocess
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.auth import is_cookie_secure, validate_auth_config
+from app.auth import validate_auth_config
+from app.security_headers import register_security_headers
 from app.billing import validate_billing_config
 from app.db import init_db
 from app.db_runtime import validate_runtime_config
@@ -64,36 +65,17 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Gestión Gastos", version=APP_VERSION, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
-
-
-@app.middleware("http")
-async def security_headers(request: Request, call_next):
-    response = await call_next(request)
-    response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
-    response.headers.setdefault("Referrer-Policy", "same-origin")
-    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-    response.headers.setdefault(
-        "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; "
-        "base-uri 'self'; form-action 'self'",
-    )
-    if is_cookie_secure():
-        response.headers.setdefault(
-            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
-        )
-    return response
+register_security_headers(app)
 
 
 @app.get("/api/version")
 def get_version() -> dict[str, str]:
-    """Return the active application version."""
     return {"version": APP_VERSION}
+
+
 @app.get("/")
 def serve_index():
-    headers = {"Cache-Control": "no-store, no-cache, must-revalidate"}
-    return HTMLResponse(render_index_html(STATIC_DIR), headers=headers)
+    return HTMLResponse(render_index_html(STATIC_DIR), headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
 
 
 @app.get("/api/health")
@@ -106,13 +88,5 @@ def health():
     return payload
 
 
-app.include_router(auth.router)
-app.include_router(billing.router)
-app.include_router(settings.router)
-app.include_router(uploads.router)
-app.include_router(transactions.router)
-app.include_router(categories.router)
-app.include_router(analytics.router)
-app.include_router(projections.router)
-app.include_router(privacy.router)
-app.include_router(reconciliations.router)
+for _r in (auth, billing, settings, uploads, transactions, categories, analytics, projections, privacy, reconciliations):
+    app.include_router(_r.router)
