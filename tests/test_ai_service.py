@@ -109,13 +109,11 @@ def test_run_agy_success_plain_text(monkeypatch: pytest.MonkeyPatch) -> None:
     args, kwargs = mock_run.call_args
     cmd = args[0]
     assert cmd[0] == "/usr/local/bin/agy"
-    assert "--print" in cmd
     assert "--disable-slash-commands" in cmd
     assert "--sandbox" in cmd
     assert "--model" in cmd and "gemini-test" in cmd
     assert "--print-timeout" in cmd and "25s" in cmd
-    assert cmd[-2] == "--"
-    assert cmd[-1] == "Resume mis gastos"
+    assert cmd[-1] == "--print=Resume mis gastos"
     assert kwargs["timeout"] == 25
 
 
