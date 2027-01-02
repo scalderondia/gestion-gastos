@@ -114,6 +114,7 @@ def test_run_agy_success_plain_text(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "--sandbox" in cmd
     assert "--model" in cmd and "gemini-test" in cmd
     assert "--print-timeout" in cmd and "25s" in cmd
+    assert cmd[-2] == "--"
     assert cmd[-1] == "Resume mis gastos"
     assert kwargs["timeout"] == 25
 
@@ -275,6 +276,26 @@ def test_cache_isolation_by_user_id(temp_db: Path) -> None:
     assert key_a_same_fp != key_b_same_fp
 
 
+def test_cache_key_includes_effort() -> None:
+    key_low = build_cache_key("overview", {"month": "2026-11"}, "same-fp", user_id="u1", effort="low", prompt="hola")
+    key_high = build_cache_key("overview", {"month": "2026-11"}, "same-fp", user_id="u1", effort="high", prompt="hola")
+    assert key_low != key_high
+
+
+def test_data_fingerprint_empty_tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_file = tmp_path / "empty_fp.db"
+    monkeypatch.setenv("GASTOS_DB_PATH", str(db_file))
+    init_db(db_file)
+    migrate()
+    with get_conn(db_file) as conn:
+        fp = compute_data_fingerprint(conn, user_id="u-empty")
+    assert fp["tx_count"] == 0
+    assert fp["tx_max_updated"] == ""
+    assert fp["up_count"] == 0
+    assert fp["up_max_uploaded"] == ""
+    assert fp["hash"]
+
+
 def test_cache_lru_eviction() -> None:
     cache = AICache(max_size=2)
     cache.set("k1", "v1")
@@ -342,16 +363,69 @@ def test_readonly_sqlite_helper_blocks_writes(temp_db: Path) -> None:
             conn.execute("DELETE FROM transactions")
 
 
+def test_readonly_sqlite_helper_special_chars_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    special_dir = tmp_path / "dir with space #1"
+    special_dir.mkdir(parents=True, exist_ok=True)
+    db_file = special_dir / "gastos #test.db"
+    monkeypatch.setenv("GASTOS_DB_PATH", str(db_file))
+    init_db(db_file)
+    migrate()
+    with get_readonly_sqlite_conn(db_file) as conn:
+        row = conn.execute("SELECT COUNT(*) AS cnt FROM transactions").fetchone()
+        assert int(row["cnt"]) == 0
+
+
 def test_context_packets_sections_and_legacy_rows(temp_db: Path) -> None:
     with get_conn(temp_db) as conn:
+        # Agregar cuotas activas (propia y de terceros) en fila legada (credit_card_id IS NULL)
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, account_type, purchase_date, purchase_month, billing_cycle,
+                description_raw, description_clean, titular_adicional, monto,
+                cuotas_pendientes, valor_cuota, tx_type, credit_card_id, categorized_by, updated_at
+            ) VALUES (?, 'credit_cmr', '2026-11-11', '2026-11', '2026-11',
+                      'NOTEBOOK PRO', 'NOTEBOOK PRO', 'Titular', 300000,
+                      3, 100000, 'gasto', NULL, 'manual', '2026-11-11 10:00:00')
+            """,
+            ("seed-legacy-own-inst",),
+        )
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, account_type, purchase_date, purchase_month, billing_cycle,
+                description_raw, description_clean, titular_adicional, monto,
+                cuotas_pendientes, valor_cuota, tx_type, third_party_name, credit_card_id, categorized_by, updated_at
+            ) VALUES (?, 'credit_cmr', '2026-11-12', '2026-11', '2026-11',
+                      'COMPRA AMIGO', 'COMPRA AMIGO', 'Titular', 90000,
+                      2, 45000, 'terceros', 'Amigo', NULL, 'manual', '2026-11-12 10:00:00')
+            """,
+            ("seed-legacy-tp-inst",),
+        )
+
         for sec in ("overview", "credit_cards", "projections", "net_worth", "transactions_summary"):
             packet = build_context_packet(conn, section=sec, month="2026-11")
             assert packet["section"] == sec
             assert packet["month"] == "2026-11"
 
         overview = build_context_packet(conn, section="overview", month="2026-11")
-        assert overview["summary"]["total_gasto"] == 45000
-        assert overview["summary"]["tx_count"] == 1
+        assert overview["summary"]["total_gasto"] == 145000
+        assert overview["summary"]["total_terceros"] == 45000
+        assert overview["summary"]["tx_count"] == 3
+
+        projections = build_context_packet(conn, section="projections", month="2026-11")
+        months = projections["projections"]["months"]
+        assert months[0]["month"] == "2026-12"
+        assert months[0]["total_cuotas"] == 100000
+        assert months[0]["total_terceros"] == 45000
+        assert months[1]["month"] == "2027-01"
+        assert months[1]["total_cuotas"] == 100000
+        assert months[1]["total_terceros"] == 0
+
+        cc_packet = build_context_packet(conn, section="credit_cards", month="2026-11")
+        legacy_cards = [c for c in cc_packet["credit_cards"]["cards"] if c["is_legacy"] is True]
+        assert len(legacy_cards) == 1
+        assert legacy_cards[0]["credit_card_id"] is None
 
         with pytest.raises(ValueError):
             build_context_packet(conn, section="unknown_section", month="2026-11")

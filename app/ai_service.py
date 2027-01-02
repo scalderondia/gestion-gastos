@@ -14,7 +14,8 @@ import shutil
 import sqlite3
 import subprocess
 import threading
-from typing import Any, Iterator, Mapping, TypeVar
+from typing import Any, Iterator, Literal, Mapping, TypeVar
+from urllib.parse import quote
 
 from pydantic import BaseModel, ValidationError
 
@@ -38,6 +39,8 @@ _DEFAULT_BINARY = "agy"
 _DEFAULT_TIMEOUT_SECONDS = 60
 _DEFAULT_CACHE_MAX_SIZE = 64
 _MAX_ERROR_SNIPPET = 500
+_VALID_OUTPUT_FORMATS = ("text", "json", "stream-json")
+OutputFormat = Literal["text", "json", "stream-json"]
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL)
 
 
@@ -100,7 +103,7 @@ def resolve_agy_binary(binary: str | None = None) -> str | None:
 def get_readonly_sqlite_conn(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
     """Abre SQLite en estricto modo solo lectura (`file:...?mode=ro` + `PRAGMA query_only`)."""
     path = (db_path or get_db_path()).resolve()
-    uri = f"file:{path.as_posix()}?mode=ro"
+    uri = f"file:{quote(path.as_posix(), safe='/:')}?mode=ro"
     conn = sqlite3.connect(uri, uri=True, timeout=5.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     try:
@@ -175,16 +178,16 @@ def _canonical_json(payload: Any) -> str:
 def compute_data_fingerprint(conn: Any, *, user_id: str | None = None) -> dict[str, Any]:
     """Calcula un fingerprint determinista de datos a partir de `transactions` y `uploads`."""
     tx_row = conn.execute(
-        "SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at), '') AS max_updated FROM transactions"
+        "SELECT COUNT(*) AS cnt, MAX(updated_at) AS max_updated FROM transactions"
     ).fetchone()
     up_row = conn.execute(
-        "SELECT COUNT(*) AS cnt, COALESCE(MAX(uploaded_at), '') AS max_uploaded FROM uploads"
+        "SELECT COUNT(*) AS cnt, MAX(uploaded_at) AS max_uploaded FROM uploads"
     ).fetchone()
 
     tx_count = int(tx_row["cnt"] or 0) if tx_row else 0
-    tx_max_updated = str(tx_row["max_updated"] or "") if tx_row else ""
+    tx_max_updated = str(tx_row["max_updated"]) if tx_row and tx_row["max_updated"] is not None else ""
     up_count = int(up_row["cnt"] or 0) if up_row else 0
-    up_max_uploaded = str(up_row["max_uploaded"] or "") if up_row else ""
+    up_max_uploaded = str(up_row["max_uploaded"]) if up_row and up_row["max_uploaded"] is not None else ""
 
     tenant_key = str(user_id) if user_id is not None else "local"
     raw = {
@@ -208,6 +211,7 @@ def build_cache_key(
     *,
     user_id: str | None = None,
     model: str | None = None,
+    effort: str | None = None,
     prompt: str | None = None,
 ) -> str:
     """Construye la clave SHA-256 aislando por `user_id`, sección, filtros y fingerprint."""
@@ -224,6 +228,7 @@ def build_cache_key(
         "filters": dict(filters or {}),
         "data_fingerprint": fp_hash,
         "model": model or "",
+        "effort": effort or "",
         "prompt_hash": prompt_hash or "",
     }
     return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
@@ -344,7 +349,7 @@ def _compact_credit_cards_usage(
         "totals": {
             "credit_limit": total_limit,
             "used_amount": total_used,
-            "available_amount": max(0, total_limit - total_used) if total_limit > 0 else None,
+            "available_amount": (total_limit - total_used) if total_limit > 0 else None,
         },
         "cards": cards,
     }
@@ -419,8 +424,8 @@ def build_context_packet(
             "months": [
                 {
                     "month": m.get("month"),
-                    "total_cuotas": int(m.get("total_cuotas", m.get("total_propio", 0)) or 0),
-                    "total_terceros": int(m.get("total_terceros", 0) or 0),
+                    "total_cuotas": int(m.get("own_total", 0) or 0),
+                    "total_terceros": int(m.get("third_party_total", 0) or 0),
                     "items_count": len(m.get("items") or []),
                 }
                 for m in (proj.get("months") or [])[:6]
@@ -517,9 +522,12 @@ def run_agy(
     timeout_seconds: int | None = None,
     model: str | None = None,
     effort: str | None = None,
-    output_format: str = "text",
+    output_format: OutputFormat = "text",
 ) -> str:
     """Ejecuta `agy --print` mediante `subprocess.run` con timeout y manejo limpio de errores."""
+    if output_format not in _VALID_OUTPUT_FORMATS:
+        raise ValueError(f"output_format no soportado: {output_format}")
+
     cfg = get_agy_config()
     binary = cfg["binary"]
     resolved = resolve_agy_binary(binary)
@@ -545,7 +553,7 @@ def run_agy(
         cmd.extend(["--model", effective_model])
     if effective_effort:
         cmd.extend(["--effort", effective_effort])
-    cmd.append(prompt)
+    cmd.extend(["--", prompt])
 
     try:
         proc = subprocess.run(
@@ -602,10 +610,12 @@ def query_with_cache(
     cache: AICache | None = None,
     timeout_seconds: int | None = None,
     model: str | None = None,
+    effort: str | None = None,
 ) -> dict[str, Any]:
     """Ejecuta una consulta AI de solo lectura con contexto compacto y caché invalidada por datos."""
     cfg = get_agy_config()
     effective_model = model if model is not None else cfg["model"]
+    effective_effort = effort if effort is not None else cfg["effort"]
     active_cache = cache or _ai_cache
 
     context_packet = build_context_packet(
@@ -622,6 +632,7 @@ def query_with_cache(
         data_fingerprint=fingerprint,
         user_id=user_id,
         model=effective_model,
+        effort=effective_effort,
         prompt=prompt,
     )
 
@@ -647,6 +658,7 @@ def query_with_cache(
             full_prompt,
             timeout_seconds=timeout_seconds,
             model=effective_model,
+            effort=effective_effort,
             output_format="text",
         )
     except AgyUnavailableError as exc:

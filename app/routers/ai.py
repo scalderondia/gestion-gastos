@@ -1,6 +1,8 @@
 """Router FastAPI de solo lectura para integración base con la CLI `agy`."""
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.ai_service import (
@@ -22,6 +24,7 @@ from app.schemas import (
     DashboardBriefResponse,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/ai", tags=["ai"], dependencies=[Depends(require_auth)])
 
 
@@ -32,7 +35,8 @@ def ai_status(user_id: str | None = Depends(get_tenant_user_id)) -> dict:
     try:
         with runtime_conn(user_id) as conn:
             fp_hash = compute_data_fingerprint(conn, user_id=user_id)["hash"]
-    except Exception:
+    except Exception as exc:
+        logger.warning("No se pudo calcular data_fingerprint en /api/ai/status: %s", exc)
         fp_hash = None
     return get_agy_status(data_fingerprint=fp_hash)
 
