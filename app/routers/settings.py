@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.auth import require_auth
+from app.billing import enforce_free_account_limit
 from app.db_runtime import DBIntegrityError, get_tenant_user_id, runtime_conn
 from app.helpers import _read_settings, _read_workspace, _upsert_setting
 from app.schemas import (
@@ -62,6 +63,8 @@ def list_credit_cards(
 @router.post("/api/credit-cards", status_code=201)
 def create_credit_card(payload: CreditCardCreate, tenant_id: str | None = Depends(get_tenant_user_id)):
     with runtime_conn(tenant_id) as conn:
+        if bool(payload.is_active):
+            enforce_free_account_limit(conn, tenant_id, "credit_cards")
         try:
             card_id = conn.insert_returning_id(
                 """
@@ -97,6 +100,8 @@ def update_credit_card(
         existing = conn.execute("SELECT * FROM credit_cards WHERE id = ?", (card_id,)).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Tarjeta de crédito no encontrada.")
+        if not bool(existing["is_active"]) and bool(updates.get("is_active")):
+            enforce_free_account_limit(conn, tenant_id, "credit_cards")
         if updates:
             fields: list[str] = []
             vals: list = []
@@ -147,6 +152,8 @@ def list_bank_accounts(
 @router.post("/api/bank-accounts", status_code=201)
 def create_bank_account(payload: BankAccountCreate, tenant_id: str | None = Depends(get_tenant_user_id)):
     with runtime_conn(tenant_id) as conn:
+        if bool(payload.is_active):
+            enforce_free_account_limit(conn, tenant_id, "bank_accounts")
         try:
             ba_id = conn.insert_returning_id(
                 """
@@ -182,6 +189,8 @@ def update_bank_account(
         existing = conn.execute("SELECT * FROM bank_accounts WHERE id = ?", (account_id,)).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Cuenta bancaria no encontrada.")
+        if not bool(existing["is_active"]) and bool(updates.get("is_active")):
+            enforce_free_account_limit(conn, tenant_id, "bank_accounts")
         if updates:
             fields: list[str] = []
             vals: list = []

@@ -423,8 +423,10 @@ def analytics_summary(
                 "titular_adicional": r["titular_adicional"],
                 "amount": amt,
                 "cuotas_pendientes": r["cuotas_pendientes"],
+                "category_id": r["category_id"],
                 "category_name": r["category_name"] or "Sin categorizar",
                 "category_color": r["category_color"] or "#94a3b8",
+                "subcategory_id": r["subcategory_id"],
                 "subcategory_name": r["subcategory_name"],
                 "notes": r["notes"],
             })

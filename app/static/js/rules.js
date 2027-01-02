@@ -1,3 +1,4 @@
+import { confirmDialog } from "./dialogs.js";
 import { openModal } from "./navigation.js";
 import { syncSubcategorySelect } from "./selects.js";
 import { state } from "./state.js";
@@ -134,6 +135,15 @@ export function renderRulesTable() {
 
   tbody.querySelectorAll("[data-del-rule]").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      const rule = state.rules.find((r) => String(r.id) === String(btn.dataset.delRule));
+      const label = rule?.pattern ? `"${rule.pattern}"` : "esta regla";
+      const confirmed = await confirmDialog({
+        title: "Eliminar regla",
+        message: `¿Eliminar ${label} del diccionario? Los movimientos ya clasificados no cambiarán.`,
+        confirmText: "Eliminar",
+        danger: true,
+      });
+      if (!confirmed) return;
       await api(`/api/rules/${btn.dataset.delRule}`, { method: "DELETE" });
       toast("Regla eliminada");
       loadRules();

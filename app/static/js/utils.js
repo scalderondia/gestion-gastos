@@ -185,7 +185,9 @@ export async function api(url, options = {}) {
       const data = await res.json();
       detail = data.detail || detail;
     } catch (_) {}
-    throw new Error(detail);
+    const err = new Error(detail);
+    err.status = res.status;
+    throw err;
   }
   if (options._blob) return res;
   return res.json();

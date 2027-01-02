@@ -233,7 +233,11 @@ export async function runWhatIfSimulation(callbacks = {}) {
     }
     return res;
   } catch (err) {
-    toast(err.message || "Error al simular escenario", true);
+    if (Number(err?.status) === 402) {
+      toast(`${err.message || "Función Pro"} · Revisa tu plan en Configuración`, true);
+    } else {
+      toast(err.message || "Error al simular escenario", true);
+    }
     return null;
   }
 }

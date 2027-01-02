@@ -25,11 +25,12 @@ global.document = {
     querySelectorAll: () => [],
     options: [],
     addEventListener() {},
-    classList: { add() {}, remove() {}, toggle() {} }
+    getAttribute: () => null,
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false }
   }),
   querySelectorAll: () => [],
   addEventListener() {},
-  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {} })
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, appendChild() {} })
 };
 global.localStorage = {
   store: {},
@@ -2463,5 +2464,133 @@ test.describe("Issue #168 - AI category suggestions helpers", () => {
   test("MODAL_IDS includes aiSuggestCatModal", async () => {
     const { MODAL_IDS } = await load("navigation.js");
     assert.ok(MODAL_IDS.includes("aiSuggestCatModal"));
+  });
+});
+
+test.describe("Issue #121 - UX Polish helpers", () => {
+  test("countActiveDashFilters counts non-default dashboard filters", async () => {
+    const { countActiveDashFilters } = await import(pathToFileURL(path.join(jsDir, "selects.js")).href);
+    assert.strictEqual(
+      countActiveDashFilters({ accountType: "all", titular: "all", creditCardId: "all", bankAccountId: "all" }),
+      0
+    );
+    assert.strictEqual(
+      countActiveDashFilters({ accountType: "credit_cmr", titular: "Titular", creditCardId: "all", bankAccountId: "all" }),
+      2
+    );
+    assert.strictEqual(
+      countActiveDashFilters({ accountType: "debit_checking", titular: "all", creditCardId: "3", bankAccountId: "7" }),
+      3
+    );
+  });
+
+  test("navigation hash preserves sort and dir for transactions tab", async () => {
+    const { buildHashFromSnapshot, parseHashToSnapshot } = await import(pathToFileURL(path.join(jsDir, "navigation.js")).href);
+    const hash = buildHashFromSnapshot({
+      tab: "transactions",
+      cameFromDash: false,
+      returnTab: "dashboard",
+      dash: {},
+      txFilters: {
+        month: "2026-08",
+        accountType: "all",
+        creditCardId: "all",
+        bankAccountId: "all",
+        txType: "all",
+        titular: "all",
+        categoryId: "",
+        subcategoryId: "",
+        budgetScope: "all",
+        onlyUncat: false,
+        uploadId: null,
+        search: "",
+        sortBy: "valor_cuota",
+        sortDir: "asc",
+      },
+      projScenario: "plan",
+      projCreditCardId: "all",
+    });
+    assert.ok(hash.includes("sort=valor_cuota"), `Expected sort in hash: ${hash}`);
+    assert.ok(hash.includes("dir=asc"), `Expected dir in hash: ${hash}`);
+
+    const parsed = parseHashToSnapshot(hash);
+    assert.strictEqual(parsed.txFilters.sortBy, "valor_cuota");
+    assert.strictEqual(parsed.txFilters.sortDir, "asc");
+  });
+
+  test("renderBillingCard displays pricing, savings badge, trial days and entitlements", async () => {
+    const prevGetEl = global.document.getElementById;
+    const elements = {
+      billingSettingsCard: { classList: { add() {}, remove() {} } },
+      billingStatusSummary: { innerHTML: "" },
+      billingActions: { innerHTML: "", querySelectorAll: () => [] },
+    };
+    global.document.getElementById = (id) => elements[id] || null;
+    try {
+      const { state } = await import(pathToFileURL(path.join(jsDir, "state.js")).href);
+      const { renderBillingCard } = await import(pathToFileURL(path.join(jsDir, "billing.js")).href);
+      state.auth.user = { id: "u-1", email: "test@example.com" };
+      state.billing = {
+        enabled: true,
+        trialDays: 14,
+        plans: [
+          {
+            code: "pro_monthly",
+            name: "Pro Mensual",
+            interval: "month",
+            configured: true,
+            amount: 4990,
+            currency: "CLP",
+            display_price: "$4.990 CLP/mes",
+            savings_pct: null,
+          },
+          {
+            code: "pro_yearly",
+            name: "Pro Anual",
+            interval: "year",
+            configured: true,
+            amount: 49900,
+            currency: "CLP",
+            display_price: "$49.900 CLP/año",
+            savings_pct: 17,
+          },
+        ],
+        entitlements: [
+          { key: "ai_brief", label: "Briefing Ejecutivo IA", free: false, pro: true },
+        ],
+        status: { billing_enabled: true, tier: "free", is_pro: false, can_manage_billing: false, subscription: null },
+      };
+
+      renderBillingCard();
+      assert.ok(elements.billingStatusSummary.innerHTML.includes("14 días de prueba gratis"));
+      assert.ok(elements.billingStatusSummary.innerHTML.includes("Briefing Ejecutivo IA"));
+      assert.ok(elements.billingActions.innerHTML.includes("$4.990 CLP/mes"));
+      assert.ok(elements.billingActions.innerHTML.includes("$49.900 CLP/año"));
+      assert.ok(elements.billingActions.innerHTML.includes("Ahorras 17%"));
+    } finally {
+      global.document.getElementById = prevGetEl;
+    }
+  });
+
+  test("api() attaches err.status on non-ok HTTP responses (e.g. 402 Pro gate)", async () => {
+    const prevFetch = global.fetch;
+    global.fetch = async () => ({
+      ok: false,
+      status: 402,
+      json: async () => ({ detail: "Requiere plan Pro" }),
+    });
+    try {
+      const { api } = await import(pathToFileURL(path.join(jsDir, "utils.js")).href);
+      await assert.rejects(
+        () => api("/api/ai/dashboard-brief"),
+        (err) => {
+          assert.equal(err.status, 402);
+          assert.equal(err.message, "Requiere plan Pro");
+          return true;
+        },
+      );
+    } finally {
+      global.fetch = prevFetch;
+    }
   });
 });

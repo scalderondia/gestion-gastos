@@ -42,7 +42,7 @@
           </button>
           <button type="button" class="nav-tab" id="tab-btn-projections" role="tab" data-tab="projections" aria-controls="tab-projections" aria-selected="false" tabindex="-1">Proyección Gastos</button>
           <button type="button" class="nav-tab" id="tab-btn-rules" role="tab" data-tab="rules" aria-controls="tab-rules" aria-selected="false" tabindex="-1">Diccionario</button>
-          <button type="button" class="nav-tab" id="tab-btn-settings" role="tab" data-tab="settings" aria-controls="tab-settings" aria-selected="false" tabindex="-1">Subir PDF &amp; Categorías</button>
+          <button type="button" class="nav-tab" id="tab-btn-settings" role="tab" data-tab="settings" aria-controls="tab-settings" aria-selected="false" tabindex="-1">Configuración</button>
         </nav>
 
         <div class="topbar-actions">
@@ -111,6 +111,9 @@
             Arrastra aquí tu cartola de <strong>Banco Falabella</strong>, <strong>Banco de Chile</strong>,
             <strong>Santander</strong> o <strong>BCI</strong> (Crédito o Débito).
           </p>
+          <div class="empty-hero-actions">
+            <button type="button" class="btn btn-primary" id="dashEmptyUploadBtn">+ Subir cartola (PDF / CSV)</button>
+          </div>
           <div class="dropzone" id="dashDropzone">
             <input type="file" id="dashFileInput" accept=".pdf,.csv" hidden />
             <p class="dropzone-title">Haz clic o arrastra tu PDF o CSV aquí</p>
@@ -505,7 +508,7 @@
               <thead>
                 <tr>
                   <th class="col-select"><input type="checkbox" id="txSelectAll" aria-label="Seleccionar todos" /></th>
-                  <th>Fecha</th>
+                  <th aria-sort="descending"><button type="button" class="th-sort-btn is-active" data-sort-by="purchase_date">Fecha <span class="th-sort-icon" aria-hidden="true">↓</span></button></th>
                   <th>Cuenta</th>
                   <th>Descripción</th>
                   <th>Tarjeta</th>
@@ -513,8 +516,8 @@
                   <th>Categoría</th>
                   <th>Subcategoría</th>
                   <th class="num">Cuotas</th>
-                  <th class="num">Valor Cuota</th>
-                  <th class="num">Monto Total</th>
+                  <th class="num" aria-sort="none"><button type="button" class="th-sort-btn" data-sort-by="valor_cuota">Valor Cuota <span class="th-sort-icon" aria-hidden="true">↕</span></button></th>
+                  <th class="num" aria-sort="none"><button type="button" class="th-sort-btn" data-sort-by="monto">Monto Total <span class="th-sort-icon" aria-hidden="true">↕</span></button></th>
                   <th class="num">Saldo</th>
                   <th>Acciones</th>
                 </tr>
@@ -1811,6 +1814,48 @@
           <button type="button" class="btn btn-secondary" id="cancelAiSuggestCatModal">Cerrar</button>
           <button type="button" class="btn btn-primary" id="aiSuggestCatApproveBtn" disabled>Aprobar seleccionadas</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="uploadModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="uploadModalTitle">
+    <div class="modal-card modal-wide upload-modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="uploadModalTitle">Subir Cartola Bancaria (PDF o CSV)</h3>
+          <p class="card-sub" style="margin:2px 0 0;">Falabella, Banco de Chile, Santander y BCI (Crédito o Débito) sin duplicados</p>
+        </div>
+        <button type="button" class="icon-btn" id="closeUploadModal" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="modal-body upload-modal-body">
+        <div class="dropzone" id="modalUploadDropzone">
+          <input type="file" id="modalUploadFileInput" accept=".pdf,.csv" hidden />
+          <p class="dropzone-title">Arrastra tu PDF o CSV aquí o haz clic para seleccionar</p>
+          <p class="dropzone-sub" id="modalUploadDropzoneSub">Detección automática de banco y cuenta (Crédito o Débito)</p>
+          <div id="modalUploadProgress" class="upload-progress hidden" role="status" aria-live="polite">
+            <span class="upload-spinner" aria-hidden="true"></span>
+            <span id="modalUploadProgressText">Procesando cartola...</span>
+          </div>
+        </div>
+        <div class="upload-modal-controls">
+          <div>
+            <label for="modalUploadCreditCardSelect">Tarjeta de crédito (si es cartola CMR/TC)</label>
+            <select id="modalUploadCreditCardSelect" class="input">
+              <option value="">Detección automática (por últimos 4 dígitos)</option>
+            </select>
+          </div>
+          <div>
+            <label for="modalUploadBankAccountSelect">Cuenta bancaria (si es cartola débito/vista)</label>
+            <select id="modalUploadBankAccountSelect" class="input">
+              <option value="">Detección automática (por N° cuenta / banco)</option>
+            </select>
+          </div>
+          <div>
+            <label for="modalPdfPasswordInput">Contraseña del PDF (opcional)</label>
+            <input type="password" id="modalPdfPasswordInput" class="input" placeholder="Ej. RUT sin dígito verificador" autocomplete="off" />
+          </div>
+        </div>
+        <div id="modalUploadResultBox" class="upload-result hidden"></div>
       </div>
     </div>
   </div>
