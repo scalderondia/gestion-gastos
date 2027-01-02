@@ -1,7 +1,7 @@
 import { initAuth } from "./auth.js";
 import { handleBillingReturnQueryParams } from "./billing.js";
 import { loadDashboard, renderBudgetBars, updateUncategorizedBadge } from "./dashboard.js";
-import { promptDialog } from "./dialogs.js";
+import { confirmDialog, promptDialog } from "./dialogs.js";
 import { loadHistory, loadMonthClosing } from "./history.js";
 import { renderCategoryAverages, renderCategoryMatrix } from "./matrix.js";
 import { applySnapshotToState, closeAllModals, closeModal, handlePopState, initTabKeyboardNavigation, openModal, parseHashToSnapshot, replaceHistoryState, switchTab, syncFilterControlsFromState } from "./navigation.js";
@@ -35,8 +35,8 @@ import {
   toggleSelectAllTx,
   unsplitCurrentTx,
 } from "./transactions.js";
-import { initReconciliationPanel } from "./reconciliations.js";
-import { api, fmtCLP, toast } from "./utils.js";
+import { initReconciliationPanel, reconcileSelectedPair } from "./reconciliations.js";
+import { api, fmtCLP, getCurrencyConfig, toast } from "./utils.js";
 
 function refreshMonthClosing(month) {
   const globalDash = state.dash.globalData || state.dash.data;
@@ -333,9 +333,10 @@ async function init() {
   });
   document.getElementById("editFintualInlineBtn")?.addEventListener("click", async () => {
     const cur = state.netWorth?.assets?.fintual_balance ?? 0;
+    const currCfg = getCurrencyConfig();
     const valStr = await promptDialog({
       title: "Saldo Fintual / Inversiones",
-      message: "Ingresa tu saldo actual en Fintual / Inversiones (en pesos CLP, sin puntos):",
+      message: `Ingresa tu saldo actual en Fintual / Inversiones (en ${currCfg.code}, sin puntos):`,
       defaultValue: String(cur),
       placeholder: "Ej. 500000",
       inputType: "text",
@@ -473,6 +474,14 @@ async function init() {
   document.getElementById("txBulkClearBtn")?.addEventListener("click", clearTxSelection);
   document.getElementById("bulkTxType")?.addEventListener("change", syncBulkControls);
   document.getElementById("bulkCategory")?.addEventListener("change", syncBulkControls);
+  document.getElementById("txBulkReconcileBtn")?.addEventListener("click", async () => {
+    if (state.selectedTxIds.size !== 2) return;
+    const [idA, idB] = Array.from(state.selectedTxIds);
+    const txA = (state.transactions || []).find((r) => r.id === idA);
+    const txB = (state.transactions || []).find((r) => r.id === idB);
+    const ok = await reconcileSelectedPair(txA, txB);
+    if (ok) clearTxSelection();
+  });
   document.getElementById("txBulkApplyBtn")?.addEventListener("click", applyBulkEdit);
   document.getElementById("txBulkDeleteBtn")?.addEventListener("click", applyBulkDelete);
 
@@ -523,6 +532,7 @@ async function init() {
           subcategory_id: (txType === "gasto" || txType === "ingreso" || txType === "transferencia") && subId ? Number(subId) : null,
           clear_subcategory: !(txType === "gasto" || txType === "ingreso" || txType === "transferencia") || !subId,
           third_party_name: txType === "terceros" ? document.getElementById("modalThirdParty").value.trim() : null,
+          exclude_from_summary: Boolean(document.getElementById("modalExcludeSummary")?.checked),
           save_rule: true,
           rule_pattern: document.getElementById("modalPattern").value.trim(),
           rule_match_type: document.getElementById("modalMatchType").value,
@@ -572,6 +582,7 @@ async function init() {
           min_amount: minStr !== "" ? Number(minStr) : null,
           max_amount: maxStr !== "" ? Number(maxStr) : null,
           priority: Number(document.getElementById("editRulePriority").value || 30),
+          exclude_from_summary: Boolean(document.getElementById("editRuleExcludeSummary")?.checked),
         }),
       });
       closeModal("editRuleModal");
@@ -745,6 +756,7 @@ async function init() {
         body: JSON.stringify({
           pattern: document.getElementById("rulePattern").value,
           match_type: document.getElementById("ruleMatchType").value,
+          titular_filter: document.getElementById("ruleTitular")?.value || "all",
           tx_type: txType,
           category_id: showCats && catId ? Number(catId) : null,
           subcategory_id: showCats && subId ? Number(subId) : null,
@@ -752,10 +764,13 @@ async function init() {
           min_amount: minAmtStr !== "" ? Number(minAmtStr) : null,
           max_amount: maxAmtStr !== "" ? Number(maxAmtStr) : null,
           priority: Number(document.getElementById("rulePriority").value || 30),
+          exclude_from_summary: Boolean(document.getElementById("ruleExcludeSummary")?.checked),
         }),
       });
       e.target.reset();
       document.getElementById("rulePriority").value = 30;
+      const ruleTitularEl = document.getElementById("ruleTitular");
+      if (ruleTitularEl) ruleTitularEl.value = "all";
       toast(`Regla creada (${res.retro_updated} movs actualizados)`);
       loadRules();
     } catch (err) {
@@ -767,6 +782,22 @@ async function init() {
     const res = await api("/api/rules/apply?only_uncategorized=true", { method: "POST" });
     toast(`Diccionario aplicado: ${res.updated} movimientos clasificados`);
     loadDashboard();
+  });
+  document.getElementById("reapplyAllRulesBtn")?.addEventListener("click", async () => {
+    const confirmed = await confirmDialog({
+      title: "Re-aplicar reglas",
+      message: "Se volverán a aplicar las reglas del diccionario a todos los movimientos clasificados automáticamente. Las categorizaciones manuales se preservan.",
+      confirmText: "Re-aplicar",
+    });
+    if (!confirmed) return;
+    try {
+      const res = await api("/api/rules/apply?only_uncategorized=false", { method: "POST" });
+      toast(`Reglas re-aplicadas: ${res.updated} movimientos actualizados`);
+      loadDashboard();
+      if (state.tab === "transactions") loadTransactions();
+    } catch (err) {
+      toast(err.message || "Error al re-aplicar reglas", true);
+    }
   });
 
   // Categories tab
@@ -829,6 +860,7 @@ async function init() {
     const mp = Number(document.getElementById("initMpInput").value || 0);
     const cash = Number(document.getElementById("initCashInput").value || 0);
     const fintual = Number(document.getElementById("initFintualInput")?.value || 0);
+    const efMonths = Number(document.getElementById("emergencyFundMonthsInput")?.value || 6);
     await api("/api/settings", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -836,6 +868,7 @@ async function init() {
         initial_balance_mercado_pago: mp,
         initial_balance_cash: cash,
         investment_balance_fintual: fintual,
+        emergency_fund_target_months: efMonths,
       }),
     });
     toast("Saldos guardados");

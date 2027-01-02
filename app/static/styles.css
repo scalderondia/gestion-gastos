@@ -1741,6 +1741,23 @@ select.input {
   flex-wrap: wrap;
 }
 
+.cat-color-input {
+  width: 28px;
+  height: 28px;
+  padding: 1px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--input-bg);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cat-name-input {
+  font-weight: 600;
+  min-width: 140px;
+  max-width: 260px;
+}
+
 .cat-item-budget {
   display: flex;
   align-items: center;

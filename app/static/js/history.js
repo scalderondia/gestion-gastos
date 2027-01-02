@@ -4,7 +4,7 @@ import { renderCategoryAverages, renderCategoryMatrix } from "./matrix.js";
 import { drillDownToTransactions, switchTab } from "./navigation.js";
 import { MONTH_SHORT, readPref, state, writePref } from "./state.js";
 import { syncMonthSelects, syncSharedFilterButtons } from "./selects.js";
-import { api, beginRequest, esc, fmtCLP, fmtMonth, fmtShortCLP, hideTooltip, isAbortError, safeColor, shiftMonth, showTooltip, toast } from "./utils.js";
+import { api, beginRequest, esc, fmtCLP, fmtMonth, fmtShortCLP, getCurrencyInputConfig, hideTooltip, isAbortError, safeColor, shiftMonth, showTooltip, toast } from "./utils.js";
 
 export async function loadHistory() {
   syncSharedFilterButtons();
@@ -183,9 +183,10 @@ export function renderMonthForecastBand(month, closingBalance, forecast) {
   const dailyTarget = Math.round(remTot / daysRem);
   const dailyMaxZero = closingBalance > 0 ? Math.round(closingBalance / daysRem) : 0;
 
-  const projColor = projectedClosing >= 100000 ? "#047857" : projectedClosing >= 0 ? "#b45309" : "#be123c";
-  const projBg = projectedClosing >= 100000 ? "#ecfdf5" : projectedClosing >= 0 ? "#fffbeb" : "#fff1f2";
-  const projBorder = projectedClosing >= 100000 ? "#6ee7b7" : projectedClosing >= 0 ? "#fcd34d" : "#fda4af";
+  const floor = getCurrencyInputConfig().chartFloor;
+  const projColor = projectedClosing >= floor ? "#047857" : projectedClosing >= 0 ? "#b45309" : "#be123c";
+  const projBg = projectedClosing >= floor ? "#ecfdf5" : projectedClosing >= 0 ? "#fffbeb" : "#fff1f2";
+  const projBorder = projectedClosing >= floor ? "#6ee7b7" : projectedClosing >= 0 ? "#fcd34d" : "#fda4af";
   const cats = forecast.categories || [];
   const expanded = Boolean(state.dash.forecastExpanded);
 
@@ -889,7 +890,7 @@ export function renderHistoryChart(history, refVal, opts = {}) {
     const val = Math.round(maxVal * t);
     return `
       <line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="var(--chart-grid)" stroke-width="1" />
-      <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="var(--chart-label)">${val >= 1000000 ? (val / 1000000).toFixed(1) + "M" : Math.round(val / 1000) + "k"}</text>
+      <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="var(--chart-label)">${fmtShortCLP(val)}</text>
     `;
   }).join("");
 

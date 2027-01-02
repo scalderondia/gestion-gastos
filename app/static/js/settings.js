@@ -6,7 +6,7 @@ import { loadWorkspace } from "./onboarding.js";
 import { loadBankAccounts, loadCategories, loadCreditCards } from "./selects.js";
 import { state } from "./state.js";
 import { loadTransactions } from "./transactions.js";
-import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, safeColor, toast } from "./utils.js";
+import { api, beginRequest, esc, fmtCLP, fmtMonth, getCurrencyInputConfig, isAbortError, safeColor, toast } from "./utils.js";
 
 export async function loadSettings() {
   const { signal, isCurrent, release } = beginRequest("settings");
@@ -33,6 +33,8 @@ export async function loadSettings() {
   if (cashInp) cashInp.value = settings.initial_balance_cash ?? 0;
   const finInp = document.getElementById("initFintualInput");
   if (finInp) finInp.value = settings.investment_balance_fintual ?? 0;
+  const efInp = document.getElementById("emergencyFundMonthsInput");
+  if (efInp) efInp.value = settings.emergency_fund_target_months ?? 6;
   const tbody = document.getElementById("uploadsHistoryBody");
   tbody.innerHTML = uploads.length === 0
     ? `<tr><td colspan="7" style="text-align:center;color:#64748b">Aún no subes archivos.</td></tr>`
@@ -87,6 +89,7 @@ export function renderCreditCardsManager() {
     .map((c) => {
       const isActive = Number(c.is_active) === 1;
       const color = safeColor(c.color, "#ef4444");
+      const canDelete = Number(c.tx_count || 0) === 0 && Number(c.upload_count || 0) === 0;
       return `
         <tr data-card-id="${c.id}" class="${isActive ? "" : "cc-row-archived"}">
           <td data-label="Tarjeta">
@@ -103,6 +106,7 @@ export function renderCreditCardsManager() {
           <td class="col-actions" style="text-align:right;white-space:nowrap;">
             <button type="button" class="btn btn-secondary btn-sm btn-edit-cc">Editar</button>
             <button type="button" class="btn btn-secondary btn-sm btn-toggle-cc">${isActive ? "Archivar" : "Activar"}</button>
+            ${canDelete ? `<button type="button" class="btn-danger-ghost btn-sm btn-del-cc" title="Eliminar tarjeta sin movimientos">Eliminar</button>` : ""}
           </td>
         </tr>
       `;
@@ -131,6 +135,24 @@ export function renderCreditCardsManager() {
         renderCreditCardsManager();
       } catch (err) {
         toast(err.message || "Error al actualizar tarjeta", true);
+      }
+    });
+
+    tr.querySelector(".btn-del-cc")?.addEventListener("click", async () => {
+      const confirmed = await confirmDialog({
+        title: "Eliminar tarjeta",
+        message: `¿Eliminar la tarjeta "${card.name}"? Esta tarjeta no tiene movimientos ni cartolas vinculadas.`,
+        confirmText: "Eliminar",
+        danger: true,
+      });
+      if (!confirmed) return;
+      try {
+        await api(`/api/credit-cards/${cardId}`, { method: "DELETE" });
+        toast("Tarjeta eliminada");
+        await loadCreditCards();
+        renderCreditCardsManager();
+      } catch (err) {
+        toast(err.message || "Error al eliminar tarjeta", true);
       }
     });
   });
@@ -284,18 +306,19 @@ export function openBankAccountModal(acct = null) {
 
 export function renderCategoriesManager() {
   const wrap = document.getElementById("categoriesManagerList");
+  const { budgetStep } = getCurrencyInputConfig();
   wrap.innerHTML = state.categories
     .map(
       (c) => `
       <div class="cat-item" data-cat-id="${c.id}">
         <div class="cat-item-head">
           <div class="cat-name-wrap">
-            <span class="dot" style="background:${safeColor(c.color)}"></span>
-            <strong>${esc(c.name)}</strong>
+            <input type="color" class="cat-color-input" value="${safeColor(c.color)}" title="Cambiar color de categoría" aria-label="Color de ${esc(c.name)}" />
+            <input type="text" class="inline-input cat-name-input" value="${esc(c.name)}" title="Editar nombre de categoría" aria-label="Nombre de categoría" />
           </div>
           <div class="cat-item-budget">
-            <span style="font-size:12px;color:#64748b">Tope $:</span>
-            <input type="number" class="input input-md cat-budget-input" value="${c.monthly_budget}" min="0" step="5000" />
+            <span style="font-size:12px;color:#64748b">Tope:</span>
+            <input type="number" class="input input-md cat-budget-input" value="${c.monthly_budget}" min="0" step="${budgetStep}" />
             <button class="btn-danger-ghost btn-del-cat" title="Eliminar categoría">✕</button>
           </div>
         </div>
@@ -312,6 +335,56 @@ export function renderCategoriesManager() {
 
   wrap.querySelectorAll(".cat-item").forEach((el) => {
     const cid = Number(el.dataset.catId);
+
+    const colorInp = el.querySelector(".cat-color-input");
+    colorInp.addEventListener("change", async (e) => {
+      const cat = state.categories.find((c) => c.id === cid);
+      const prevColor = safeColor(cat?.color);
+      const nextColor = e.target.value;
+      try {
+        await api(`/api/categories/${cid}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ color: nextColor }),
+        });
+        toast("Color actualizado");
+        await loadCategories();
+      } catch (err) {
+        e.target.value = prevColor;
+        toast(err.message || "Error al actualizar color", true);
+      }
+    });
+
+    const nameInp = el.querySelector(".cat-name-input");
+    nameInp.addEventListener("change", async (e) => {
+      const cat = state.categories.find((c) => c.id === cid);
+      const prevName = cat?.name || "";
+      const nextName = e.target.value.trim();
+      if (!nextName) {
+        e.target.value = prevName;
+        toast("El nombre de la categoría no puede estar vacío.", true);
+        return;
+      }
+      if (nextName === prevName) {
+        e.target.value = prevName;
+        return;
+      }
+      try {
+        await api(`/api/categories/${cid}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: nextName }),
+        });
+        e.target.value = nextName;
+        colorInp.setAttribute("aria-label", `Color de ${nextName}`);
+        toast("Categoría actualizada");
+        await loadCategories();
+      } catch (err) {
+        e.target.value = prevName;
+        toast(err.message || "Error al actualizar categoría", true);
+      }
+    });
+
     el.querySelector(".cat-budget-input").addEventListener("change", async (e) => {
       await api(`/api/categories/${cid}`, {
         method: "PATCH",

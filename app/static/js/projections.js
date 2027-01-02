@@ -2,7 +2,7 @@ import { confirmDialog } from "./dialogs.js";
 import { populateThirdPartySuggestions, renderActivePlans, renderThirdPartySummary } from "./plans.js";
 import { loadCategories, loadCreditCards } from "./selects.js";
 import { state } from "./state.js";
-import { api, appliesToMonth, beginRequest, esc, fmtCLP, fmtMonth, formatActiveMonths, hideTooltip, isAbortError, safeColor, showTooltip, toast } from "./utils.js";
+import { api, appliesToMonth, beginRequest, esc, fmtCLP, fmtMonth, fmtShortCLP, formatActiveMonths, getCurrencyInputConfig, hideTooltip, isAbortError, safeColor, showTooltip, toast } from "./utils.js";
 import { renderWhatIfPanel, runWhatIfSimulation, summarizeNetWorthHistoryDelta } from "./whatif.js";
 
 export async function loadProjections() {
@@ -108,8 +108,9 @@ export function renderNetWorthHistory(history) {
   const cw = w - padL - padR;
   const ch = h - padT - padB;
   const vals = items.map((x) => Number(x.net_worth || 0));
+  const chartFloor = getCurrencyInputConfig().chartFloor;
   const minV = Math.min(...vals, 0);
-  const maxV = Math.max(...vals, 100000);
+  const maxV = Math.max(...vals, chartFloor);
   const span = Math.max(1, maxV - minV);
   const stepX = items.length > 1 ? cw / (items.length - 1) : 0;
 
@@ -133,8 +134,8 @@ export function renderNetWorthHistory(history) {
     ${items.length >= 1 ? `
       <svg class="nw-history-svg" viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;max-height:160px;">
         <line x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${w - padR}" y2="${zeroY.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="3 3" />
-        <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" font-size="10" fill="var(--chart-label)">${Math.round(maxV / 1000)}k</text>
-        <text x="${padL - 6}" y="${padT + ch}" text-anchor="end" font-size="10" fill="var(--chart-label)">${Math.round(minV / 1000)}k</text>
+        <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" font-size="10" fill="var(--chart-label)">${fmtShortCLP(maxV)}</text>
+        <text x="${padL - 6}" y="${padT + ch}" text-anchor="end" font-size="10" fill="var(--chart-label)">${fmtShortCLP(minV)}</text>
         ${pts.length > 1 ? `<path d="${lineD}" fill="none" stroke="#0284c7" stroke-width="2.5" />` : ""}
         ${pts.map((p) => `
           <g class="nw-pt" data-m="${p.item.month}" data-nw="${p.item.net_worth}" data-assets="${p.item.total_assets}" data-liab="${p.item.total_liabilities}" data-ef="${p.item.emergency_months}" style="cursor:pointer;">
@@ -358,13 +359,13 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
           ).join("") + (hasPreset ? "" : `<option value="${esc(am)}" selected>${esc(formatActiveMonths(am))}</option>`);
           return `
             <div class="top-item fx-row" data-fx-id="${f.id}" style="padding:7px 10px;">
-              <label class="checkbox-label" style="flex:1;min-width:0;align-items:flex-start;">
-                <input type="checkbox" class="fx-toggle" ${f.is_active ? "checked" : ""} style="margin-top:2px;" />
-                <div style="display:flex;flex-direction:column;min-width:0;margin-left:4px;">
-                  <span class="item-label-text" style="font-weight:600;${f.is_active ? "" : "text-decoration:line-through;color:#94a3b8;"}">${esc(f.name)}</span>
-                  ${f.notes ? `<span style="font-size:10.5px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.notes)}</span>` : ""}
+              <div class="checkbox-label" style="flex:1;min-width:0;align-items:flex-start;">
+                <input type="checkbox" class="fx-toggle" ${f.is_active ? "checked" : ""} aria-label="Activar ${esc(f.name)}" style="margin-top:2px;" />
+                <div style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;margin-left:4px;">
+                  <input type="text" class="inline-input fx-name" value="${esc(f.name)}" aria-label="Nombre del ítem" style="font-weight:600;padding:2px 5px;font-size:12.5px;${f.is_active ? "" : "text-decoration:line-through;color:#94a3b8;"}" />
+                  <input type="text" class="inline-input fx-notes" value="${esc(f.notes || "")}" placeholder="Notas (opcional)" aria-label="Notas del ítem" style="font-size:10.5px;color:#64748b;padding:1px 5px;" />
                 </div>
-              </label>
+              </div>
               <div class="item-controls">
                 <select class="inline-input fx-months" title="Meses activos" style="width:76px;font-size:11px;padding:3px 4px;${am ? "background:#fff1f2;color:#be123c;border-color:#fda4af;" : ""}">${opts}</select>
                 <input type="number" class="inline-input fx-amount" value="${f.amount}" min="0" step="1" style="width:92px;text-align:right;" />
@@ -405,6 +406,30 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ is_active: e.target.checked }),
         });
+        loadProjections();
+      });
+      row.querySelector(".fx-name")?.addEventListener("change", async (e) => {
+        const name = e.target.value.trim();
+        if (!name) {
+          toast("El nombre no puede estar vacío", true);
+          loadProjections();
+          return;
+        }
+        await api(`/api/fixed-expenses/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
+        });
+        toast("Nombre actualizado");
+        loadProjections();
+      });
+      row.querySelector(".fx-notes")?.addEventListener("change", async (e) => {
+        await api(`/api/fixed-expenses/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ notes: e.target.value.trim() }),
+        });
+        toast("Notas actualizadas");
         loadProjections();
       });
       row.querySelector(".fx-months").addEventListener("change", async (e) => {
@@ -472,13 +497,13 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
       ).join("") + (hasPreset ? "" : `<option value="${esc(am)}" selected>${esc(formatActiveMonths(am))}</option>`);
       return `
       <div class="top-item fx-row" data-fx-id="${f.id}" style="padding:7px 10px;">
-        <label class="checkbox-label" style="flex:1;min-width:0;align-items:flex-start;">
-          <input type="checkbox" class="fx-toggle" ${f.is_active ? "checked" : ""} style="margin-top:2px;" />
-          <div style="display:flex;flex-direction:column;min-width:0;margin-left:4px;">
-            <span class="item-label-text" style="font-weight:600;${f.is_active ? "" : "text-decoration:line-through;color:#94a3b8;"}">${esc(f.name)}</span>
-            ${f.notes ? `<span style="font-size:10.5px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.notes)}</span>` : ""}
+        <div class="checkbox-label" style="flex:1;min-width:0;align-items:flex-start;">
+          <input type="checkbox" class="fx-toggle" ${f.is_active ? "checked" : ""} aria-label="Activar ${esc(f.name)}" style="margin-top:2px;" />
+          <div style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;margin-left:4px;">
+            <input type="text" class="inline-input fx-name" value="${esc(f.name)}" aria-label="Nombre del ítem" style="font-weight:600;padding:2px 5px;font-size:12.5px;${f.is_active ? "" : "text-decoration:line-through;color:#94a3b8;"}" />
+            <input type="text" class="inline-input fx-notes" value="${esc(f.notes || "")}" placeholder="Notas (opcional)" aria-label="Notas del ítem" style="font-size:10.5px;color:#64748b;padding:1px 5px;" />
           </div>
-        </label>
+        </div>
         <div class="item-controls">
           <select class="inline-input fx-months" title="Meses activos" style="width:76px;font-size:11px;padding:3px 4px;${am ? "background:#fff1f2;color:#be123c;border-color:#fda4af;" : ""}">${opts}</select>
           <input type="number" class="inline-input fx-amount" value="${f.amount}" min="0" step="1" style="width:92px;text-align:right;" />
@@ -497,6 +522,30 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ is_active: e.target.checked }),
       });
+      loadProjections();
+    });
+    row.querySelector(".fx-name")?.addEventListener("change", async (e) => {
+      const name = e.target.value.trim();
+      if (!name) {
+        toast("El nombre no puede estar vacío", true);
+        loadProjections();
+        return;
+      }
+      await api(`/api/fixed-expenses/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      toast("Nombre actualizado");
+      loadProjections();
+    });
+    row.querySelector(".fx-notes")?.addEventListener("change", async (e) => {
+      await api(`/api/fixed-expenses/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notes: e.target.value.trim() }),
+      });
+      toast("Notas actualizadas");
       loadProjections();
     });
     row.querySelector(".fx-months").addEventListener("change", async (e) => {
@@ -617,14 +666,16 @@ export function renderProjectionChart(months, baselineOverlay = null) {
   const chartW = w - padL - padR;
   const chartH = h - padT - padB;
 
+  const chartFloor = getCurrencyInputConfig().chartFloor;
+
   // Left axis (Saldo Libre & Cuotas CMR)
   const maxLeft = Math.max(
     ...months.map((m) => Math.max(Math.abs(Number(m.projected_balance || 0)), Number(m.cmr_total || 0))),
-    100000
+    chartFloor
   ) * 1.25;
 
   // Right axis (Ahorro Acumulado)
-  const maxRight = Math.max(...cumSavingsArr.map((v) => Math.abs(v)), ...baseCumArr.map((v) => Math.abs(v)), 100000) * 1.15;
+  const maxRight = Math.max(...cumSavingsArr.map((v) => Math.abs(v)), ...baseCumArr.map((v) => Math.abs(v)), chartFloor) * 1.15;
 
   const step = chartW / months.length;
   const bw = Math.min(34, step * 0.52);
@@ -634,8 +685,8 @@ export function renderProjectionChart(months, baselineOverlay = null) {
     const y = padT + chartH * (1 - t);
     const leftVal = Math.round(maxLeft * t);
     const rightVal = Math.round(maxRight * t);
-    const leftText = leftVal >= 1000000 ? (leftVal / 1000000).toFixed(1) + "M" : Math.round(leftVal / 1000) + "k";
-    const rightText = rightVal >= 1000000 ? (rightVal / 1000000).toFixed(1) + "M" : Math.round(rightVal / 1000) + "k";
+    const leftText = fmtShortCLP(leftVal);
+    const rightText = fmtShortCLP(rightVal);
     return `
       <line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="#f1f5f9" stroke-width="1" />
       <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="#10b981" font-weight="500">${leftText}</text>
@@ -671,9 +722,7 @@ export function renderProjectionChart(months, baselineOverlay = null) {
     const cumY = padT + chartH - (cum / maxRight) * chartH;
     cumPoints.push({ x: cx, y: cumY, val: cum });
 
-    const valLabel = Math.abs(bal) >= 1000000
-      ? (bal / 1000000).toFixed(1) + "M"
-      : Math.round(bal / 1000) + "k";
+    const valLabel = fmtShortCLP(bal);
 
     return `
       <g class="proj-col" data-m="${m.month}" data-bal="${bal}" data-cmr="${cmr}" data-cum="${cum}" data-inc="${m.total_income || 0}" data-fijos="${m.fixed_total || 0}" data-var="${m.variable_total || 0}" style="cursor:pointer">
