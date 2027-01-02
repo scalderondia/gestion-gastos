@@ -230,12 +230,14 @@ export function updateDashFiltersToggleLabel() {
   const btn = document.getElementById("toggleDashFiltersBtn");
   if (!btn) return;
   const sec = document.getElementById("dashSecondaryFilters");
-  const isOpen = sec ? sec.classList.contains("open") : btn.getAttribute("aria-expanded") === "true";
+  const isOpen = sec && typeof sec.classList?.contains === "function"
+    ? sec.classList.contains("open")
+    : btn.getAttribute?.("aria-expanded") === "true";
   const count = countActiveDashFilters();
   btn.textContent = count > 0
     ? `⚙ Filtros (${count}) ${isOpen ? "▴" : "▾"}`
     : `⚙ Filtros ${isOpen ? "▴" : "▾"}`;
-  btn.classList.toggle("has-active-filters", count > 0);
+  btn.classList?.toggle?.("has-active-filters", count > 0);
 }
 
 export function syncSharedFilterButtons() {

@@ -91,7 +91,7 @@ def test_analytics_summary_top_expenses_include_category_ids(monkeypatch, tmp_pa
             "/api/transactions/manual",
             json={
                 "purchase_date": "2026-09-12",
-                "description": "Compra Drilldown",
+                "description": "Tienda Drilldown",
                 "account_type": "credit_cmr",
                 "monto": 45000,
                 "valor_cuota": 45000,
@@ -107,6 +107,6 @@ def test_analytics_summary_top_expenses_include_category_ids(monkeypatch, tmp_pa
         assert summary.status_code == 200
         top = summary.json()["top_expenses"]
         assert len(top) >= 1
-        item = next(x for x in top if x["description"] == "Compra Drilldown")
+        item = next(x for x in top if x["description"] == "Tienda Drilldown")
         assert item["category_id"] == cat["id"]
         assert item["subcategory_id"] == sub_id

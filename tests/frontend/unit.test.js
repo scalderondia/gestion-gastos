@@ -25,11 +25,12 @@ global.document = {
     querySelectorAll: () => [],
     options: [],
     addEventListener() {},
-    classList: { add() {}, remove() {}, toggle() {} }
+    getAttribute: () => null,
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false }
   }),
   querySelectorAll: () => [],
   addEventListener() {},
-  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {} })
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, appendChild() {} })
 };
 global.localStorage = {
   store: {},
