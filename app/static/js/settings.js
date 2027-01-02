@@ -6,7 +6,7 @@ import { loadWorkspace } from "./onboarding.js";
 import { loadBankAccounts, loadCategories, loadCreditCards } from "./selects.js";
 import { state } from "./state.js";
 import { loadTransactions } from "./transactions.js";
-import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, safeColor, toast } from "./utils.js";
+import { api, beginRequest, esc, fmtCLP, fmtMonth, getCurrencyInputConfig, isAbortError, safeColor, toast } from "./utils.js";
 
 export async function loadSettings() {
   const { signal, isCurrent, release } = beginRequest("settings");
@@ -33,6 +33,8 @@ export async function loadSettings() {
   if (cashInp) cashInp.value = settings.initial_balance_cash ?? 0;
   const finInp = document.getElementById("initFintualInput");
   if (finInp) finInp.value = settings.investment_balance_fintual ?? 0;
+  const efInp = document.getElementById("emergencyFundMonthsInput");
+  if (efInp) efInp.value = settings.emergency_fund_target_months ?? 6;
   const tbody = document.getElementById("uploadsHistoryBody");
   tbody.innerHTML = uploads.length === 0
     ? `<tr><td colspan="7" style="text-align:center;color:#64748b">Aún no subes archivos.</td></tr>`
@@ -87,6 +89,7 @@ export function renderCreditCardsManager() {
     .map((c) => {
       const isActive = Number(c.is_active) === 1;
       const color = safeColor(c.color, "#ef4444");
+      const canDelete = Number(c.tx_count || 0) === 0 && Number(c.upload_count || 0) === 0;
       return `
         <tr data-card-id="${c.id}" class="${isActive ? "" : "cc-row-archived"}">
           <td data-label="Tarjeta">
@@ -103,6 +106,7 @@ export function renderCreditCardsManager() {
           <td class="col-actions" style="text-align:right;white-space:nowrap;">
             <button type="button" class="btn btn-secondary btn-sm btn-edit-cc">Editar</button>
             <button type="button" class="btn btn-secondary btn-sm btn-toggle-cc">${isActive ? "Archivar" : "Activar"}</button>
+            ${canDelete ? `<button type="button" class="btn-danger-ghost btn-sm btn-del-cc" title="Eliminar tarjeta sin movimientos">Eliminar</button>` : ""}
           </td>
         </tr>
       `;
@@ -131,6 +135,24 @@ export function renderCreditCardsManager() {
         renderCreditCardsManager();
       } catch (err) {
         toast(err.message || "Error al actualizar tarjeta", true);
+      }
+    });
+
+    tr.querySelector(".btn-del-cc")?.addEventListener("click", async () => {
+      const confirmed = await confirmDialog({
+        title: "Eliminar tarjeta",
+        message: `¿Eliminar la tarjeta "${card.name}"? Esta tarjeta no tiene movimientos ni cartolas vinculadas.`,
+        confirmText: "Eliminar",
+        danger: true,
+      });
+      if (!confirmed) return;
+      try {
+        await api(`/api/credit-cards/${cardId}`, { method: "DELETE" });
+        toast("Tarjeta eliminada");
+        await loadCreditCards();
+        renderCreditCardsManager();
+      } catch (err) {
+        toast(err.message || "Error al eliminar tarjeta", true);
       }
     });
   });
@@ -284,18 +306,19 @@ export function openBankAccountModal(acct = null) {
 
 export function renderCategoriesManager() {
   const wrap = document.getElementById("categoriesManagerList");
+  const { budgetStep } = getCurrencyInputConfig();
   wrap.innerHTML = state.categories
     .map(
       (c) => `
       <div class="cat-item" data-cat-id="${c.id}">
         <div class="cat-item-head">
           <div class="cat-name-wrap">
-            <span class="dot" style="background:${safeColor(c.color)}"></span>
-            <strong>${esc(c.name)}</strong>
+            <input type="color" class="cat-color-input" value="${safeColor(c.color)}" title="Cambiar color de categoría" aria-label="Color de ${esc(c.name)}" />
+            <input type="text" class="inline-input cat-name-input" value="${esc(c.name)}" title="Editar nombre de categoría" aria-label="Nombre de categoría" />
           </div>
           <div class="cat-item-budget">
-            <span style="font-size:12px;color:#64748b">Tope $:</span>
-            <input type="number" class="input input-md cat-budget-input" value="${c.monthly_budget}" min="0" step="5000" />
+            <span style="font-size:12px;color:#64748b">Tope:</span>
+            <input type="number" class="input input-md cat-budget-input" value="${c.monthly_budget}" min="0" step="${budgetStep}" />
             <button class="btn-danger-ghost btn-del-cat" title="Eliminar categoría">✕</button>
           </div>
         </div>
@@ -312,6 +335,56 @@ export function renderCategoriesManager() {
 
   wrap.querySelectorAll(".cat-item").forEach((el) => {
     const cid = Number(el.dataset.catId);
+
+    const colorInp = el.querySelector(".cat-color-input");
+    colorInp.addEventListener("change", async (e) => {
+      const cat = state.categories.find((c) => c.id === cid);
+      const prevColor = safeColor(cat?.color);
+      const nextColor = e.target.value;
+      try {
+        await api(`/api/categories/${cid}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ color: nextColor }),
+        });
+        toast("Color actualizado");
+        await loadCategories();
+      } catch (err) {
+        e.target.value = prevColor;
+        toast(err.message || "Error al actualizar color", true);
+      }
+    });
+
+    const nameInp = el.querySelector(".cat-name-input");
+    nameInp.addEventListener("change", async (e) => {
+      const cat = state.categories.find((c) => c.id === cid);
+      const prevName = cat?.name || "";
+      const nextName = e.target.value.trim();
+      if (!nextName) {
+        e.target.value = prevName;
+        toast("El nombre de la categoría no puede estar vacío.", true);
+        return;
+      }
+      if (nextName === prevName) {
+        e.target.value = prevName;
+        return;
+      }
+      try {
+        await api(`/api/categories/${cid}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: nextName }),
+        });
+        e.target.value = nextName;
+        colorInp.setAttribute("aria-label", `Color de ${nextName}`);
+        toast("Categoría actualizada");
+        await loadCategories();
+      } catch (err) {
+        e.target.value = prevName;
+        toast(err.message || "Error al actualizar categoría", true);
+      }
+    });
+
     el.querySelector(".cat-budget-input").addEventListener("change", async (e) => {
       await api(`/api/categories/${cid}`, {
         method: "PATCH",
@@ -357,7 +430,16 @@ export function renderCategoriesManager() {
 
     el.querySelectorAll(".btn-del-sub").forEach((b) => {
       b.addEventListener("click", async () => {
+        const subName = b.closest(".sub-chip")?.querySelector("span")?.textContent?.trim() || "esta subcategoría";
+        const confirmed = await confirmDialog({
+          title: "Eliminar subcategoría",
+          message: `¿Eliminar "${subName}"? Los movimientos asociados conservarán su categoría principal.`,
+          confirmText: "Eliminar",
+          danger: true,
+        });
+        if (!confirmed) return;
         await api(`/api/subcategories/${b.dataset.subId}`, { method: "DELETE" });
+        toast("Subcategoría eliminada");
         await Promise.all([loadCategories(), loadCreditCards()]);
         renderCategoriesManager();
       });
@@ -365,21 +447,69 @@ export function renderCategoriesManager() {
   });
 }
 
-export async function handlePdfUpload(file) {
-  if (!file) return;
+let isUploadingPdf = false;
+
+export function openUploadModal() {
+  const modalResult = document.getElementById("modalUploadResultBox");
+  if (modalResult) {
+    modalResult.classList.add("hidden");
+    modalResult.innerHTML = "";
+  }
+  const progress = document.getElementById("modalUploadProgress");
+  if (progress && !isUploadingPdf) progress.classList.add("hidden");
+  openModal("uploadModal");
+}
+
+function setUploadBusyUI(busy, filename = "", source = "settings") {
+  const zoneIds = source === "modal" ? ["modalUploadDropzone"] : ["settingsDropzone", "dashDropzone"];
+  const ctrlIds = source === "modal"
+    ? ["modalUploadCreditCardSelect", "modalUploadBankAccountSelect", "modalPdfPasswordInput", "modalUploadFileInput"]
+    : ["uploadCreditCardSelect", "uploadBankAccountSelect", "pdfPasswordInput", "settingsFileInput", "dashFileInput"];
+  zoneIds.forEach((id) => {
+    const z = document.getElementById(id);
+    if (!z) return;
+    z.classList.toggle("is-uploading", busy);
+    z.setAttribute("aria-busy", busy ? "true" : "false");
+  });
+  ctrlIds.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = busy;
+  });
+  if (source === "modal") {
+    const prog = document.getElementById("modalUploadProgress");
+    const progText = document.getElementById("modalUploadProgressText");
+    if (prog) prog.classList.toggle("hidden", !busy);
+    if (progText && busy) progText.textContent = `Procesando ${filename || "cartola"}...`;
+  }
+}
+
+export async function handlePdfUpload(file, opts = {}) {
+  if (!file || isUploadingPdf) return;
+  const source = opts.source || "settings";
+  isUploadingPdf = true;
+
+  const pwdId = source === "modal" ? "modalPdfPasswordInput" : "pdfPasswordInput";
+  const cardIdSel = source === "modal" ? "modalUploadCreditCardSelect" : "uploadCreditCardSelect";
+  const baIdSel = source === "modal" ? "modalUploadBankAccountSelect" : "uploadBankAccountSelect";
+  const boxId = source === "modal" ? "modalUploadResultBox" : "uploadResultBox";
+
   const formData = new FormData();
   formData.append("file", file);
-  const pwd = document.getElementById("pdfPasswordInput")?.value;
+  const pwdEl = document.getElementById(pwdId);
+  const pwd = pwdEl?.value;
   if (pwd) formData.append("password", pwd);
-  const cardId = document.getElementById("uploadCreditCardSelect")?.value;
+  const cardId = document.getElementById(cardIdSel)?.value;
   if (cardId) formData.append("credit_card_id", cardId);
-  const baId = document.getElementById("uploadBankAccountSelect")?.value;
+  const baId = document.getElementById(baIdSel)?.value;
   if (baId) formData.append("bank_account_id", baId);
 
+  setUploadBusyUI(true, file.name, source);
   try {
     toast(`Procesando ${file.name}...`);
     const res = await api("/api/uploads/pdf", { method: "POST", body: formData });
-    const box = document.getElementById("uploadResultBox");
+    if (pwdEl) pwdEl.value = "";
+
+    const box = document.getElementById(boxId);
     const bankNames = {
       falabella: "Banco Falabella",
       banco_chile: "Banco de Chile",
@@ -388,47 +518,70 @@ export async function handlePdfUpload(file) {
     };
     const bankLabel = bankNames[res.bank_id] || res.bank_id || "";
     const accountLabel = res.account_type === "debit_checking" ? "Cuenta Corriente / Débito" : "Tarjeta de Crédito";
-    box.classList.remove("hidden");
-    box.innerHTML = `
-      <strong>¡Carga completada!</strong> (${esc(res.filename)}${bankLabel ? ` · ${esc(bankLabel)}` : ""} · ${accountLabel} · Ciclo ${fmtMonth(res.billing_cycle)})<br>
-      Leídos: <strong>${res.total_rows}</strong> ·
-      Nuevos agregados: <strong style="color:#047857">+${res.inserted_rows}</strong> ·
-      Ya existentes omitidos: <strong>${res.skipped_rows}</strong> ·
-      Actualizados: <strong>${res.updated_rows || 0}</strong><br>
-      ${res.skipped_foreign_currency_rows > 0 ? `<span style="color:#b45309">Advertencia: se omitieron <strong>${res.skipped_foreign_currency_rows}</strong> movimientos en moneda extranjera (USD) para evitar corrupción en CLP.</span><br>` : ""}
-      ${res.uncategorized_new > 0 ? `Quedaron <strong>${res.uncategorized_new}</strong> movimientos nuevos sin categorizar.` : "Todos los movimientos nuevos quedaron clasificados."}
-    `;
+    const viewBtnHtml = res.upload_id
+      ? `<div class="upload-result-actions"><button type="button" class="btn btn-primary btn-sm btn-view-uploaded-tx" data-upload-id="${res.upload_id}">Ver movimientos cargados →</button></div>`
+      : "";
+    if (box) {
+      box.classList.remove("hidden");
+      box.innerHTML = `
+        <strong>¡Carga completada!</strong> (${esc(res.filename)}${bankLabel ? ` · ${esc(bankLabel)}` : ""} · ${accountLabel} · Ciclo ${fmtMonth(res.billing_cycle)})<br>
+        Leídos: <strong>${res.total_rows}</strong> ·
+        Nuevos agregados: <strong style="color:#047857">+${res.inserted_rows}</strong> ·
+        Ya existentes omitidos: <strong>${res.skipped_rows}</strong> ·
+        Actualizados: <strong>${res.updated_rows || 0}</strong><br>
+        ${res.skipped_foreign_currency_rows > 0 ? `<span style="color:#b45309">Advertencia: se omitieron <strong>${res.skipped_foreign_currency_rows}</strong> movimientos en moneda extranjera (USD) para evitar corrupción en CLP.</span><br>` : ""}
+        ${res.uncategorized_new > 0 ? `Quedaron <strong>${res.uncategorized_new}</strong> movimientos nuevos sin categorizar.` : "Todos los movimientos nuevos quedaron clasificados."}
+        ${viewBtnHtml}
+      `;
+      box.querySelector(".btn-view-uploaded-tx")?.addEventListener("click", () => {
+        if (source === "modal") closeModal("uploadModal");
+        drillDownToTransactions({ txType: "all", uploadId: res.upload_id });
+      });
+    }
     toast(`+${res.inserted_rows} nuevos movimientos importados`);
     if (state.tab === "dashboard") {
       state.dash.month = res.billing_cycle;
       await loadDashboard();
-    } else {
+    } else if (state.tab === "settings") {
       await loadSettings();
+      await loadDashboard();
+    } else {
       await loadDashboard();
     }
   } catch (err) {
     toast(err.message, true);
+    const box = document.getElementById(boxId);
+    if (box && source === "modal") {
+      box.classList.remove("hidden");
+      box.innerHTML = `<strong style="color:#be123c">No se pudo procesar la cartola</strong><br>${esc(err.message || "Error inesperado")}`;
+    }
+  } finally {
+    isUploadingPdf = false;
+    setUploadBusyUI(false, "", source);
   }
 }
 
-export function wireDropzone(zoneId, inputId) {
+export function wireDropzone(zoneId, inputId, opts = {}) {
   const zone = document.getElementById(zoneId);
   const input = document.getElementById(inputId);
   if (!zone || !input) return;
-  zone.addEventListener("click", () => input.click());
+  zone.addEventListener("click", () => {
+    if (isUploadingPdf) return;
+    input.click();
+  });
   input.addEventListener("change", () => {
-    if (input.files[0]) handlePdfUpload(input.files[0]);
+    if (input.files[0]) handlePdfUpload(input.files[0], opts);
     input.value = "";
   });
   zone.addEventListener("dragover", (e) => {
     e.preventDefault();
-    zone.classList.add("dragover");
+    if (!isUploadingPdf) zone.classList.add("dragover");
   });
   zone.addEventListener("dragleave", () => zone.classList.remove("dragover"));
   zone.addEventListener("drop", (e) => {
     e.preventDefault();
     zone.classList.remove("dragover");
-    if (e.dataTransfer.files[0]) handlePdfUpload(e.dataTransfer.files[0]);
+    if (!isUploadingPdf && e.dataTransfer.files[0]) handlePdfUpload(e.dataTransfer.files[0], opts);
   });
 }
 

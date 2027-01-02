@@ -73,12 +73,17 @@ def update_category(
         if not row:
             raise HTTPException(status_code=404, detail="Categoría no encontrada.")
         name = payload.name.strip() if payload.name is not None else row["name"]
+        if not name:
+            raise HTTPException(status_code=400, detail="El nombre de la categoría no puede estar vacío.")
         color = payload.color if payload.color is not None else row["color"]
         budget = payload.monthly_budget if payload.monthly_budget is not None else row["monthly_budget"]
-        conn.execute(
-            "UPDATE categories SET name = ?, color = ?, monthly_budget = ? WHERE id = ?",
-            (name, color, budget, cat_id),
-        )
+        try:
+            conn.execute(
+                "UPDATE categories SET name = ?, color = ?, monthly_budget = ? WHERE id = ?",
+                (name, color, budget, cat_id),
+            )
+        except DBIntegrityError as exc:
+            raise HTTPException(status_code=400, detail="Ya existe una categoría con ese nombre.") from exc
         updated = conn.execute("SELECT * FROM categories WHERE id = ?", (cat_id,)).fetchone()
     return dict(updated)
 

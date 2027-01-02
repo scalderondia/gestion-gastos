@@ -317,11 +317,17 @@ class BillingPlanOut(BaseModel):
     name: str
     interval: Literal["month", "year"]
     configured: bool
+    amount: int | None = None
+    currency: str = "CLP"
+    display_price: str | None = None
+    savings_pct: int | None = None
 
 
 class BillingConfigOut(BaseModel):
     billing_enabled: bool
+    trial_days: int = 0
     plans: list[BillingPlanOut]
+    entitlements: list[dict] = Field(default_factory=list)
 
 
 class BillingSubscriptionOut(BaseModel):
@@ -340,6 +346,7 @@ class BillingStatusOut(BaseModel):
     is_pro: bool
     can_manage_billing: bool
     subscription: BillingSubscriptionOut | None = None
+    entitlements: dict = Field(default_factory=dict)
 
 
 class BillingCheckoutRequest(BaseModel):
@@ -648,6 +655,58 @@ class DashboardBriefResponse(BaseModel):
     findings: list[str] = Field(default_factory=list)
     real_vs_noise: DashboardBriefRealVsNoise
     anomalies: list[DashboardBriefAnomaly] = Field(default_factory=list)
+    cached: bool = False
+    generated_at: str
+    source: Literal["agy", "fallback"]
+    fingerprint: str
+
+
+class AISuggestCategoriesRequest(BaseModel):
+    transaction_ids: list[int] | None = Field(default=None, max_length=50)
+    month: str | None = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    account_type: AccountFilter = "all"
+    credit_card_id: int | None = Field(default=None, ge=1)
+    bank_account_id: int | None = Field(default=None, ge=1)
+    limit: int = Field(default=25, ge=1, le=50)
+    force_refresh: bool = False
+
+
+class AISuggestedRule(BaseModel):
+    pattern: str = Field(..., min_length=1, max_length=120)
+    match_type: Literal["contains", "exact", "regex"] = "contains"
+    titular_filter: Literal["all", "Titular", "Adicional"] = "all"
+    priority: int = Field(default=40, ge=1, le=100)
+    already_exists: bool = False
+
+
+class AICategorySuggestionPayloadItem(BaseModel):
+    transaction_id: int
+    tx_type: TxType = "gasto"
+    category_id: int | None = None
+    subcategory_id: int | None = None
+    third_party_name: str | None = None
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    reason: str = ""
+    suggested_rule: AISuggestedRule | None = None
+
+
+class AICategorySuggestionsPayload(BaseModel):
+    suggestions: list[AICategorySuggestionPayloadItem] = Field(default_factory=list)
+
+
+class AICategorySuggestionOut(AICategorySuggestionPayloadItem):
+    purchase_date: str
+    description_clean: str
+    valor_cuota: int
+    titular_adicional: str
+    account_type: str
+    category_name: str | None = None
+    subcategory_name: str | None = None
+
+
+class AISuggestCategoriesResponse(BaseModel):
+    suggestions: list[AICategorySuggestionOut] = Field(default_factory=list)
+    total_uncategorized: int = 0
     cached: bool = False
     generated_at: str
     source: Literal["agy", "fallback"]

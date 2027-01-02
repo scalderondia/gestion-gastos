@@ -103,6 +103,8 @@ function createInitialTxFilters() {
     onlyUncat: false,
     uploadId: null,
     search: "",
+    sortBy: "purchase_date",
+    sortDir: "desc",
   };
 }
 
@@ -165,6 +167,8 @@ const SESSION_DOM_CLEAR_IDS = [
   "pendingReceivableList",
   "aiBriefMeta",
   "aiBriefBody",
+  "aiSuggestCatMeta",
+  "aiSuggestCatBody",
   "historyMonthsBar",
   "categoryAvgFilterBar",
   "categoryAvgSummary",
@@ -192,6 +196,7 @@ const SESSION_DOM_HIDE_IDS = [
   "pendingListsWrap",
   "aiBriefMeta",
   "aiBriefBody",
+  "aiSuggestCatBtn",
   "txBulkBar",
   "txMonthsScopeBadge",
   "projMonthDetail",
@@ -229,7 +234,9 @@ export const state = {
   },
   billing: {
     enabled: false,
+    trialDays: 0,
     plans: [],
+    entitlements: [],
     status: null,
   },
   workspace: {
@@ -286,6 +293,8 @@ export const state = {
     onlyUncat: false,
     uploadId: null,
     search: "",
+    sortBy: "purchase_date",
+    sortDir: "desc",
   },
   cameFromDash: false,
   returnTab: "dashboard",

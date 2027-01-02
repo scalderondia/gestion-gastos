@@ -5,9 +5,11 @@ from starlette.concurrency import run_in_threadpool
 
 from app.auth import AuthUser, rate_limiter, require_authenticated_user
 from app.billing import (
+    PLAN_ENTITLEMENTS,
     create_checkout_session_for_user,
     create_portal_session_for_user,
     get_plan_catalog,
+    get_trial_days,
     get_user_billing_status,
     is_billing_enabled,
     process_stripe_webhook,
@@ -28,7 +30,9 @@ router = APIRouter(prefix="/api/billing", tags=["billing"])
 def get_billing_config():
     return {
         "billing_enabled": is_billing_enabled(),
+        "trial_days": get_trial_days(),
         "plans": get_plan_catalog(),
+        "entitlements": PLAN_ENTITLEMENTS,
     }
 
 

@@ -1,5 +1,7 @@
 import { loadDashboard, updateUncategorizedBadge } from "./dashboard.js";
 import { closeModal, openModal } from "./navigation.js";
+import { analyzeManualReconciliationPair } from "./reconciliations.js";
+import { loadRules } from "./rules.js";
 import { getSubcategories, syncSubcategorySelect } from "./selects.js";
 import { state } from "./state.js";
 import { api, beginRequest, esc, fmtCLP, fmtMonth, isAbortError, safeColor, suggestPattern, toast } from "./utils.js";
@@ -133,6 +135,9 @@ export async function loadTransactions({ append = false } = {}) {
   if (f.bankAccountId && f.bankAccountId !== "all") qs.set("bank_account_id", f.bankAccountId);
   if (f.uploadId) qs.set("upload_id", String(f.uploadId));
   if (f.search) qs.set("search", f.search);
+  qs.set("sort_by", f.sortBy || "purchase_date");
+  qs.set("sort_dir", f.sortDir === "asc" ? "asc" : "desc");
+  syncTxSortHeaders();
 
   const scrollBox = document.querySelector("#tab-transactions .table-scroll");
   const prevScrollTop = !append && scrollBox ? scrollBox.scrollTop : 0;
@@ -473,6 +478,24 @@ export function initTxScrollListener() {
   }
 }
 
+export function syncTxSortHeaders() {
+  const sortBy = state.txFilters?.sortBy || "purchase_date";
+  const sortDir = state.txFilters?.sortDir === "asc" ? "asc" : "desc";
+  document.querySelectorAll("#tab-transactions .th-sort-btn").forEach((btn) => {
+    const col = btn.dataset.sortBy;
+    const isActive = col === sortBy;
+    btn.classList.toggle("is-active", isActive);
+    const th = btn.closest("th");
+    if (th) {
+      th.setAttribute("aria-sort", isActive ? (sortDir === "asc" ? "ascending" : "descending") : "none");
+    }
+    const icon = btn.querySelector(".th-sort-icon");
+    if (icon) {
+      icon.textContent = isActive ? (sortDir === "asc" ? "↑" : "↓") : "↕";
+    }
+  });
+}
+
 export function renderTransactionsTable(rows) {
   const tbody = document.getElementById("txTableBody");
   const visibleIds = new Set(rows.map((r) => r.id));
@@ -756,6 +779,8 @@ export function openRuleModal(tx) {
   document.getElementById("modalCategory").value = tx.category_id ? String(tx.category_id) : "";
   syncSubcategorySelect("modalCategory", "modalSubcategory", tx.subcategory_id || "");
   document.getElementById("modalThirdParty").value = tx.third_party_name || "";
+  const exclEl = document.getElementById("modalExcludeSummary");
+  if (exclEl) exclEl.checked = Boolean(tx.exclude_from_summary);
   toggleModalFields();
   openModal("ruleModal");
 }
@@ -780,6 +805,17 @@ export function updateBulkBar() {
     const total = (state.transactions || []).length;
     selectAllEl.checked = total > 0 && n === total;
     selectAllEl.indeterminate = n > 0 && n < total;
+  }
+  const recBtn = document.getElementById("txBulkReconcileBtn");
+  if (recBtn) {
+    let canReconcile = false;
+    if (n === 2) {
+      const [idA, idB] = Array.from(state.selectedTxIds);
+      const txA = (state.transactions || []).find((r) => r.id === idA);
+      const txB = (state.transactions || []).find((r) => r.id === idB);
+      canReconcile = Boolean(analyzeManualReconciliationPair(txA, txB));
+    }
+    recBtn.classList.toggle("hidden", !canReconcile);
   }
 }
 
@@ -1163,6 +1199,486 @@ export async function unsplitCurrentTx() {
     await loadDashboard();
   } catch (err) {
     toast(err.message || "Error al deshacer división", true);
+  }
+}
+
+/* ---------------- AI Category Suggestions Modal ---------------- */
+
+const CATEGORIZABLE_TX_TYPES = new Set(["gasto", "ingreso", "transferencia"]);
+
+export function formatConfidenceBadge(confidence) {
+  const num = Number(confidence);
+  const clamped = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0;
+  const pct = Math.round(clamped * 100);
+  if (clamped >= 0.75) {
+    return { label: `Alta · ${pct}%`, level: "high", pct };
+  }
+  if (clamped >= 0.5) {
+    return { label: `Media · ${pct}%`, level: "mid", pct };
+  }
+  return { label: `Baja · ${pct}%`, level: "low", pct };
+}
+
+export function buildSuggestionPatchPayload(item = {}, edits = {}) {
+  const txType = edits.txType || item.tx_type || "gasto";
+  const canCat = CATEGORIZABLE_TX_TYPES.has(txType);
+  const rawCat = edits.categoryId !== undefined ? edits.categoryId : item.category_id;
+  const rawSub = edits.subcategoryId !== undefined ? edits.subcategoryId : item.subcategory_id;
+  const categoryId = canCat && rawCat ? Number(rawCat) : null;
+  const subcategoryId = canCat && categoryId && rawSub ? Number(rawSub) : null;
+  const rawThird = edits.thirdPartyName !== undefined ? edits.thirdPartyName : item.third_party_name;
+  const thirdPartyName = txType === "terceros" ? (String(rawThird || "").trim() || null) : null;
+
+  const payload = {
+    tx_type: txType,
+    category_id: categoryId,
+    clear_category: !canCat || !categoryId,
+    subcategory_id: subcategoryId,
+    clear_subcategory: !canCat || !subcategoryId,
+    third_party_name: thirdPartyName,
+  };
+
+  const rule = item.suggested_rule || null;
+  const createRule = Boolean(edits.createRule);
+  const rulePattern = String(edits.rulePattern !== undefined ? edits.rulePattern : (rule?.pattern || "")).trim();
+  if (createRule && rulePattern) {
+    const rawPriority = edits.rulePriority !== undefined ? edits.rulePriority : (rule?.priority ?? 40);
+    const priority = Math.max(1, Math.min(100, Math.round(Number(rawPriority) || 40)));
+    payload.save_rule = true;
+    payload.rule_pattern = rulePattern;
+    payload.rule_match_type = edits.ruleMatchType || rule?.match_type || "contains";
+    payload.rule_titular_filter = edits.ruleTitularFilter || rule?.titular_filter || "all";
+    payload.rule_priority = priority;
+    payload.apply_rule_to_existing = true;
+  } else {
+    payload.save_rule = false;
+  }
+
+  return payload;
+}
+
+let aiSuggestState = {
+  items: [],
+  selectedIds: new Set(),
+  editsById: new Map(),
+  source: null,
+  cached: false,
+  totalUncategorized: 0,
+  loading: false,
+};
+
+function _initSuggestionEdit(item) {
+  const rule = item.suggested_rule || null;
+  const defaultCreateRule = Boolean(rule && rule.pattern && !rule.already_exists && Number(item.confidence || 0) >= 0.6);
+  return {
+    txType: item.tx_type || "gasto",
+    categoryId: item.category_id ? String(item.category_id) : "",
+    subcategoryId: item.subcategory_id ? String(item.subcategory_id) : "",
+    thirdPartyName: item.third_party_name || "",
+    createRule: defaultCreateRule,
+    rulePattern: rule?.pattern || suggestPattern(item.description_clean || ""),
+    ruleMatchType: rule?.match_type || "contains",
+    ruleTitularFilter: rule?.titular_filter || "all",
+    rulePriority: Number(rule?.priority || 40),
+  };
+}
+
+function _updateAiSuggestFooter() {
+  const selectAllEl = document.getElementById("aiSuggestCatSelectAll");
+  const selectedEl = document.getElementById("aiSuggestCatSelectedCount");
+  const approveBtn = document.getElementById("aiSuggestCatApproveBtn");
+  const summaryEl = document.getElementById("aiSuggestCatSummary");
+  const total = aiSuggestState.items.length;
+  const sel = aiSuggestState.selectedIds.size;
+
+  if (selectAllEl) {
+    selectAllEl.checked = total > 0 && sel === total;
+    selectAllEl.indeterminate = sel > 0 && sel < total;
+  }
+  if (selectedEl) {
+    selectedEl.textContent = `${sel} seleccionada${sel === 1 ? "" : "s"}`;
+  }
+  if (approveBtn) {
+    approveBtn.disabled = sel === 0 || aiSuggestState.loading;
+  }
+  if (summaryEl) {
+    summaryEl.textContent = total > 0
+      ? `Mostrando ${total} de ${aiSuggestState.totalUncategorized || total} sin categorizar`
+      : "Sin sugerencias pendientes";
+  }
+}
+
+function _renderAiSuggestBody() {
+  const bodyEl = document.getElementById("aiSuggestCatBody");
+  const toolbarEl = document.getElementById("aiSuggestCatToolbar");
+  const metaEl = document.getElementById("aiSuggestCatMeta");
+  if (!bodyEl) return;
+
+  if (metaEl) {
+    if (aiSuggestState.source) {
+      const srcLabel = aiSuggestState.source === "agy" ? "Generado por agy" : "Sugerencia local (fallback)";
+      const cacheLabel = aiSuggestState.cached ? " · caché" : "";
+      metaEl.textContent = `${srcLabel}${cacheLabel} · Revisa y edita antes de aprobar`;
+    } else {
+      metaEl.textContent = "";
+    }
+  }
+
+  if (aiSuggestState.items.length === 0) {
+    toolbarEl?.classList.add("hidden");
+    bodyEl.innerHTML = `<div class="ai-suggest-empty">No quedan movimientos sin categorizar en este filtro.</div>`;
+    _updateAiSuggestFooter();
+    return;
+  }
+
+  toolbarEl?.classList.remove("hidden");
+  bodyEl.innerHTML = aiSuggestState.items
+    .map((item) => {
+      const tid = item.transaction_id;
+      const edits = aiSuggestState.editsById.get(tid) || _initSuggestionEdit(item);
+      const checked = aiSuggestState.selectedIds.has(tid);
+      const conf = formatConfidenceBadge(item.confidence);
+      const canCat = CATEGORIZABLE_TX_TYPES.has(edits.txType);
+      const catOptions = `<option value="">Sin categoría</option>` +
+        state.categories
+          .map((c) => `<option value="${c.id}" ${String(c.id) === String(edits.categoryId) ? "selected" : ""}>${esc(c.name)}</option>`)
+          .join("");
+      const subOptions = renderSubOptionsHtml(edits.categoryId ? Number(edits.categoryId) : null, edits.subcategoryId ? Number(edits.subcategoryId) : null);
+      const ruleExists = Boolean(item.suggested_rule?.already_exists);
+
+      return `
+        <div class="ai-suggest-card" data-tx-id="${tid}">
+          <div class="ai-suggest-card-top">
+            <div class="ai-suggest-card-title">
+              <input type="checkbox" class="ai-suggest-cb" ${checked ? "checked" : ""} aria-label="Seleccionar sugerencia" />
+              <div>
+                <div class="ai-suggest-desc">${esc(item.description_clean)}</div>
+                <div class="ai-suggest-submeta">${esc(item.purchase_date)} · ${esc(item.titular_adicional || "Titular")} · ${esc(item.account_type || "")}</div>
+              </div>
+            </div>
+            <div class="ai-suggest-amount-wrap">
+              <span class="ai-suggest-amount">${fmtCLP(item.valor_cuota || 0)}</span>
+              <span class="ai-suggest-conf is-${conf.level}">${esc(conf.label)}</span>
+            </div>
+          </div>
+          ${item.reason ? `<div class="ai-suggest-reason">${esc(item.reason)}</div>` : ""}
+          <div class="ai-suggest-grid">
+            <div class="ai-suggest-field">
+              <label>Tipo</label>
+              <select class="inline-select ai-sug-type">
+                <option value="gasto" ${edits.txType === "gasto" ? "selected" : ""}>Gasto</option>
+                <option value="terceros" ${edits.txType === "terceros" ? "selected" : ""}>Terceros</option>
+                <option value="ingreso" ${edits.txType === "ingreso" ? "selected" : ""}>Ingreso</option>
+                <option value="ahorro_inversion" ${edits.txType === "ahorro_inversion" ? "selected" : ""}>Ahorro/Inv.</option>
+                <option value="traspaso_propio" ${edits.txType === "traspaso_propio" ? "selected" : ""}>Traspaso</option>
+                <option value="transferencia" ${edits.txType === "transferencia" ? "selected" : ""}>Transf.</option>
+                <option value="pago_tarjeta" ${edits.txType === "pago_tarjeta" ? "selected" : ""}>Pago</option>
+                <option value="pago_anticipado" ${edits.txType === "pago_anticipado" ? "selected" : ""}>Pago antic.</option>
+              </select>
+            </div>
+            <div class="ai-suggest-field">
+              <label>Categoría</label>
+              <select class="inline-select ai-sug-cat" ${!canCat ? "disabled" : ""}>${catOptions}</select>
+            </div>
+            <div class="ai-suggest-field">
+              <label>${edits.txType === "terceros" ? "Tercero" : "Subcategoría"}</label>
+              ${edits.txType === "terceros"
+                ? `<input type="text" class="inline-input ai-sug-third" placeholder="Ej. Familiar, Amigo" value="${esc(edits.thirdPartyName || "")}" />`
+                : `<select class="inline-select ai-sug-sub" ${!canCat ? "disabled" : ""}>${subOptions}</select>`}
+            </div>
+          </div>
+          <div class="ai-suggest-rule-box">
+            <div class="ai-suggest-rule-head">
+              <label class="checkbox-label" style="font-size:12px;">
+                <input type="checkbox" class="ai-sug-rule-toggle" ${edits.createRule ? "checked" : ""} />
+                Crear regla de diccionario (y aplicar a existentes)
+              </label>
+              ${ruleExists ? `<span class="pill pill-warn" style="font-size:10.5px;">Ya existe una regla similar</span>` : ""}
+            </div>
+            <div class="ai-suggest-rule-grid${edits.createRule ? "" : " hidden"}">
+              <div class="ai-suggest-field">
+                <label>Patrón</label>
+                <input type="text" class="inline-input ai-sug-rule-pattern" maxlength="120" value="${esc(edits.rulePattern)}" />
+              </div>
+              <div class="ai-suggest-field">
+                <label>Coincidencia</label>
+                <select class="inline-select ai-sug-rule-match">
+                  <option value="contains" ${edits.ruleMatchType === "contains" ? "selected" : ""}>Contiene</option>
+                  <option value="exact" ${edits.ruleMatchType === "exact" ? "selected" : ""}>Exacta</option>
+                  <option value="regex" ${edits.ruleMatchType === "regex" ? "selected" : ""}>Regex</option>
+                </select>
+              </div>
+              <div class="ai-suggest-field">
+                <label>Titular</label>
+                <select class="inline-select ai-sug-rule-titular">
+                  <option value="all" ${edits.ruleTitularFilter === "all" ? "selected" : ""}>Todos</option>
+                  <option value="Titular" ${edits.ruleTitularFilter === "Titular" ? "selected" : ""}>Titular</option>
+                  <option value="Adicional" ${edits.ruleTitularFilter === "Adicional" ? "selected" : ""}>Adicional</option>
+                </select>
+              </div>
+              <div class="ai-suggest-field">
+                <label>Prioridad</label>
+                <input type="number" class="inline-input ai-sug-rule-priority" min="1" max="100" value="${Number(edits.rulePriority || 40)}" />
+              </div>
+            </div>
+          </div>
+          <div class="ai-suggest-card-actions">
+            <button type="button" class="btn btn-secondary btn-sm ai-sug-discard-btn">Descartar</button>
+            <button type="button" class="btn btn-primary btn-sm ai-sug-approve-btn">Aprobar</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  bodyEl.querySelectorAll(".ai-suggest-card[data-tx-id]").forEach((card) => {
+    const tid = Number(card.dataset.txId);
+    const item = aiSuggestState.items.find((x) => x.transaction_id === tid);
+    const edits = aiSuggestState.editsById.get(tid);
+    if (!item || !edits) return;
+
+    card.querySelector(".ai-suggest-cb")?.addEventListener("change", (e) => {
+      if (e.target.checked) aiSuggestState.selectedIds.add(tid);
+      else aiSuggestState.selectedIds.delete(tid);
+      _updateAiSuggestFooter();
+    });
+    card.querySelector(".ai-sug-type")?.addEventListener("change", (e) => {
+      edits.txType = e.target.value;
+      if (!CATEGORIZABLE_TX_TYPES.has(edits.txType)) {
+        edits.categoryId = "";
+        edits.subcategoryId = "";
+      }
+      if (edits.txType !== "terceros") edits.thirdPartyName = "";
+      _renderAiSuggestBody();
+    });
+    card.querySelector(".ai-sug-cat")?.addEventListener("change", (e) => {
+      edits.categoryId = e.target.value || "";
+      edits.subcategoryId = "";
+      _renderAiSuggestBody();
+    });
+    card.querySelector(".ai-sug-sub")?.addEventListener("change", (e) => {
+      edits.subcategoryId = e.target.value || "";
+    });
+    card.querySelector(".ai-sug-third")?.addEventListener("input", (e) => {
+      edits.thirdPartyName = e.target.value;
+    });
+    card.querySelector(".ai-sug-rule-toggle")?.addEventListener("change", (e) => {
+      edits.createRule = Boolean(e.target.checked);
+      card.querySelector(".ai-suggest-rule-grid")?.classList.toggle("hidden", !edits.createRule);
+    });
+    card.querySelector(".ai-sug-rule-pattern")?.addEventListener("input", (e) => {
+      edits.rulePattern = e.target.value;
+    });
+    card.querySelector(".ai-sug-rule-match")?.addEventListener("change", (e) => {
+      edits.ruleMatchType = e.target.value;
+    });
+    card.querySelector(".ai-sug-rule-titular")?.addEventListener("change", (e) => {
+      edits.ruleTitularFilter = e.target.value;
+    });
+    card.querySelector(".ai-sug-rule-priority")?.addEventListener("input", (e) => {
+      edits.rulePriority = Number(e.target.value) || 40;
+    });
+    card.querySelector(".ai-sug-discard-btn")?.addEventListener("click", () => {
+      aiSuggestState.items = aiSuggestState.items.filter((x) => x.transaction_id !== tid);
+      aiSuggestState.selectedIds.delete(tid);
+      aiSuggestState.editsById.delete(tid);
+      _renderAiSuggestBody();
+    });
+    card.querySelector(".ai-sug-approve-btn")?.addEventListener("click", async () => {
+      await _applySingleAiSuggestion(item, edits);
+    });
+  });
+
+  _updateAiSuggestFooter();
+}
+
+async function _applySingleAiSuggestion(item, edits) {
+  const tid = item.transaction_id;
+  const payload = buildSuggestionPatchPayload(item, edits);
+  try {
+    const res = await api(`/api/transactions/${tid}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const updatedTx = res.transaction;
+    if (updatedTx) {
+      const tr = document.querySelector(`#txTableBody tr[data-id="${tid}"]`);
+      const localTx = (state.transactions || []).find((t) => t.id === tid);
+      if (tr && localTx) {
+        updateTxRowInPlace(tr, localTx, updatedTx);
+      } else {
+        adjustUncategorizedBadge(-1);
+      }
+    }
+    aiSuggestState.items = aiSuggestState.items.filter((x) => x.transaction_id !== tid);
+    aiSuggestState.selectedIds.delete(tid);
+    aiSuggestState.editsById.delete(tid);
+    aiSuggestState.totalUncategorized = Math.max(0, (aiSuggestState.totalUncategorized || 1) - 1);
+    _renderAiSuggestBody();
+
+    const retroMsg = res.retro_updated > 0 ? ` · ${res.retro_updated} adicionales` : "";
+    toast(`Sugerencia aplicada${payload.save_rule ? " + regla guardada" : ""}${retroMsg}`);
+
+    await Promise.all([
+      loadTransactions(),
+      loadDashboard(),
+      payload.save_rule ? loadRules() : Promise.resolve(),
+    ]);
+  } catch (err) {
+    toast(err.message || "Error al aprobar sugerencia", true);
+  }
+}
+
+export function toggleSelectAllAiSuggestions(checked) {
+  if (checked) {
+    aiSuggestState.items.forEach((item) => aiSuggestState.selectedIds.add(item.transaction_id));
+  } else {
+    aiSuggestState.selectedIds.clear();
+  }
+  document.querySelectorAll("#aiSuggestCatBody .ai-suggest-cb").forEach((cb) => {
+    cb.checked = Boolean(checked);
+  });
+  _updateAiSuggestFooter();
+}
+
+export async function approveSelectedAiSuggestions() {
+  const targets = aiSuggestState.items.filter((item) => aiSuggestState.selectedIds.has(item.transaction_id));
+  if (targets.length === 0) return;
+
+  const approveBtn = document.getElementById("aiSuggestCatApproveBtn");
+  if (approveBtn) {
+    approveBtn.disabled = true;
+    approveBtn.textContent = `Aplicando (${targets.length})...`;
+  }
+
+  let applied = 0;
+  let rulesCreated = 0;
+  let failed = 0;
+  const succeededIds = new Set();
+
+  for (const item of targets) {
+    const tid = item.transaction_id;
+    const edits = aiSuggestState.editsById.get(tid) || _initSuggestionEdit(item);
+    const payload = buildSuggestionPatchPayload(item, edits);
+    try {
+      const res = await api(`/api/transactions/${tid}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      applied += 1;
+      if (payload.save_rule) rulesCreated += 1;
+      succeededIds.add(tid);
+      if (res.transaction) {
+        const tr = document.querySelector(`#txTableBody tr[data-id="${tid}"]`);
+        const localTx = (state.transactions || []).find((t) => t.id === tid);
+        if (tr && localTx) updateTxRowInPlace(tr, localTx, res.transaction);
+      }
+    } catch (_) {
+      failed += 1;
+    }
+  }
+
+  aiSuggestState.items = aiSuggestState.items.filter((x) => !succeededIds.has(x.transaction_id));
+  for (const sid of succeededIds) {
+    aiSuggestState.selectedIds.delete(sid);
+    aiSuggestState.editsById.delete(sid);
+  }
+  aiSuggestState.totalUncategorized = Math.max(0, (aiSuggestState.totalUncategorized || 0) - applied);
+
+  if (approveBtn) {
+    approveBtn.textContent = "Aprobar seleccionadas";
+  }
+  _renderAiSuggestBody();
+
+  if (applied > 0) {
+    await Promise.all([
+      loadTransactions(),
+      loadDashboard(),
+      rulesCreated > 0 ? loadRules() : Promise.resolve(),
+    ]);
+  }
+
+  if (failed > 0) {
+    toast(`${applied} aplicada(s), ${failed} con error`, true);
+  } else {
+    toast(`${applied} sugerencia(s) aplicada(s)${rulesCreated > 0 ? ` · ${rulesCreated} regla(s)` : ""}`);
+  }
+}
+
+export function closeAiSuggestCategoriesModal() {
+  closeModal("aiSuggestCatModal");
+}
+
+export async function openAiSuggestCategoriesModal({ forceRefresh = false } = {}) {
+  const bodyEl = document.getElementById("aiSuggestCatBody");
+  const toolbarEl = document.getElementById("aiSuggestCatToolbar");
+  const metaEl = document.getElementById("aiSuggestCatMeta");
+  const regenBtn = document.getElementById("aiSuggestCatRegenBtn");
+
+  openModal("aiSuggestCatModal");
+  aiSuggestState.loading = true;
+  if (regenBtn) regenBtn.disabled = true;
+  toolbarEl?.classList.add("hidden");
+  if (metaEl) metaEl.textContent = "Analizando movimientos sin categorizar...";
+  if (bodyEl) bodyEl.innerHTML = `<div class="ai-suggest-loading">Analizando movimientos sin categorizar...</div>`;
+  _updateAiSuggestFooter();
+
+  const f = state.txFilters || {};
+  const payload = {
+    account_type: f.accountType || "all",
+    limit: 25,
+    force_refresh: Boolean(forceRefresh),
+  };
+  if (f.month && /^\d{4}-(0[1-9]|1[0-2])$/.test(f.month)) {
+    payload.month = f.month;
+  }
+  if (f.creditCardId && f.creditCardId !== "all") {
+    payload.credit_card_id = Number(f.creditCardId);
+  }
+  if (f.bankAccountId && f.bankAccountId !== "all") {
+    payload.bank_account_id = Number(f.bankAccountId);
+  }
+
+  try {
+    let data = await api("/api/ai/suggest-categories", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    // Si el filtro activo no devolvió sugerencias, reintentar sin filtro de mes/cuenta.
+    if ((!data.suggestions || data.suggestions.length === 0) && (payload.month || payload.account_type !== "all" || payload.credit_card_id || payload.bank_account_id)) {
+      data = await api("/api/ai/suggest-categories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ limit: 25, force_refresh: Boolean(forceRefresh) }),
+      });
+    }
+
+    aiSuggestState.items = Array.isArray(data.suggestions) ? data.suggestions : [];
+    aiSuggestState.source = data.source || "fallback";
+    aiSuggestState.cached = Boolean(data.cached);
+    aiSuggestState.totalUncategorized = Number(data.total_uncategorized || aiSuggestState.items.length);
+    aiSuggestState.selectedIds = new Set();
+    aiSuggestState.editsById = new Map();
+
+    for (const item of aiSuggestState.items) {
+      aiSuggestState.editsById.set(item.transaction_id, _initSuggestionEdit(item));
+      if (Number(item.confidence || 0) >= 0.6 && (item.category_id || !CATEGORIZABLE_TX_TYPES.has(item.tx_type))) {
+        aiSuggestState.selectedIds.add(item.transaction_id);
+      }
+    }
+
+    _renderAiSuggestBody();
+  } catch (err) {
+    if (metaEl) metaEl.textContent = "Error al obtener sugerencias";
+    if (bodyEl) bodyEl.innerHTML = `<div class="ai-suggest-error">${esc(err.message || "No se pudieron generar sugerencias")}</div>`;
+  } finally {
+    aiSuggestState.loading = false;
+    if (regenBtn) regenBtn.disabled = false;
+    _updateAiSuggestFooter();
   }
 }
 

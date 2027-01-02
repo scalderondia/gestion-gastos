@@ -20,10 +20,14 @@ from urllib.parse import quote
 from pydantic import BaseModel, ValidationError
 
 from app.analytics import compute_month_pacing, compute_net_worth
+from app.categorizer import validate_regex_pattern
 from app.db import get_db_path
 from app.helpers import _read_workspace
 from app.projections import build_installment_projections, compute_credit_cards_usage
 from app.schemas import (
+    AICategorySuggestionPayloadItem,
+    AICategorySuggestionsPayload,
+    AISuggestedRule,
     DashboardBriefAnomaly,
     DashboardBriefPayload,
     DashboardBriefRealVsNoise,
@@ -976,14 +980,31 @@ def build_dashboard_brief_context(
         bank_account_id=bank_account_id,
     )
 
+    # Presupuesto mensual comprometido (respetando overrides mensuales si existen).
+    categories = conn.execute("SELECT id, name, monthly_budget FROM categories").fetchall()
+    overrides = {
+        int(r["category_id"]): int(r["budget"])
+        for r in conn.execute(
+            "SELECT category_id, budget FROM monthly_category_budgets WHERE month = ?",
+            (target_month,),
+        ).fetchall()
+    }
+    eff_budget_by_cat_id = {
+        int(c["id"]): overrides.get(int(c["id"]), int(c["monthly_budget"] or 0))
+        for c in categories
+    }
+    total_budget = sum(eff_budget_by_cat_id.values())
+
     cur_rows = conn.execute(
         f"""
         SELECT
             t.id,
+            t.purchase_date,
             t.tx_type,
             t.account_type,
             t.titular_adicional,
             t.valor_cuota,
+            t.cuotas_pendientes,
             t.exclude_from_summary,
             t.category_id,
             COALESCE(c.name, 'Sin categorizar') AS category_name
@@ -1010,12 +1031,17 @@ def build_dashboard_brief_context(
                 dedup_payment_target_ids.add(int(rr["target_tx_id"]))
 
     own_spent = 0
+    budgeted_spent = 0
+    unbudgeted_spent = 0
+    one_cuota_spent = 0
+    installments_spent = 0
     third_party_total = 0
     adicional_spent = 0
     titular_spent = 0
     payments_total = 0
     income_total = 0
     tx_count = 0
+    gasto_dates: list[str] = []
     cur_cat_totals: dict[str, int] = defaultdict(int)
 
     for r in cur_rows:
@@ -1036,23 +1062,36 @@ def build_dashboard_brief_context(
         if tx_type == "gasto":
             own_spent += vc
             tx_count += 1
+            cat_id_raw = r["category_id"]
+            cat_budget = eff_budget_by_cat_id.get(int(cat_id_raw), 0) if cat_id_raw is not None else 0
+            if cat_budget > 0:
+                budgeted_spent += vc
+            else:
+                unbudgeted_spent += vc
+            try:
+                cp = int(r["cuotas_pendientes"] or 0)
+            except (TypeError, ValueError):
+                cp = 0
+            if cp > 0:
+                installments_spent += vc
+            else:
+                one_cuota_spent += vc
+            pdate = str(r["purchase_date"] or "").strip()
+            if pdate:
+                gasto_dates.append(pdate)
             if str(r["titular_adicional"] or "") == "Adicional":
                 adicional_spent += vc
             else:
                 titular_spent += vc
             cur_cat_totals[str(r["category_name"])] += vc
 
-    # Presupuesto mensual comprometido (respetando overrides mensuales si existen).
-    categories = conn.execute("SELECT id, name, monthly_budget FROM categories").fetchall()
-    overrides = {
-        int(r["category_id"]): int(r["budget"])
-        for r in conn.execute(
-            "SELECT category_id, budget FROM monthly_category_budgets WHERE month = ?",
-            (target_month,),
-        ).fetchall()
-    }
-    total_budget = sum(overrides.get(int(c["id"]), int(c["monthly_budget"] or 0)) for c in categories)
-    budget_used_pct = round((own_spent / total_budget) * 100, 1) if total_budget > 0 else None
+    budget_used_pct = round((budgeted_spent / total_budget) * 100, 1) if total_budget > 0 else None
+    gasto_dates.sort()
+    cycle_date_range = (
+        {"min_purchase_date": gasto_dates[0], "max_purchase_date": gasto_dates[-1]}
+        if gasto_dates
+        else None
+    )
 
     # Baseline: promedio de los últimos 3 meses disponibles anteriores al mes seleccionado.
     prev_months_rows = conn.execute(
@@ -1149,8 +1188,13 @@ def build_dashboard_brief_context(
             "bank_account_id": bank_account_id,
         },
         "pacing": compute_month_pacing(target_month),
+        "cycle_date_range": cycle_date_range,
         "summary": {
             "own_spent": own_spent,
+            "budgeted_spent": budgeted_spent,
+            "unbudgeted_spent": unbudgeted_spent,
+            "one_cuota_spent": one_cuota_spent,
+            "installments_spent": installments_spent,
             "tx_count": tx_count,
             "income_total": income_total,
             "total_budget": total_budget,
@@ -1179,6 +1223,8 @@ def _build_fallback_dashboard_brief(context: Mapping[str, Any]) -> DashboardBrie
     month = context["month"]
 
     own_spent = int(summary["own_spent"])
+    budgeted_spent = int(summary.get("budgeted_spent", own_spent))
+    unbudgeted_spent = int(summary.get("unbudgeted_spent", 0))
     budget_pct = summary["budget_used_pct"]
     total_budget = int(summary["total_budget"])
     third_party_total = int(summary["third_party_total"])
@@ -1190,7 +1236,10 @@ def _build_fallback_dashboard_brief(context: Mapping[str, Any]) -> DashboardBrie
 
     headline_parts = [f"Gasto propio en {month}: {_fmt_clp(own_spent)}"]
     if budget_pct is not None:
-        headline_parts.append(f"({budget_pct}% del presupuesto)")
+        if unbudgeted_spent > 0:
+            headline_parts.append(f"({budget_pct}% del ppto. en categorías presupuestadas)")
+        else:
+            headline_parts.append(f"({budget_pct}% del presupuesto)")
     if delta_pct is not None:
         sign = "+" if delta_pct > 0 else ""
         headline_parts.append(f"· {sign}{delta_pct}% vs. promedio 3M")
@@ -1212,10 +1261,16 @@ def _build_fallback_dashboard_brief(context: Mapping[str, Any]) -> DashboardBrie
         )
 
     if total_budget > 0 and budget_pct is not None:
-        rem = total_budget - own_spent
+        rem = total_budget - budgeted_spent
         rem_txt = f"quedan {_fmt_clp(rem)}" if rem >= 0 else f"excedido por {_fmt_clp(abs(rem))}"
+        unb_txt = (
+            f" (excluye {_fmt_clp(unbudgeted_spent)} en categorías sin presupuesto)"
+            if unbudgeted_spent > 0
+            else ""
+        )
         findings.append(
-            f"Has comprometido el {budget_pct}% del presupuesto mensual ({_fmt_clp(total_budget)}); {rem_txt}."
+            f"En categorías con presupuesto llevas {_fmt_clp(budgeted_spent)} ({budget_pct}% de "
+            f"{_fmt_clp(total_budget)}); {rem_txt}{unb_txt}."
         )
 
     if top_changes:
@@ -1294,6 +1349,12 @@ def _build_dashboard_brief_prompt(context: Mapping[str, Any]) -> str:
         "Reglas:\n"
         "- Usa únicamente los datos de CONTEXTO_JSON; no inventes montos ni transacciones.\n"
         "- Entrega entre 3 y 4 hallazgos concisos en español.\n"
+        "- Para evaluar cumplimiento de presupuesto usa summary.budgeted_spent y summary.budget_used_pct "
+        "(solo categorías con presupuesto > 0). Nunca compares summary.own_spent completo contra "
+        "summary.total_budget cuando existan gastos sin presupuesto (summary.unbudgeted_spent).\n"
+        "- pacing indica únicamente el avance del mes calendario, NO del billing_cycle (que puede incluir "
+        "compras de meses anteriores y cuotas; revisa cycle_date_range). No afirmes que el total de "
+        "movimientos o gastos del ciclo ocurrió en los días transcurridos del mes calendario.\n"
         "- Conserva los montos exactos de summary para real_vs_noise.\n"
         "- Para cada anomalía de CONTEXTO_JSON, mantén su description/amount/date/reason y mejora su explanation si aporta claridad.\n"
         "- No incluyas texto fuera del JSON.\n\n"
@@ -1392,6 +1453,517 @@ def generate_dashboard_brief(
     }
 
     # Solo cacheamos respuestas exitosas de `agy` para no bloquear una recuperación cuando vuelva a estar disponible.
+    if source == "agy":
+        active_cache.set(cache_key, result)
+
+    return result
+
+
+_NON_CATEGORIZABLE_TX_TYPES = frozenset(
+    {"pago_tarjeta", "pago_anticipado", "ahorro_inversion", "traspaso_propio", "terceros"}
+)
+_RULE_PREFIXES = (
+    "MERPAGO*",
+    "TUU*",
+    "DL*",
+    "PAYU *",
+    "CUOTAS SIN INTERES ",
+    "REDGLOBA*",
+)
+
+
+def _suggest_rule_pattern(description_clean: str | None) -> str:
+    s = re.sub(r"\*+$", "", (description_clean or "")).strip()
+    upper = s.upper()
+    for prefix in _RULE_PREFIXES:
+        if upper.startswith(prefix):
+            s = s[len(prefix) :].strip()
+            break
+    return s[:120]
+
+
+def build_uncategorized_suggestions_context(
+    conn: Any,
+    *,
+    transaction_ids: list[int] | None = None,
+    month: str | None = None,
+    account_type: str = "all",
+    credit_card_id: int | None = None,
+    bank_account_id: int | None = None,
+    limit: int = 25,
+) -> dict[str, Any]:
+    """Construye el contexto compacto para sugerir categorías y reglas en movimientos sin categorizar."""
+    effective_limit = max(1, min(int(limit or 25), 50))
+    clauses = [
+        "t.categorized_by = 'uncategorized'",
+        "COALESCE(t.exclude_from_summary, FALSE) = FALSE",
+    ]
+    params: list[Any] = []
+
+    clean_ids: list[int] = []
+    if transaction_ids:
+        seen_ids: set[int] = set()
+        for raw_id in transaction_ids:
+            tid = int(raw_id)
+            if tid > 0 and tid not in seen_ids:
+                seen_ids.add(tid)
+                clean_ids.append(tid)
+        clean_ids = clean_ids[:50]
+        if clean_ids:
+            ph = ",".join("?" for _ in clean_ids)
+            clauses.append(f"t.id IN ({ph})")
+            params.extend(clean_ids)
+
+    if month:
+        clauses.append("t.billing_cycle = ?")
+        params.append(month)
+    if account_type and account_type != "all":
+        clauses.append("t.account_type = ?")
+        params.append(account_type)
+    if credit_card_id is not None:
+        clauses.append("t.credit_card_id = ?")
+        params.append(credit_card_id)
+    if bank_account_id is not None:
+        clauses.append("t.bank_account_id = ?")
+        params.append(bank_account_id)
+
+    where_sql = " AND ".join(clauses)
+
+    total_row = conn.execute(
+        f"SELECT COUNT(*) AS cnt FROM transactions t WHERE {where_sql}",
+        params,
+    ).fetchone()
+    total_uncategorized = int(total_row["cnt"] or 0) if total_row else 0
+
+    tx_rows = conn.execute(
+        f"""
+        SELECT
+            t.id,
+            t.purchase_date,
+            t.billing_cycle,
+            t.description_clean,
+            t.valor_cuota,
+            t.titular_adicional,
+            t.account_type,
+            t.tx_type
+        FROM transactions t
+        WHERE {where_sql}
+        ORDER BY t.purchase_date DESC, t.id DESC
+        LIMIT ?
+        """,
+        [*params, effective_limit],
+    ).fetchall()
+
+    transactions = [
+        {
+            "id": int(r["id"]),
+            "purchase_date": str(r["purchase_date"]),
+            "billing_cycle": str(r["billing_cycle"] or ""),
+            "description_clean": str(r["description_clean"] or ""),
+            "valor_cuota": int(r["valor_cuota"] or 0),
+            "titular_adicional": str(r["titular_adicional"] or "Titular"),
+            "account_type": str(r["account_type"] or "credit_cmr"),
+            "tx_type": str(r["tx_type"] or "gasto"),
+        }
+        for r in tx_rows
+    ]
+
+    cat_rows = conn.execute("SELECT id, name FROM categories ORDER BY id ASC").fetchall()
+    sub_rows = conn.execute(
+        "SELECT id, category_id, name FROM subcategories ORDER BY category_id ASC, id ASC"
+    ).fetchall()
+
+    subs_by_cat: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    sub_map: dict[int, dict[str, Any]] = {}
+    for sr in sub_rows:
+        sid = int(sr["id"])
+        cid = int(sr["category_id"])
+        s_info = {"id": sid, "category_id": cid, "name": str(sr["name"])}
+        subs_by_cat[cid].append({"id": sid, "name": str(sr["name"])})
+        sub_map[sid] = s_info
+
+    categories = []
+    cat_map: dict[int, str] = {}
+    for cr in cat_rows:
+        cid = int(cr["id"])
+        cname = str(cr["name"])
+        cat_map[cid] = cname
+        categories.append(
+            {
+                "id": cid,
+                "name": cname,
+                "subcategories": subs_by_cat.get(cid, []),
+            }
+        )
+
+    rule_rows = conn.execute(
+        """
+        SELECT pattern, match_type, titular_filter, tx_type, category_id, subcategory_id, priority
+        FROM rules
+        ORDER BY priority ASC, id ASC
+        """
+    ).fetchall()
+
+    existing_rules = [
+        {
+            "pattern": str(rr["pattern"] or ""),
+            "match_type": str(rr["match_type"] or "contains"),
+            "titular_filter": str(rr["titular_filter"] or "all"),
+            "tx_type": str(rr["tx_type"] or "gasto"),
+            "category_id": int(rr["category_id"]) if rr["category_id"] is not None else None,
+            "subcategory_id": int(rr["subcategory_id"]) if rr["subcategory_id"] is not None else None,
+            "priority": int(rr["priority"] or 40),
+        }
+        for rr in rule_rows
+    ]
+    existing_rule_keys = {
+        (r["pattern"].strip().upper(), r["titular_filter"])
+        for r in existing_rules
+        if r["pattern"].strip()
+    }
+
+    hist_rows = conn.execute(
+        """
+        SELECT
+            t.description_clean,
+            t.tx_type,
+            t.category_id,
+            t.subcategory_id,
+            t.third_party_name
+        FROM transactions t
+        WHERE COALESCE(t.categorized_by, '') NOT IN ('uncategorized', 'split_parent')
+          AND COALESCE(t.exclude_from_summary, FALSE) = FALSE
+        ORDER BY t.purchase_date DESC, t.id DESC
+        LIMIT 250
+        """
+    ).fetchall()
+
+    recent_examples: list[dict[str, Any]] = []
+    seen_merchants: set[str] = set()
+    for hr in hist_rows:
+        desc = str(hr["description_clean"] or "").strip()
+        norm = _normalize_merchant_name(desc)
+        if not norm or norm in seen_merchants:
+            continue
+        seen_merchants.add(norm)
+        recent_examples.append(
+            {
+                "description_clean": desc,
+                "tx_type": str(hr["tx_type"] or "gasto"),
+                "category_id": int(hr["category_id"]) if hr["category_id"] is not None else None,
+                "subcategory_id": int(hr["subcategory_id"]) if hr["subcategory_id"] is not None else None,
+                "third_party_name": str(hr["third_party_name"]).strip() if hr["third_party_name"] else None,
+            }
+        )
+        if len(recent_examples) >= 60:
+            break
+
+    return {
+        "filters": {
+            "transaction_ids": sorted(clean_ids) if clean_ids else None,
+            "month": month,
+            "account_type": account_type or "all",
+            "credit_card_id": credit_card_id,
+            "bank_account_id": bank_account_id,
+            "limit": effective_limit,
+        },
+        "total_uncategorized": total_uncategorized,
+        "transactions": transactions,
+        "categories": categories,
+        "cat_map": cat_map,
+        "sub_map": sub_map,
+        "existing_rules": existing_rules[:80],
+        "existing_rule_keys": existing_rule_keys,
+        "recent_examples": recent_examples,
+    }
+
+
+def _build_suggest_categories_prompt(context: Mapping[str, Any]) -> str:
+    prompt_context = {
+        "transactions": context["transactions"],
+        "categories": context["categories"],
+        "existing_rules": context["existing_rules"],
+        "recent_examples": context["recent_examples"][:40],
+    }
+    context_json = _canonical_json(prompt_context)
+    return (
+        "Eres un asistente financiero personal de solo lectura encargado de clasificar movimientos sin categoría.\n"
+        "Responde EXCLUSIVAMENTE con un JSON válido que cumpla exactamente este esquema:\n"
+        "{\n"
+        '  "suggestions": [\n'
+        "    {\n"
+        '      "transaction_id": 0,\n'
+        '      "tx_type": "gasto | terceros | pago_tarjeta | pago_anticipado | ingreso | transferencia | ahorro_inversion | traspaso_propio",\n'
+        '      "category_id": 1,\n'
+        '      "subcategory_id": null,\n'
+        '      "third_party_name": null,\n'
+        '      "confidence": 0.85,\n'
+        '      "reason": "Motivo breve en español",\n'
+        '      "suggested_rule": {\n'
+        '        "pattern": "PATRON",\n'
+        '        "match_type": "contains",\n'
+        '        "titular_filter": "all",\n'
+        '        "priority": 40,\n'
+        '        "already_exists": false\n'
+        "      }\n"
+        "    }\n"
+        "  ]\n"
+        "}\n"
+        "Reglas:\n"
+        "- Propón exactamente una entrada por cada transaction_id de CONTEXTO_JSON.transactions.\n"
+        "- Usa únicamente category_id y subcategory_id existentes en CONTEXTO_JSON.categories.\n"
+        "- Verifica que subcategory_id pertenezca a category_id; si no hay subcategoría clara, usa null.\n"
+        "- Para pago_tarjeta, pago_anticipado, ahorro_inversion, traspaso_propio o terceros, deja category_id y subcategory_id en null.\n"
+        "- Usa third_party_name solo cuando tx_type sea 'terceros'.\n"
+        "- Revisa existing_rules para evitar duplicar patrones existentes; marca already_exists=true si coincide.\n"
+        "- No incluyas texto fuera del JSON.\n\n"
+        f"CONTEXTO_JSON:\n{context_json}"
+    )
+
+
+def _sanitize_category_suggestions(
+    parsed: AICategorySuggestionsPayload,
+    context: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    tx_by_id = {int(t["id"]): t for t in context["transactions"]}
+    cat_map: dict[int, str] = context["cat_map"]
+    sub_map: dict[int, dict[str, Any]] = context["sub_map"]
+    existing_rule_keys: set[tuple[str, str]] = context["existing_rule_keys"]
+
+    sanitized: list[dict[str, Any]] = []
+    seen_tx_ids: set[int] = set()
+
+    for item in parsed.suggestions or []:
+        tid = int(item.transaction_id)
+        if tid not in tx_by_id or tid in seen_tx_ids:
+            continue
+        seen_tx_ids.add(tid)
+        tx = tx_by_id[tid]
+
+        tx_type = item.tx_type
+        category_id = int(item.category_id) if item.category_id is not None else None
+        subcategory_id = int(item.subcategory_id) if item.subcategory_id is not None else None
+        third_party_name = (item.third_party_name or "").strip() or None
+
+        if tx_type in _NON_CATEGORIZABLE_TX_TYPES:
+            category_id = None
+            subcategory_id = None
+        else:
+            if category_id is not None and category_id not in cat_map:
+                category_id = None
+            if subcategory_id is not None:
+                sub_info = sub_map.get(subcategory_id)
+                if sub_info is None or (category_id is not None and sub_info["category_id"] != category_id):
+                    subcategory_id = None
+                elif category_id is None:
+                    category_id = sub_info["category_id"]
+
+        if tx_type != "terceros":
+            third_party_name = None
+
+        confidence = max(0.0, min(1.0, round(float(item.confidence), 2)))
+        reason = (item.reason or "").strip()
+
+        suggested_rule_out: dict[str, Any] | None = None
+        if item.suggested_rule is not None:
+            pattern = (item.suggested_rule.pattern or "").strip()[:120]
+            if pattern:
+                match_type = item.suggested_rule.match_type
+                if match_type == "regex":
+                    try:
+                        validate_regex_pattern(pattern)
+                    except ValueError:
+                        match_type = "contains"
+                titular_filter = item.suggested_rule.titular_filter
+                priority = max(1, min(100, int(item.suggested_rule.priority or 40)))
+                already_exists = (pattern.upper(), titular_filter) in existing_rule_keys
+                suggested_rule_out = {
+                    "pattern": pattern,
+                    "match_type": match_type,
+                    "titular_filter": titular_filter,
+                    "priority": priority,
+                    "already_exists": already_exists,
+                }
+
+        sanitized.append(
+            {
+                "transaction_id": tid,
+                "tx_type": tx_type,
+                "category_id": category_id,
+                "subcategory_id": subcategory_id,
+                "third_party_name": third_party_name,
+                "confidence": confidence,
+                "reason": reason,
+                "suggested_rule": suggested_rule_out,
+                "purchase_date": tx["purchase_date"],
+                "description_clean": tx["description_clean"],
+                "valor_cuota": tx["valor_cuota"],
+                "titular_adicional": tx["titular_adicional"],
+                "account_type": tx["account_type"],
+                "category_name": cat_map.get(category_id) if category_id is not None else None,
+                "subcategory_name": sub_map[subcategory_id]["name"] if subcategory_id is not None else None,
+            }
+        )
+
+    return sanitized
+
+
+def _build_fallback_category_suggestions(context: Mapping[str, Any]) -> AICategorySuggestionsPayload:
+    examples = context["recent_examples"]
+    existing_rule_keys: set[tuple[str, str]] = context["existing_rule_keys"]
+    items: list[AICategorySuggestionPayloadItem] = []
+
+    for tx in context["transactions"]:
+        desc = tx["description_clean"]
+        norm_desc = _normalize_merchant_name(desc)
+        best_match: dict[str, Any] | None = None
+        best_score = 0.0
+
+        if norm_desc:
+            for ex in examples:
+                ex_norm = _normalize_merchant_name(ex["description_clean"])
+                if not ex_norm:
+                    continue
+                if norm_desc == ex_norm:
+                    best_match = ex
+                    best_score = 1.0
+                    break
+                if (len(norm_desc) >= 5 and norm_desc in ex_norm) or (len(ex_norm) >= 5 and ex_norm in norm_desc):
+                    if best_score < 0.85:
+                        best_match = ex
+                        best_score = 0.85
+                else:
+                    ratio = SequenceMatcher(None, norm_desc, ex_norm).ratio()
+                    if ratio >= 0.72 and ratio > best_score:
+                        best_match = ex
+                        best_score = ratio
+
+        pattern = _suggest_rule_pattern(desc)
+        suggested_rule = (
+            AISuggestedRule(
+                pattern=pattern,
+                match_type="contains",
+                titular_filter="all",
+                priority=40,
+                already_exists=(pattern.upper(), "all") in existing_rule_keys,
+            )
+            if pattern
+            else None
+        )
+
+        if best_match is not None:
+            conf = 0.78 if best_score >= 0.99 else 0.62 if best_score >= 0.8 else 0.5
+            items.append(
+                AICategorySuggestionPayloadItem(
+                    transaction_id=tx["id"],
+                    tx_type=best_match["tx_type"],
+                    category_id=best_match["category_id"],
+                    subcategory_id=best_match["subcategory_id"],
+                    third_party_name=best_match["third_party_name"],
+                    confidence=conf,
+                    reason=f"Coincidencia con historial previo ('{best_match['description_clean']}').",
+                    suggested_rule=suggested_rule,
+                )
+            )
+        else:
+            items.append(
+                AICategorySuggestionPayloadItem(
+                    transaction_id=tx["id"],
+                    tx_type="gasto",
+                    category_id=None,
+                    subcategory_id=None,
+                    third_party_name=None,
+                    confidence=0.2,
+                    reason="Sin coincidencias en historial previo (fallback local sin agy).",
+                    suggested_rule=suggested_rule,
+                )
+            )
+
+    return AICategorySuggestionsPayload(suggestions=items)
+
+
+def suggest_categories_for_uncategorized(
+    conn: Any,
+    *,
+    transaction_ids: list[int] | None = None,
+    month: str | None = None,
+    account_type: str = "all",
+    credit_card_id: int | None = None,
+    bank_account_id: int | None = None,
+    limit: int = 25,
+    user_id: str | None = None,
+    force_refresh: bool = False,
+    cache: AICache | None = None,
+    timeout_seconds: int | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Sugiere categorías y reglas para movimientos sin categorizar usando `agy` (solo lectura)."""
+    cfg = get_agy_config()
+    effective_model = model if model is not None else cfg["model"]
+    active_cache = cache or _ai_cache
+
+    context = build_uncategorized_suggestions_context(
+        conn,
+        transaction_ids=transaction_ids,
+        month=month,
+        account_type=account_type,
+        credit_card_id=credit_card_id,
+        bank_account_id=bank_account_id,
+        limit=limit,
+    )
+    fingerprint = compute_data_fingerprint(conn, user_id=user_id)
+    fp_hash = fingerprint["hash"]
+    generated_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+    if not context["transactions"]:
+        return {
+            "suggestions": [],
+            "total_uncategorized": context["total_uncategorized"],
+            "cached": False,
+            "generated_at": generated_at,
+            "source": "fallback",
+            "fingerprint": fp_hash,
+        }
+
+    cache_key = build_cache_key(
+        section="suggest_categories",
+        filters=context["filters"],
+        data_fingerprint=fingerprint,
+        user_id=user_id,
+        model=effective_model,
+    )
+
+    if not force_refresh:
+        hit, cached_entry = active_cache.get(cache_key)
+        if hit and isinstance(cached_entry, dict):
+            return {
+                **cached_entry,
+                "cached": True,
+            }
+
+    prompt = _build_suggest_categories_prompt(context)
+    try:
+        parsed = run_agy_structured(
+            prompt,
+            AICategorySuggestionsPayload,
+            timeout_seconds=timeout_seconds,
+            model=effective_model,
+        )
+        source: Literal["agy", "fallback"] = "agy"
+    except (AgyUnavailableError, AgyOutputParseError):
+        parsed = _build_fallback_category_suggestions(context)
+        source = "fallback"
+
+    suggestions = _sanitize_category_suggestions(parsed, context)
+    result = {
+        "suggestions": suggestions,
+        "total_uncategorized": context["total_uncategorized"],
+        "cached": False,
+        "generated_at": generated_at,
+        "source": source,
+        "fingerprint": fp_hash,
+    }
+
     if source == "agy":
         active_cache.set(cache_key, result)
 

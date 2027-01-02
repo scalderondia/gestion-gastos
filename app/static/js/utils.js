@@ -10,6 +10,25 @@ export const CURRENCY_CONFIGS = {
   ARS: { symbol: "AR$", locale: "es-AR", decimals: 2 },
 };
 
+export function getCurrencyConfig(currencyCode) {
+  const code = String(currencyCode || state.workspace?.default_currency || "CLP").toUpperCase();
+  const cfg = CURRENCY_CONFIGS[code] || CURRENCY_CONFIGS.CLP;
+  return { code: CURRENCY_CONFIGS[code] ? code : "CLP", ...cfg };
+}
+
+export function getCurrencyInputConfig(currencyCode) {
+  const cfg = getCurrencyConfig(currencyCode);
+  const isZeroDecimal = cfg.decimals === 0;
+  return {
+    code: cfg.code,
+    symbol: cfg.symbol,
+    decimals: cfg.decimals,
+    budgetStep: isZeroDecimal ? 5000 : 1,
+    limitStep: isZeroDecimal ? 10000 : 1,
+    chartFloor: isZeroDecimal ? 100000 : 100,
+  };
+}
+
 export function fmtCurrency(val, currencyCode) {
   const code = String(currencyCode || state.workspace?.default_currency || "CLP").toUpperCase();
   const cfg = CURRENCY_CONFIGS[code] || CURRENCY_CONFIGS.CLP;
@@ -185,7 +204,9 @@ export async function api(url, options = {}) {
       const data = await res.json();
       detail = data.detail || detail;
     } catch (_) {}
-    throw new Error(detail);
+    const err = new Error(detail);
+    err.status = res.status;
+    throw err;
   }
   if (options._blob) return res;
   return res.json();
@@ -220,13 +241,14 @@ export function hideTooltip() {
 
 /* ---------------- Categories & Dropdown Helpers ---------------- */
 
-export function fmtShortCLP(val) {
+export function fmtShortCLP(val, currencyCode) {
+  const cfg = getCurrencyConfig(currencyCode);
   const n = Math.round(Number(val) || 0);
   const abs = Math.abs(n);
   const sign = n < 0 ? "-" : "";
-  if (abs >= 1000000) return `${sign}$${(abs / 1000000).toFixed(1)}M`;
-  if (abs >= 1000) return `${sign}$${Math.round(abs / 1000)}k`;
-  return `${sign}$${abs}`;
+  if (abs >= 1000000) return `${sign}${cfg.symbol}${(abs / 1000000).toFixed(1)}M`;
+  if (abs >= 1000) return `${sign}${cfg.symbol}${Math.round(abs / 1000)}k`;
+  return `${sign}${cfg.symbol}${abs}`;
 }
 
 export function suggestPattern(descClean) {

@@ -20,9 +20,21 @@ WEBHOOK_PROCESSING_TIMEOUT_MINUTES = 5
 ENTITLED_STATUSES = frozenset({"active", "trialing"})
 
 PLAN_CATALOG_META = (
-    ("pro_monthly", "Pro Mensual", "month", "STRIPE_PRICE_PRO_MONTHLY"),
-    ("pro_yearly", "Pro Anual", "year", "STRIPE_PRICE_PRO_YEARLY"),
+    ("pro_monthly", "Pro Mensual", "month", "STRIPE_PRICE_PRO_MONTHLY", "STRIPE_PRICE_PRO_MONTHLY_AMOUNT", 4990),
+    ("pro_yearly", "Pro Anual", "year", "STRIPE_PRICE_PRO_YEARLY", "STRIPE_PRICE_PRO_YEARLY_AMOUNT", 49900),
 )
+
+FREE_ACCOUNT_LIMITS = {
+    "credit_cards": 1,
+    "bank_accounts": 1,
+}
+
+PLAN_ENTITLEMENTS: list[dict[str, Any]] = [
+    {"key": "credit_cards", "label": "Tarjetas de crédito activas", "free": "1 tarjeta", "pro": "Ilimitadas"},
+    {"key": "bank_accounts", "label": "Cuentas bancarias activas", "free": "1 cuenta", "pro": "Ilimitadas"},
+    {"key": "ai_brief", "label": "Briefing Ejecutivo IA y Consultas IA", "free": False, "pro": True},
+    {"key": "what_if_simulator", "label": "Simulador What-If (cuotas y prepagos)", "free": False, "pro": True},
+]
 
 
 def _env_flag(name: str, default: str = "0") -> bool:
@@ -61,28 +73,108 @@ def get_trial_days() -> int:
 
 
 def get_price_id(plan_code: str) -> str:
-    for code, _name, _interval, env_var in PLAN_CATALOG_META:
+    for code, _name, _interval, env_var, _amt_env, _amt_default in PLAN_CATALOG_META:
         if code == plan_code:
             return os.environ.get(env_var, "").strip()
     return ""
 
 
+def get_billing_currency() -> str:
+    return (os.environ.get("STRIPE_BILLING_CURRENCY", "CLP").strip() or "CLP").upper()
+
+
+def _get_plan_amount(amt_env: str, default_amount: int) -> int:
+    raw = os.environ.get(amt_env, "").strip()
+    if not raw:
+        return default_amount
+    try:
+        val = int(raw)
+        return val if val >= 0 else default_amount
+    except ValueError:
+        return default_amount
+
+
+def _format_display_price(amount: int | None, currency: str, interval: str) -> str | None:
+    if amount is None:
+        return None
+    suffix = "/año" if interval == "year" else "/mes"
+    if currency == "CLP":
+        formatted = f"${amount:,}".replace(",", ".")
+        return f"{formatted} {currency}{suffix}"
+    return f"{currency} {amount:,}{suffix}"
+
+
 def get_plan_catalog() -> list[dict[str, Any]]:
-    return [
-        {
-            "code": code,
-            "name": name,
-            "interval": interval,
-            "configured": bool(os.environ.get(env_var, "").strip()),
+    currency = get_billing_currency()
+    amounts_by_code = {
+        code: _get_plan_amount(amt_env, default_amt)
+        for code, _name, _interval, _env_var, amt_env, default_amt in PLAN_CATALOG_META
+    }
+    monthly_amt = amounts_by_code.get("pro_monthly", 0)
+    catalog: list[dict[str, Any]] = []
+    for code, name, interval, env_var, _amt_env, _default_amt in PLAN_CATALOG_META:
+        amount = amounts_by_code[code]
+        savings_pct: int | None = None
+        if code == "pro_yearly" and monthly_amt > 0 and amount > 0:
+            annualized = monthly_amt * 12
+            if amount < annualized:
+                savings_pct = round((1 - (amount / annualized)) * 100)
+        catalog.append(
+            {
+                "code": code,
+                "name": name,
+                "interval": interval,
+                "configured": bool(os.environ.get(env_var, "").strip()),
+                "amount": amount,
+                "currency": currency,
+                "display_price": _format_display_price(amount, currency, interval),
+                "savings_pct": savings_pct,
+            }
+        )
+    return catalog
+
+
+def get_user_entitlements(is_pro: bool) -> dict[str, Any]:
+    if is_pro:
+        return {
+            "max_credit_cards": None,
+            "max_bank_accounts": None,
+            "ai_brief": True,
+            "what_if_simulator": True,
         }
-        for code, name, interval, env_var in PLAN_CATALOG_META
-    ]
+    return {
+        "max_credit_cards": FREE_ACCOUNT_LIMITS["credit_cards"],
+        "max_bank_accounts": FREE_ACCOUNT_LIMITS["bank_accounts"],
+        "ai_brief": False,
+        "what_if_simulator": False,
+    }
+
+
+def enforce_free_account_limit(conn: sqlite3.Connection, user_id: str | None, resource: str) -> None:
+    """Enforce Free-tier active account/card limits (no-op when billing is disabled)."""
+    if not is_billing_enabled() or not user_id:
+        return
+    if resource not in FREE_ACCOUNT_LIMITS:
+        return
+    if is_pro_user(conn, user_id):
+        return
+    limit = FREE_ACCOUNT_LIMITS[resource]
+    if resource == "credit_cards":
+        table = "credit_cards"
+        msg = f"El plan Gratuito permite hasta {limit} tarjeta de crédito activa. Mejora a Pro para tarjetas ilimitadas."
+    else:
+        table = "bank_accounts"
+        msg = f"El plan Gratuito permite hasta {limit} cuenta bancaria activa. Mejora a Pro para cuentas ilimitadas."
+    row = conn.execute(f"SELECT COUNT(*) AS cnt FROM {table} WHERE is_active = TRUE").fetchone()
+    count = int(row["cnt"] if row else 0)
+    if count >= limit:
+        raise HTTPException(status_code=402, detail=msg)
 
 
 def resolve_plan_code(price_id: str | None) -> str:
     if not price_id:
         return "unknown"
-    for code, _name, _interval, env_var in PLAN_CATALOG_META:
+    for code, _name, _interval, env_var, _amt_env, _amt_default in PLAN_CATALOG_META:
         configured = os.environ.get(env_var, "").strip()
         if configured and configured == price_id:
             return code
@@ -235,6 +327,7 @@ def get_user_billing_status(conn: sqlite3.Connection, user_id: str) -> dict[str,
         "is_pro": is_pro,
         "can_manage_billing": can_manage,
         "subscription": sub_out,
+        "entitlements": get_user_entitlements(is_pro),
     }
 
 

@@ -1741,6 +1741,23 @@ select.input {
   flex-wrap: wrap;
 }
 
+.cat-color-input {
+  width: 28px;
+  height: 28px;
+  padding: 1px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--input-bg);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cat-name-input {
+  font-weight: 600;
+  min-width: 140px;
+  max-width: 260px;
+}
+
 .cat-item-budget {
   display: flex;
   align-items: center;
@@ -4420,4 +4437,416 @@ select.input {
 
 [data-theme="dark"] .ai-brief-explanation {
   background: var(--input-bg);
+}
+
+/* AI Suggest Categories Modal */
+.ai-suggest-meta {
+  font-size: 12px;
+  color: var(--muted, #64748b);
+  margin-top: 2px;
+}
+
+.ai-suggest-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-suggest-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--surface-alt, #f8fafc);
+  border: 1px solid var(--border, #e2e8f0);
+}
+
+.ai-suggest-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ai-suggest-card {
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+  padding: 12px;
+  background: var(--card-bg, #ffffff);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-suggest-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ai-suggest-card-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ai-suggest-desc {
+  font-weight: 700;
+  font-size: 13.5px;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.ai-suggest-submeta {
+  font-size: 11.5px;
+  color: var(--muted, #64748b);
+  margin-top: 2px;
+}
+
+.ai-suggest-amount-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ai-suggest-amount {
+  font-weight: 700;
+  font-size: 13.5px;
+}
+
+.ai-suggest-conf {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.ai-suggest-conf.is-high {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.ai-suggest-conf.is-mid {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.ai-suggest-conf.is-low {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.ai-suggest-reason {
+  font-size: 12px;
+  color: var(--muted, #475569);
+  background: var(--surface-alt, #f8fafc);
+  border-radius: 8px;
+  padding: 6px 9px;
+}
+
+.ai-suggest-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ai-suggest-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ai-suggest-field label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted, #64748b);
+}
+
+.ai-suggest-rule-box {
+  border-top: 1px dashed var(--border, #e2e8f0);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-suggest-rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-suggest-rule-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ai-suggest-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ai-suggest-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ai-suggest-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-suggest-empty,
+.ai-suggest-error,
+.ai-suggest-loading {
+  text-align: center;
+  padding: 20px 12px;
+  font-size: 13px;
+  color: var(--muted, #64748b);
+}
+
+.ai-suggest-error {
+  color: #be123c;
+  background: #fff1f2;
+  border-radius: 10px;
+}
+
+@media (max-width: 720px) {
+  .ai-suggest-grid {
+    grid-template-columns: 1fr;
+  }
+  .ai-suggest-rule-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ai-suggest-card-top {
+    flex-direction: column;
+  }
+  .ai-suggest-amount-wrap {
+    flex-direction: row;
+    align-items: center;
+  }
+  .ai-suggest-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .ai-suggest-footer-actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}
+
+[data-theme="dark"] .ai-suggest-card {
+  background: var(--card-bg);
+  border-color: var(--border);
+}
+
+[data-theme="dark"] .ai-suggest-toolbar,
+[data-theme="dark"] .ai-suggest-reason {
+  background: var(--input-bg);
+  border-color: var(--border);
+}
+
+[data-theme="dark"] .ai-suggest-conf.is-high {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+[data-theme="dark"] .ai-suggest-conf.is-mid {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+
+[data-theme="dark"] .ai-suggest-conf.is-low {
+  background: rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .ai-suggest-error {
+  background: rgba(225, 29, 72, 0.16);
+  color: #fda4af;
+}
+
+/* --- Issue #121: Upload Modal, Billing Plans, Sortable Headers, A11y --- */
+.empty-hero-actions {
+  margin: 12px 0 14px;
+  display: flex;
+  justify-content: center;
+}
+
+.upload-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.upload-modal-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.dropzone.is-uploading {
+  opacity: 0.72;
+  pointer-events: none;
+  border-style: solid;
+}
+
+.upload-progress {
+  margin-top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--primary, #2563eb);
+}
+
+.upload-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid rgba(37, 99, 235, 0.25);
+  border-top-color: var(--primary, #2563eb);
+  border-radius: 50%;
+  animation: upload-spin 0.75s linear infinite;
+}
+
+@keyframes upload-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.upload-result-actions {
+  margin-top: 10px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.billing-plans-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  width: 100%;
+}
+
+.billing-plan-card {
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--surface, #fff);
+}
+
+.billing-plan-card.is-featured {
+  border-color: var(--primary, #2563eb);
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.15);
+}
+
+.billing-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.billing-plan-price {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text, #0f172a);
+}
+
+.billing-compare-wrap {
+  margin-top: 12px;
+  overflow-x: auto;
+}
+
+.billing-compare-table .billing-pro-col {
+  color: #059669;
+  font-weight: 700;
+}
+
+.th-sort-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.th-sort-btn:hover,
+.th-sort-btn.is-active {
+  color: var(--primary, #2563eb);
+}
+
+.th-sort-btn:focus-visible {
+  outline: 2px solid var(--primary, #2563eb);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.th-sort-icon {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.th-sort-btn.is-active .th-sort-icon {
+  opacity: 1;
+}
+
+#toggleDashFiltersBtn.has-active-filters {
+  border-color: var(--primary, #2563eb);
+  color: var(--primary, #2563eb);
+  font-weight: 600;
+}
+
+.top-item.clickable {
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.top-item.clickable:hover {
+  background: var(--surface-hover, rgba(37, 99, 235, 0.05));
+}
+
+.budget-row[role="button"]:focus-visible,
+.total-cat-row[role="button"]:focus-visible,
+.income-drill-row[role="button"]:focus-visible,
+.avg-cat-row[role="button"]:focus-visible,
+tr.matrix-cat-row[role="button"]:focus-visible,
+.tp-summary-row[role="button"]:focus-visible,
+.top-item.clickable[role="button"]:focus-visible {
+  outline: 2px solid var(--primary, #2563eb);
+  outline-offset: 2px;
+}
+
+.btn-go-billing {
+  margin-left: 8px;
 }

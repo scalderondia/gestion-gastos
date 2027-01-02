@@ -42,7 +42,7 @@
           </button>
           <button type="button" class="nav-tab" id="tab-btn-projections" role="tab" data-tab="projections" aria-controls="tab-projections" aria-selected="false" tabindex="-1">Proyección Gastos</button>
           <button type="button" class="nav-tab" id="tab-btn-rules" role="tab" data-tab="rules" aria-controls="tab-rules" aria-selected="false" tabindex="-1">Diccionario</button>
-          <button type="button" class="nav-tab" id="tab-btn-settings" role="tab" data-tab="settings" aria-controls="tab-settings" aria-selected="false" tabindex="-1">Subir PDF &amp; Categorías</button>
+          <button type="button" class="nav-tab" id="tab-btn-settings" role="tab" data-tab="settings" aria-controls="tab-settings" aria-selected="false" tabindex="-1">Configuración</button>
         </nav>
 
         <div class="topbar-actions">
@@ -111,6 +111,9 @@
             Arrastra aquí tu cartola de <strong>Banco Falabella</strong>, <strong>Banco de Chile</strong>,
             <strong>Santander</strong> o <strong>BCI</strong> (Crédito o Débito).
           </p>
+          <div class="empty-hero-actions">
+            <button type="button" class="btn btn-primary" id="dashEmptyUploadBtn">+ Subir cartola (PDF / CSV)</button>
+          </div>
           <div class="dropzone" id="dashDropzone">
             <input type="file" id="dashFileInput" accept=".pdf,.csv" hidden />
             <p class="dropzone-title">Haz clic o arrastra tu PDF o CSV aquí</p>
@@ -451,6 +454,7 @@
             </label>
           </div>
           <div class="filter-group tx-toolbar-actions">
+            <button type="button" class="btn btn-primary hidden" id="aiSuggestCatBtn">✨ Sugerir categorías <span id="aiSuggestCatCount" class="badge">0</span></button>
             <button class="btn btn-secondary" id="openReconcileBtn">⇄ Conciliar <span id="reconcilePendingBadge" class="badge hidden">0</span></button>
             <button class="btn btn-secondary" id="openManualTxBtn">+ Gasto manual</button>
             <button class="btn btn-secondary" id="exportCsvBtn" title="Descargar movimientos filtrados en CSV compatible con Excel">Exportar CSV</button>
@@ -495,6 +499,7 @@
                 <option value="true">Ignorar</option>
                 <option value="false">Incluir</option>
               </select>
+              <button type="button" class="btn btn-secondary btn-sm hidden" id="txBulkReconcileBtn">⇄ Conciliar par</button>
               <button type="button" class="btn btn-primary btn-sm" id="txBulkApplyBtn">Aplicar</button>
               <button type="button" class="btn btn-danger btn-sm" id="txBulkDeleteBtn">Eliminar</button>
             </div>
@@ -504,7 +509,7 @@
               <thead>
                 <tr>
                   <th class="col-select"><input type="checkbox" id="txSelectAll" aria-label="Seleccionar todos" /></th>
-                  <th>Fecha</th>
+                  <th aria-sort="descending"><button type="button" class="th-sort-btn is-active" data-sort-by="purchase_date">Fecha <span class="th-sort-icon" aria-hidden="true">↓</span></button></th>
                   <th>Cuenta</th>
                   <th>Descripción</th>
                   <th>Tarjeta</th>
@@ -512,8 +517,8 @@
                   <th>Categoría</th>
                   <th>Subcategoría</th>
                   <th class="num">Cuotas</th>
-                  <th class="num">Valor Cuota</th>
-                  <th class="num">Monto Total</th>
+                  <th class="num" aria-sort="none"><button type="button" class="th-sort-btn" data-sort-by="valor_cuota">Valor Cuota <span class="th-sort-icon" aria-hidden="true">↕</span></button></th>
+                  <th class="num" aria-sort="none"><button type="button" class="th-sort-btn" data-sort-by="monto">Monto Total <span class="th-sort-icon" aria-hidden="true">↕</span></button></th>
                   <th class="num">Saldo</th>
                   <th>Acciones</th>
                 </tr>
@@ -780,7 +785,10 @@
               <p class="card-sub">Cada vez que subas un PDF, estas palabras clave categorizan tus gastos automáticamente
               </p>
             </div>
-            <button class="btn btn-secondary" id="applyRulesBtn">Aplicar a sin categorizar</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-secondary" id="applyRulesBtn">Aplicar a sin categorizar</button>
+              <button class="btn btn-secondary" id="reapplyAllRulesBtn">Re-aplicar reglas (incl. automáticas)</button>
+            </div>
           </div>
           <form id="newRuleForm" class="rule-form">
             <input type="text" id="rulePattern" class="input"
@@ -805,7 +813,16 @@
             <input type="text" id="ruleThirdParty" class="input hidden" placeholder="Persona (ej. Familiar, Amigo)" />
             <input type="number" id="ruleMinAmount" class="input input-md" min="0" placeholder="Mín $ (opc.)" title="Monto mínimo opcional" />
             <input type="number" id="ruleMaxAmount" class="input input-md" min="0" placeholder="Máx $ (opc.)" title="Monto máximo opcional" />
+            <select id="ruleTitular" class="input input-sm" title="Filtro por tarjeta">
+              <option value="all">Todas</option>
+              <option value="Titular">Titular</option>
+              <option value="Adicional">Adicional</option>
+            </select>
             <input type="number" id="rulePriority" class="input input-sm" value="30" title="Prioridad (mayor gana)" />
+            <label class="checkbox-label" title="Ignorar movimientos coincidentes en el resumen">
+              <input type="checkbox" id="ruleExcludeSummary" />
+              Ignorar en resumen
+            </label>
             <button type="submit" class="btn btn-primary">Guardar regla</button>
           </form>
         </div>
@@ -902,18 +919,20 @@
               </div>
             </div>
             <form id="cmrLimitForm" class="inline-form settings-inline-form" style="margin-bottom:10px;align-items:center;">
-              <label style="font-size:12.5px;font-weight:600;color:#475569">Cupo Total CMR ($):</label>
+              <label style="font-size:12.5px;font-weight:600;color:#475569">Cupo Total CMR (<span data-currency-label>$ CLP</span>):</label>
               <input type="number" id="cmrLimitInput" class="input input-md" placeholder="Ej. 6000000" min="0"
-                step="100000" />
+                step="10000" />
               <button type="submit" class="btn btn-secondary btn-sm">Guardar cupo</button>
             </form>
             <form id="walletBalancesForm" class="inline-form settings-inline-form" style="margin-bottom:14px;align-items:center;flex-wrap:wrap;gap:8px;">
-              <label style="font-size:12.5px;font-weight:600;color:#475569">Saldo inicial MP ($):</label>
+              <label style="font-size:12.5px;font-weight:600;color:#475569">Saldo inicial MP (<span data-currency-label>$ CLP</span>):</label>
               <input type="number" id="initMpInput" class="input input-md" placeholder="0" step="1" />
-              <label style="font-size:12.5px;font-weight:600;color:#475569">Efectivo ($):</label>
+              <label style="font-size:12.5px;font-weight:600;color:#475569">Efectivo (<span data-currency-label>$ CLP</span>):</label>
               <input type="number" id="initCashInput" class="input input-md" placeholder="0" step="1" />
-              <label style="font-size:12.5px;font-weight:600;color:#475569">Fintual / Inv. ($):</label>
+              <label style="font-size:12.5px;font-weight:600;color:#475569">Fintual / Inv. (<span data-currency-label>$ CLP</span>):</label>
               <input type="number" id="initFintualInput" class="input input-md" placeholder="0" min="0" step="10000" />
+              <label style="font-size:12.5px;font-weight:600;color:#475569" for="emergencyFundMonthsInput">Fondo emergencia (meses):</label>
+              <input type="number" id="emergencyFundMonthsInput" class="input input-sm" min="1" max="24" step="1" value="6" />
               <button type="submit" class="btn btn-secondary btn-sm">Guardar saldos</button>
             </form>
             <form id="newCategoryForm" class="inline-form">
@@ -1088,8 +1107,8 @@
             </div>
           </div>
           <div>
-            <label for="ccLimit">Cupo ($ CLP, opcional)</label>
-            <input type="number" id="ccLimit" class="input" placeholder="Ej. 3000000" min="0" step="50000" />
+            <label for="ccLimit">Cupo (<span data-currency-label>$ CLP</span>, opcional)</label>
+            <input type="number" id="ccLimit" class="input" placeholder="Ej. 3000000" min="0" step="10000" />
           </div>
         </div>
 
@@ -1157,7 +1176,7 @@
         </div>
         <div class="grid-2-tight">
           <div>
-            <label for="baInitialBalance">Saldo inicial ($ CLP, manual)</label>
+            <label for="baInitialBalance">Saldo inicial (<span data-currency-label>$ CLP</span>, manual)</label>
             <input type="number" id="baInitialBalance" class="input" value="0" step="1" />
           </div>
           <div>
@@ -1226,6 +1245,11 @@
           <label for="modalThirdParty">¿A quién corresponde? (ej. Familiar, Pareja, Amigo)</label>
           <input type="text" id="modalThirdParty" class="input" placeholder="Nombre de la persona o concepto" />
         </div>
+
+        <label class="checkbox-label">
+          <input type="checkbox" id="modalExcludeSummary" />
+          Ignorar en resumen por categoría
+        </label>
 
         <label class="checkbox-label">
           <input type="checkbox" id="modalApplyExisting" checked />
@@ -1318,6 +1342,11 @@
           </div>
         </div>
 
+        <label class="checkbox-label">
+          <input type="checkbox" id="editRuleExcludeSummary" />
+          Ignorar en resumen por categoría
+        </label>
+
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" id="cancelEditRuleModal">Cancelar</button>
           <button type="submit" class="btn btn-primary">Guardar cambios</button>
@@ -1381,7 +1410,7 @@
         <input type="text" id="manDesc" class="input" placeholder="Ej. Arriendo, La Vega, etc." required />
         <div class="grid-2-tight">
           <div>
-            <label for="manMonto">Monto ($ CLP)</label>
+            <label for="manMonto">Monto (<span data-currency-label>$ CLP</span>)</label>
             <input type="number" id="manMonto" class="input" required />
           </div>
           <div>
@@ -1390,7 +1419,7 @@
           </div>
         </div>
         <div id="manValorCuotaWrap" class="hidden">
-          <label for="manValorCuota">Valor de cada cuota ($ CLP)</label>
+          <label for="manValorCuota">Valor de cada cuota (<span data-currency-label>$ CLP</span>)</label>
           <input type="number" id="manValorCuota" class="input" min="1" step="1" />
           <small id="manValorCuotaHint" class="muted"></small>
         </div>
@@ -1773,11 +1802,89 @@
           <div class="rec-filter-tabs">
             <button type="button" class="btn btn-secondary btn-sm rec-filter-btn active" data-rec-status="suggested">Sugerencias</button>
             <button type="button" class="btn btn-secondary btn-sm rec-filter-btn" data-rec-status="confirmed">Confirmados</button>
+            <button type="button" class="btn btn-secondary btn-sm rec-filter-btn" data-rec-status="rejected">Rechazados</button>
             <button type="button" class="btn btn-secondary btn-sm rec-filter-btn" data-rec-status="all">Todos</button>
           </div>
-          <button type="button" class="btn btn-primary btn-sm" id="runReconcileScanBtn">Buscar coincidencias</button>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <input type="month" id="reconcileMonthFilter" class="input input-sm" style="width:140px;" title="Filtrar conciliaciones por mes" />
+            <button type="button" class="btn btn-primary btn-sm" id="runReconcileScanBtn">Buscar coincidencias</button>
+          </div>
         </div>
         <div id="reconcileList" class="rec-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="aiSuggestCatModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="aiSuggestCatModalTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <div>
+          <h3 id="aiSuggestCatModalTitle">✨ Sugerencias de Categorización y Reglas</h3>
+          <div id="aiSuggestCatMeta" class="ai-suggest-meta"></div>
+        </div>
+        <div class="ai-suggest-header-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="aiSuggestCatRegenBtn">Regenerar</button>
+          <button type="button" class="icon-btn" id="closeAiSuggestCatModal" aria-label="Cerrar">✕</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div id="aiSuggestCatToolbar" class="ai-suggest-toolbar hidden">
+          <label class="checkbox-label">
+            <input type="checkbox" id="aiSuggestCatSelectAll" />
+            Seleccionar todas
+          </label>
+          <span id="aiSuggestCatSummary" class="card-sub" style="margin:0;"></span>
+        </div>
+        <div id="aiSuggestCatBody" class="ai-suggest-body"></div>
+      </div>
+      <div class="modal-footer ai-suggest-footer">
+        <span id="aiSuggestCatSelectedCount" class="card-sub" style="margin:0;">0 seleccionadas</span>
+        <div class="ai-suggest-footer-actions">
+          <button type="button" class="btn btn-secondary" id="cancelAiSuggestCatModal">Cerrar</button>
+          <button type="button" class="btn btn-primary" id="aiSuggestCatApproveBtn" disabled>Aprobar seleccionadas</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="uploadModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="uploadModalTitle">
+    <div class="modal-card modal-wide upload-modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="uploadModalTitle">Subir Cartola Bancaria (PDF o CSV)</h3>
+          <p class="card-sub" style="margin:2px 0 0;">Falabella, Banco de Chile, Santander y BCI (Crédito o Débito) sin duplicados</p>
+        </div>
+        <button type="button" class="icon-btn" id="closeUploadModal" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="modal-body upload-modal-body">
+        <div class="dropzone" id="modalUploadDropzone">
+          <input type="file" id="modalUploadFileInput" accept=".pdf,.csv" hidden />
+          <p class="dropzone-title">Arrastra tu PDF o CSV aquí o haz clic para seleccionar</p>
+          <p class="dropzone-sub" id="modalUploadDropzoneSub">Detección automática de banco y cuenta (Crédito o Débito)</p>
+          <div id="modalUploadProgress" class="upload-progress hidden" role="status" aria-live="polite">
+            <span class="upload-spinner" aria-hidden="true"></span>
+            <span id="modalUploadProgressText">Procesando cartola...</span>
+          </div>
+        </div>
+        <div class="upload-modal-controls">
+          <div>
+            <label for="modalUploadCreditCardSelect">Tarjeta de crédito (si es cartola CMR/TC)</label>
+            <select id="modalUploadCreditCardSelect" class="input">
+              <option value="">Detección automática (por últimos 4 dígitos)</option>
+            </select>
+          </div>
+          <div>
+            <label for="modalUploadBankAccountSelect">Cuenta bancaria (si es cartola débito/vista)</label>
+            <select id="modalUploadBankAccountSelect" class="input">
+              <option value="">Detección automática (por N° cuenta / banco)</option>
+            </select>
+          </div>
+          <div>
+            <label for="modalPdfPasswordInput">Contraseña del PDF (opcional)</label>
+            <input type="password" id="modalPdfPasswordInput" class="input" placeholder="Ej. RUT sin dígito verificador" autocomplete="off" />
+          </div>
+        </div>
+        <div id="modalUploadResultBox" class="upload-result hidden"></div>
       </div>
     </div>
   </div>

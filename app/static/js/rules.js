@@ -1,3 +1,4 @@
+import { confirmDialog } from "./dialogs.js";
 import { openModal } from "./navigation.js";
 import { syncSubcategorySelect } from "./selects.js";
 import { state } from "./state.js";
@@ -111,7 +112,7 @@ export function renderRulesTable() {
       <tr>
         <td data-label="Patrón"><code>${esc(r.pattern)}</code></td>
         <td data-label="Coincidencia">${esc(r.match_type)}</td>
-        <td data-label="Tipo"><span class="pill ${r.tx_type === "terceros" || r.tx_type === "pago_anticipado" ? "pill-teal" : r.tx_type === "pago_tarjeta" ? "pill-warn" : "pill-info"}">${esc(r.tx_type)}</span></td>
+        <td data-label="Tipo"><span class="pill ${r.tx_type === "terceros" || r.tx_type === "pago_anticipado" ? "pill-teal" : r.tx_type === "pago_tarjeta" ? "pill-warn" : "pill-info"}">${esc(r.tx_type)}</span>${r.exclude_from_summary ? ` <span class="pill pill-over" title="Ignorada en el resumen">Ignorada</span>` : ""}</td>
         <td data-label="Categoría">${r.category_name ? `<span class="dot" style="background:${safeColor(r.category_color)}"></span> ${esc(r.category_name)}` : "-"}</td>
         <td data-label="Subcategoría / Tercero">${esc(r.third_party_name || r.subcategory_name || "-")}</td>
         <td data-label="Rango $" style="white-space:nowrap;font-size:12px;color:#475569">${rangeTxt}</td>
@@ -134,6 +135,15 @@ export function renderRulesTable() {
 
   tbody.querySelectorAll("[data-del-rule]").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      const rule = state.rules.find((r) => String(r.id) === String(btn.dataset.delRule));
+      const label = rule?.pattern ? `"${rule.pattern}"` : "esta regla";
+      const confirmed = await confirmDialog({
+        title: "Eliminar regla",
+        message: `¿Eliminar ${label} del diccionario? Los movimientos ya clasificados no cambiarán.`,
+        confirmText: "Eliminar",
+        danger: true,
+      });
+      if (!confirmed) return;
       await api(`/api/rules/${btn.dataset.delRule}`, { method: "DELETE" });
       toast("Regla eliminada");
       loadRules();
@@ -160,6 +170,8 @@ export function openEditRuleModal(rule) {
   document.getElementById("editRuleMaxAmount").value = rule.max_amount != null ? String(rule.max_amount) : "";
   document.getElementById("editRulePriority").value = rule.priority ?? 30;
   document.getElementById("editRuleTitular").value = rule.titular_filter || "all";
+  const exclEl = document.getElementById("editRuleExcludeSummary");
+  if (exclEl) exclEl.checked = Boolean(rule.exclude_from_summary);
   toggleEditRuleFields();
   openModal("editRuleModal");
 }

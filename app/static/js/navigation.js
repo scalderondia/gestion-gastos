@@ -5,7 +5,7 @@ import { loadRules } from "./rules.js";
 import { syncSharedFilterButtons, syncTxSubcategoryFilter } from "./selects.js";
 import { loadSettings } from "./settings.js";
 import { PREF_KEYS, VALID_TABS, historyNav, readPref, state, writePref } from "./state.js";
-import { loadTransactions } from "./transactions.js";
+import { loadTransactions, syncTxSortHeaders } from "./transactions.js";
 import { abortRequest } from "./utils.js";
 
 const TAB_REQUEST_KEYS = {
@@ -47,6 +47,8 @@ export function buildHistorySnapshot(modal = null) {
       onlyUncat: Boolean(state.txFilters.onlyUncat),
       uploadId: state.txFilters.uploadId || null,
       search: state.txFilters.search || "",
+      sortBy: state.txFilters.sortBy || "purchase_date",
+      sortDir: state.txFilters.sortDir || "desc",
     },
     projScenario: state.projScenario || "plan",
     projCreditCardId: state.projCreditCardId || "all",
@@ -85,6 +87,8 @@ export function buildHashFromSnapshot(snap) {
     if (f.onlyUncat) p.set("uncat", "1");
     if (f.uploadId) p.set("up", String(f.uploadId));
     if (f.search) p.set("q", f.search);
+    if (f.sortBy && f.sortBy !== "purchase_date") p.set("sort", f.sortBy);
+    if (f.sortDir && f.sortDir !== "desc") p.set("dir", f.sortDir);
     if (snap.cameFromDash) p.set("from", snap.returnTab === "history" ? "history" : "dashboard");
   } else if (tab === "projections") {
     if (snap.projScenario && snap.projScenario !== "plan") p.set("scenario", snap.projScenario);
@@ -137,6 +141,8 @@ export function parseHashToSnapshot(hashStr) {
       onlyUncat: p.get("uncat") === "1",
       uploadId: p.get("up") ? Number(p.get("up")) : null,
       search: p.get("q") || "",
+      sortBy: ["purchase_date", "valor_cuota", "monto", "description_clean"].includes(p.get("sort")) ? p.get("sort") : "purchase_date",
+      sortDir: p.get("dir") === "asc" ? "asc" : "desc",
     };
     const from = p.get("from");
     if (from === "dashboard" || from === "history") {
@@ -212,7 +218,10 @@ export function applySnapshotToState(snap) {
       subcategoryId: snap.txFilters.subcategoryId ?? "",
       budgetScope: snap.txFilters.budgetScope ?? "all",
       onlyUncat: Boolean(snap.txFilters.onlyUncat),
+      uploadId: snap.txFilters.uploadId ?? null,
       search: snap.txFilters.search ?? "",
+      sortBy: snap.txFilters.sortBy || "purchase_date",
+      sortDir: snap.txFilters.sortDir === "asc" ? "asc" : "desc",
     };
   }
   if (snap.projScenario) state.projScenario = snap.projScenario;
@@ -268,6 +277,7 @@ export function syncFilterControlsFromState() {
   const uncatEl = document.getElementById("txOnlyUncat");
   if (uncatEl) uncatEl.checked = Boolean(state.txFilters.onlyUncat);
   setVal("txSearchInput", state.txFilters.search || "");
+  syncTxSortHeaders();
 }
 
 const FOCUSABLE_SELECTOR = [
@@ -377,7 +387,9 @@ export const MODAL_IDS = [
   "creditCardModal",
   "purgeAccountModal",
   "uploadDetailModal",
+  "uploadModal",
   "reconcileModal",
+  "aiSuggestCatModal",
 ];
 
 export function closeAllModals({ fromHistory = false } = {}) {
@@ -484,7 +496,7 @@ export function switchTab(tabName, opts = {}) {
   if (tabName === "settings") loadSettings();
 }
 
-export function drillDownToTransactions({ month = null, months = null, txType = "gasto", categoryId = "", subcategoryId = "", budgetScope = "all", onlyUncat = false, uploadId = null } = {}) {
+export function drillDownToTransactions({ month = null, months = null, txType = "gasto", categoryId = "", subcategoryId = "", budgetScope = "all", onlyUncat = false, uploadId = null, search = "" } = {}) {
   state.returnTab = state.tab === "history" ? "history" : "dashboard";
   state.txFilters.months = !uploadId && Array.isArray(months) && months.length > 0 ? [...months] : null;
   state.txFilters.month = uploadId ? "all" : (state.txFilters.months ? "all" : (month || state.dash.month || "all"));
@@ -497,7 +509,7 @@ export function drillDownToTransactions({ month = null, months = null, txType = 
   state.txFilters.budgetScope = budgetScope || "all";
   state.txFilters.onlyUncat = Boolean(onlyUncat);
   state.txFilters.uploadId = uploadId || null;
-  state.txFilters.search = "";
+  state.txFilters.search = String(search || "");
 
   document.getElementById("txMonthSelect").value = state.txFilters.month;
   document.getElementById("txAccountSelect").value = state.txFilters.accountType;
@@ -510,7 +522,7 @@ export function drillDownToTransactions({ month = null, months = null, txType = 
   const bScopeEl = document.getElementById("txBudgetScopeSelect");
   if (bScopeEl) bScopeEl.value = state.txFilters.budgetScope;
   document.getElementById("txOnlyUncat").checked = state.txFilters.onlyUncat;
-  document.getElementById("txSearchInput").value = "";
+  document.getElementById("txSearchInput").value = state.txFilters.search;
 
   state.cameFromDash = true;
   switchTab("transactions", { fromDash: true, forcePush: true });

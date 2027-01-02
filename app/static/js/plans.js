@@ -57,7 +57,7 @@ export function renderThirdPartySummary(list, refCycle = null, nextCycle = null)
         ? ` <span class="pill pill-warn" style="font-size:10px;padding:1px 6px;">Sin asignar</span>`
         : "";
       return `
-      <div class="top-item tp-summary-row" data-tp-name="${esc(tp.name)}" style="cursor:pointer;${isSelected ? "background:#f0fdfa;border-color:#5eead4;" : ""}" title="Haz clic para filtrar sus cuotas abajo">
+      <div class="top-item tp-summary-row" data-tp-name="${esc(tp.name)}" role="button" tabindex="0" aria-pressed="${isSelected ? "true" : "false"}" style="cursor:pointer;${isSelected ? "background:#f0fdfa;border-color:#5eead4;" : ""}" title="Haz clic para filtrar sus cuotas abajo">
         <div style="min-width:0;">
           <div class="top-item-title">${esc(tp.name)}${badge}</div>
           <div class="top-item-meta">${tp.count} plan${tp.count === 1 ? "" : "es"} · ${refLbl}: <strong>${fmtCLP(tp.current_cycle_amount || 0)}</strong>${nextDiff}${endTxt}</div>
@@ -72,7 +72,7 @@ export function renderThirdPartySummary(list, refCycle = null, nextCycle = null)
     .join("");
 
   el.querySelectorAll(".tp-summary-row").forEach((row) => {
-    row.addEventListener("click", () => {
+    const togglePerson = () => {
       const clickedName = row.dataset.tpName;
       if (state.activePlansPerson && state.activePlansPerson.toLowerCase() === clickedName.toLowerCase()) {
         state.activePlansPerson = null;
@@ -89,6 +89,14 @@ export function renderThirdPartySummary(list, refCycle = null, nextCycle = null)
       renderActivePlans(state.projections?.active_plans || [], state.projections?.total_active_interest || 0);
       if (state.activePlansPerson) {
         document.getElementById("activePlansCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    };
+    row.addEventListener("click", togglePerson);
+    row.addEventListener("keydown", (e) => {
+      if (e.target !== row) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        togglePerson();
       }
     });
   });

@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.auth import require_auth
+from app.billing import require_pro_plan
 from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.helpers import (
     _import_fixed_expenses_for_month,
@@ -52,7 +53,7 @@ def get_projections(
         )
 
 
-@router.post("/api/projections/simulate")
+@router.post("/api/projections/simulate", dependencies=[Depends(require_pro_plan)])
 def simulate_projections(
     payload: ProjectionSimulateRequest,
     tenant_id: str | None = Depends(get_tenant_user_id),

@@ -1,7 +1,7 @@
 import { initAuth } from "./auth.js";
 import { handleBillingReturnQueryParams } from "./billing.js";
 import { loadDashboard, renderBudgetBars, updateUncategorizedBadge } from "./dashboard.js";
-import { promptDialog } from "./dialogs.js";
+import { confirmDialog, promptDialog } from "./dialogs.js";
 import { loadHistory, loadMonthClosing } from "./history.js";
 import { renderCategoryAverages, renderCategoryMatrix } from "./matrix.js";
 import { applySnapshotToState, closeAllModals, closeModal, handlePopState, initTabKeyboardNavigation, openModal, parseHashToSnapshot, replaceHistoryState, switchTab, syncFilterControlsFromState } from "./navigation.js";
@@ -11,8 +11,8 @@ import { wirePrivacyControls } from "./privacy.js";
 import { loadProjections } from "./projections.js";
 import { initWhatIfControls } from "./whatif.js";
 import { loadRules, renderRulesTable, toggleEditRuleFields } from "./rules.js";
-import { loadBankAccounts, loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter } from "./selects.js";
-import { handleUploadBankAccountReassign, handleUploadCardReassign, handleUploadDownload, handleUploadRollback, loadSettings, openBankAccountModal, openCreditCardModal, renderBankAccountsManager, renderCategoriesManager, renderCreditCardsManager, viewUploadTransactions, wireDropzone } from "./settings.js";
+import { loadBankAccounts, loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter, updateDashFiltersToggleLabel } from "./selects.js";
+import { handleUploadBankAccountReassign, handleUploadCardReassign, handleUploadDownload, handleUploadRollback, loadSettings, openBankAccountModal, openCreditCardModal, openUploadModal, renderBankAccountsManager, renderCategoriesManager, renderCreditCardsManager, viewUploadTransactions, wireDropzone } from "./settings.js";
 import { PREF_KEYS, clearSessionDOM, historyNav, readPref, resetSessionState, state, writePref } from "./state.js";
 import { initTheme } from "./theme.js";
 import {
@@ -20,19 +20,23 @@ import {
   applyBulkDelete,
   applyBulkEdit,
   applyEqualSplit,
+  approveSelectedAiSuggestions,
   buildManualTransactionPayload,
   clearTxSelection,
+  closeAiSuggestCategoriesModal,
   computeManualValorCuota,
   loadTransactions,
+  openAiSuggestCategoriesModal,
   renderTransactionsTable,
   submitSplitForm,
   syncBulkControls,
   toggleModalFields,
+  toggleSelectAllAiSuggestions,
   toggleSelectAllTx,
   unsplitCurrentTx,
 } from "./transactions.js";
-import { initReconciliationPanel } from "./reconciliations.js";
-import { api, fmtCLP, toast } from "./utils.js";
+import { initReconciliationPanel, reconcileSelectedPair } from "./reconciliations.js";
+import { api, fmtCLP, getCurrencyConfig, toast } from "./utils.js";
 
 function refreshMonthClosing(month) {
   const globalDash = state.dash.globalData || state.dash.data;
@@ -49,7 +53,12 @@ async function init() {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
-  document.getElementById("quickUploadBtn").addEventListener("click", () => switchTab("settings"));
+  document.getElementById("quickUploadBtn").addEventListener("click", () => openUploadModal());
+  document.getElementById("dashEmptyUploadBtn")?.addEventListener("click", () => openUploadModal());
+  document.getElementById("closeUploadModal")?.addEventListener("click", () => closeModal("uploadModal"));
+  document.getElementById("uploadModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "uploadModal") closeModal("uploadModal");
+  });
   wirePrivacyControls();
 
   // Dashboard filters
@@ -100,9 +109,9 @@ async function init() {
     if (!sec) return;
     const isOpen = sec.classList.toggle("open");
     if (btn) {
-      btn.textContent = `⚙ Filtros ${isOpen ? "▴" : "▾"}`;
       btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
     }
+    updateDashFiltersToggleLabel();
   });
   document.getElementById("budgetModeToggle")?.querySelectorAll(".seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -246,6 +255,20 @@ async function init() {
     replaceHistoryState();
     loadTransactions();
   });
+  document.querySelectorAll("#tab-transactions .th-sort-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const col = btn.dataset.sortBy;
+      if (!col) return;
+      if (state.txFilters.sortBy === col) {
+        state.txFilters.sortDir = state.txFilters.sortDir === "asc" ? "desc" : "asc";
+      } else {
+        state.txFilters.sortBy = col;
+        state.txFilters.sortDir = "desc";
+      }
+      replaceHistoryState();
+      loadTransactions();
+    });
+  });
   let searchTimer = null;
   document.getElementById("txSearchInput").addEventListener("input", (e) => {
     clearTimeout(searchTimer);
@@ -310,9 +333,10 @@ async function init() {
   });
   document.getElementById("editFintualInlineBtn")?.addEventListener("click", async () => {
     const cur = state.netWorth?.assets?.fintual_balance ?? 0;
+    const currCfg = getCurrencyConfig();
     const valStr = await promptDialog({
       title: "Saldo Fintual / Inversiones",
-      message: "Ingresa tu saldo actual en Fintual / Inversiones (en pesos CLP, sin puntos):",
+      message: `Ingresa tu saldo actual en Fintual / Inversiones (en ${currCfg.code}, sin puntos):`,
       defaultValue: String(cur),
       placeholder: "Ej. 500000",
       inputType: "text",
@@ -450,8 +474,27 @@ async function init() {
   document.getElementById("txBulkClearBtn")?.addEventListener("click", clearTxSelection);
   document.getElementById("bulkTxType")?.addEventListener("change", syncBulkControls);
   document.getElementById("bulkCategory")?.addEventListener("change", syncBulkControls);
+  document.getElementById("txBulkReconcileBtn")?.addEventListener("click", async () => {
+    if (state.selectedTxIds.size !== 2) return;
+    const [idA, idB] = Array.from(state.selectedTxIds);
+    const txA = (state.transactions || []).find((r) => r.id === idA);
+    const txB = (state.transactions || []).find((r) => r.id === idB);
+    const ok = await reconcileSelectedPair(txA, txB);
+    if (ok) clearTxSelection();
+  });
   document.getElementById("txBulkApplyBtn")?.addEventListener("click", applyBulkEdit);
   document.getElementById("txBulkDeleteBtn")?.addEventListener("click", applyBulkDelete);
+
+  // AI Category Suggestions modal
+  document.getElementById("aiSuggestCatBtn")?.addEventListener("click", () => openAiSuggestCategoriesModal());
+  document.getElementById("aiSuggestCatRegenBtn")?.addEventListener("click", () => openAiSuggestCategoriesModal({ forceRefresh: true }));
+  document.getElementById("closeAiSuggestCatModal")?.addEventListener("click", closeAiSuggestCategoriesModal);
+  document.getElementById("cancelAiSuggestCatModal")?.addEventListener("click", closeAiSuggestCategoriesModal);
+  document.getElementById("aiSuggestCatModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "aiSuggestCatModal") closeAiSuggestCategoriesModal();
+  });
+  document.getElementById("aiSuggestCatSelectAll")?.addEventListener("change", (e) => toggleSelectAllAiSuggestions(e.target.checked));
+  document.getElementById("aiSuggestCatApproveBtn")?.addEventListener("click", approveSelectedAiSuggestions);
 
   // Split transaction modal
   document.getElementById("closeSplitTxModal")?.addEventListener("click", () => closeModal("splitTxModal"));
@@ -489,6 +532,7 @@ async function init() {
           subcategory_id: (txType === "gasto" || txType === "ingreso" || txType === "transferencia") && subId ? Number(subId) : null,
           clear_subcategory: !(txType === "gasto" || txType === "ingreso" || txType === "transferencia") || !subId,
           third_party_name: txType === "terceros" ? document.getElementById("modalThirdParty").value.trim() : null,
+          exclude_from_summary: Boolean(document.getElementById("modalExcludeSummary")?.checked),
           save_rule: true,
           rule_pattern: document.getElementById("modalPattern").value.trim(),
           rule_match_type: document.getElementById("modalMatchType").value,
@@ -538,6 +582,7 @@ async function init() {
           min_amount: minStr !== "" ? Number(minStr) : null,
           max_amount: maxStr !== "" ? Number(maxStr) : null,
           priority: Number(document.getElementById("editRulePriority").value || 30),
+          exclude_from_summary: Boolean(document.getElementById("editRuleExcludeSummary")?.checked),
         }),
       });
       closeModal("editRuleModal");
@@ -711,6 +756,7 @@ async function init() {
         body: JSON.stringify({
           pattern: document.getElementById("rulePattern").value,
           match_type: document.getElementById("ruleMatchType").value,
+          titular_filter: document.getElementById("ruleTitular")?.value || "all",
           tx_type: txType,
           category_id: showCats && catId ? Number(catId) : null,
           subcategory_id: showCats && subId ? Number(subId) : null,
@@ -718,10 +764,13 @@ async function init() {
           min_amount: minAmtStr !== "" ? Number(minAmtStr) : null,
           max_amount: maxAmtStr !== "" ? Number(maxAmtStr) : null,
           priority: Number(document.getElementById("rulePriority").value || 30),
+          exclude_from_summary: Boolean(document.getElementById("ruleExcludeSummary")?.checked),
         }),
       });
       e.target.reset();
       document.getElementById("rulePriority").value = 30;
+      const ruleTitularEl = document.getElementById("ruleTitular");
+      if (ruleTitularEl) ruleTitularEl.value = "all";
       toast(`Regla creada (${res.retro_updated} movs actualizados)`);
       loadRules();
     } catch (err) {
@@ -733,6 +782,22 @@ async function init() {
     const res = await api("/api/rules/apply?only_uncategorized=true", { method: "POST" });
     toast(`Diccionario aplicado: ${res.updated} movimientos clasificados`);
     loadDashboard();
+  });
+  document.getElementById("reapplyAllRulesBtn")?.addEventListener("click", async () => {
+    const confirmed = await confirmDialog({
+      title: "Re-aplicar reglas",
+      message: "Se volverán a aplicar las reglas del diccionario a todos los movimientos clasificados automáticamente. Las categorizaciones manuales se preservan.",
+      confirmText: "Re-aplicar",
+    });
+    if (!confirmed) return;
+    try {
+      const res = await api("/api/rules/apply?only_uncategorized=false", { method: "POST" });
+      toast(`Reglas re-aplicadas: ${res.updated} movimientos actualizados`);
+      loadDashboard();
+      if (state.tab === "transactions") loadTransactions();
+    } catch (err) {
+      toast(err.message || "Error al re-aplicar reglas", true);
+    }
   });
 
   // Categories tab
@@ -795,6 +860,7 @@ async function init() {
     const mp = Number(document.getElementById("initMpInput").value || 0);
     const cash = Number(document.getElementById("initCashInput").value || 0);
     const fintual = Number(document.getElementById("initFintualInput")?.value || 0);
+    const efMonths = Number(document.getElementById("emergencyFundMonthsInput")?.value || 6);
     await api("/api/settings", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -802,6 +868,7 @@ async function init() {
         initial_balance_mercado_pago: mp,
         initial_balance_cash: cash,
         investment_balance_fintual: fintual,
+        emergency_fund_target_months: efMonths,
       }),
     });
     toast("Saldos guardados");
@@ -828,8 +895,9 @@ async function init() {
     }
   });
 
-  wireDropzone("dashDropzone", "dashFileInput");
-  wireDropzone("settingsDropzone", "settingsFileInput");
+  wireDropzone("dashDropzone", "dashFileInput", { source: "dash" });
+  wireDropzone("settingsDropzone", "settingsFileInput", { source: "settings" });
+  wireDropzone("modalUploadDropzone", "modalUploadFileInput", { source: "modal" });
 
   // Credit Cards management modal
   document.getElementById("openCreditCardModalBtn")?.addEventListener("click", () => openCreditCardModal(null));
