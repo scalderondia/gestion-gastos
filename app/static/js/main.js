@@ -13,7 +13,7 @@ import { initWhatIfControls } from "./whatif.js";
 import { loadRules, renderRulesTable, toggleEditRuleFields } from "./rules.js";
 import { loadBankAccounts, loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter } from "./selects.js";
 import { handleUploadBankAccountReassign, handleUploadCardReassign, handleUploadDownload, handleUploadRollback, loadSettings, openBankAccountModal, openCreditCardModal, renderBankAccountsManager, renderCategoriesManager, renderCreditCardsManager, viewUploadTransactions, wireDropzone } from "./settings.js";
-import { PREF_KEYS, historyNav, readPref, resetSessionState, state, writePref } from "./state.js";
+import { PREF_KEYS, clearSessionDOM, historyNav, readPref, resetSessionState, state, writePref } from "./state.js";
 import { initTheme } from "./theme.js";
 import {
   addSplitPartRow,
@@ -1012,14 +1012,13 @@ async function init() {
     closeAllModals({ fromHistory: true });
     closeOnboardingWizard();
     resetSessionState();
+    clearSessionDOM();
     if (window.location.hash) {
       window.history.replaceState(null, "", window.location.pathname || "/");
     }
     const subtitleEl = document.getElementById("workspaceSubtitle");
     if (subtitleEl) subtitleEl.textContent = "Mi Espacio · CLP";
     updateUncategorizedBadge(0);
-    const billingCard = document.getElementById("billingCard");
-    if (billingCard) billingCard.classList.add("hidden");
   }
 
   async function loadAppData() {

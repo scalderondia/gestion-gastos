@@ -52,12 +52,12 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["uploads"], dependencies=[Depends(require_auth)])
 
 
-async def _read_upload_bounded(file: UploadFile, max_bytes: int) -> bytes:
+def _read_upload_bounded(file: UploadFile, max_bytes: int) -> bytes:
     """Read an upload in chunks, aborting with 413 once max_bytes is exceeded."""
     chunks: list[bytes] = []
     total = 0
     while True:
-        chunk = await file.read(1024 * 1024)
+        chunk = file.file.read(1024 * 1024)
         if not chunk:
             break
         total += len(chunk)
@@ -534,7 +534,7 @@ def _cleanup_stale_pending_cmr_transactions(
 
 
 @router.post("/api/uploads/pdf")
-async def upload_pdf(
+def upload_pdf(
     file: UploadFile = File(...),
     password: str | None = Form(default=None),
     credit_card_id: int | None = Form(default=None),
@@ -547,7 +547,7 @@ async def upload_pdf(
     if not lower_name or not (lower_name.endswith(".pdf") or lower_name.endswith(".csv")):
         raise HTTPException(status_code=400, detail="El archivo debe ser un PDF (.pdf) o CSV (.csv).")
 
-    content = await _read_upload_bounded(file, get_max_pdf_bytes())
+    content = _read_upload_bounded(file, get_max_pdf_bytes())
     if lower_name.endswith(".pdf"):
         _validate_pdf_or_raise(content)
     else:
@@ -1721,7 +1721,7 @@ def rollback_upload(
 
 
 @router.post("/api/uploads/pdf/debit")
-async def upload_debit_pdf(
+def upload_debit_pdf(
     file: UploadFile = File(...),
     password: str | None = Form(default=None),
     bank_account_id: int | None = Form(default=None),
@@ -1730,7 +1730,7 @@ async def upload_debit_pdf(
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="El archivo debe ser un PDF (.pdf).")
 
-    content = await _read_upload_bounded(file, get_max_pdf_bytes())
+    content = _read_upload_bounded(file, get_max_pdf_bytes())
     _validate_pdf_or_raise(content)
     try:
         statement = parse_falabella_debit_pdf(content, password=password)
@@ -1810,7 +1810,7 @@ def get_upload_download_url(
 
 
 @router.post("/api/receipts", status_code=201, response_model=ReceiptOut)
-async def upload_receipt(
+def upload_receipt(
     file: UploadFile = File(...),
     transaction_id: int | None = Form(default=None),
     notes: str | None = Form(default=None),
@@ -1819,7 +1819,7 @@ async def upload_receipt(
     if not is_r2_enabled():
         raise HTTPException(status_code=503, detail="Almacenamiento R2 no configurado.")
 
-    content = await _read_upload_bounded(file, get_max_receipt_bytes())
+    content = _read_upload_bounded(file, get_max_receipt_bytes())
     filename = file.filename or "receipt"
     try:
         mime_type = validate_receipt_bytes(

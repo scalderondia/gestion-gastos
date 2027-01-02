@@ -334,3 +334,109 @@ def test_reconcile_internal_transfer_between_bank_accounts(tmp_path, monkeypatch
             ).fetchone()
             assert pair is not None
             assert pair["kind"] == "internal_transfer"
+
+
+def test_account_numbers_match_helper():
+    from app.utils import account_numbers_match
+
+    assert account_numbers_match("9990454376", "19990454376") is True
+    assert account_numbers_match("19990454376", "9990454376") is True
+    assert account_numbers_match("1 999 045437 6", "999-045437-6") is True
+    assert account_numbers_match("00-987-65432-10", "9876543210") is True
+    assert account_numbers_match("11110001111", "22220002222") is False
+    assert account_numbers_match("55550004376", "19990454376") is False
+    # Guard against short suffix collisions (< 8 digits)
+    assert account_numbers_match("123456", "1123456") is False
+    assert account_numbers_match(None, "19990454376") is False
+    assert account_numbers_match("", "19990454376") is False
+
+
+def test_migration_v13_to_v14_deduplicates_account_number_prefix(tmp_path, monkeypatch):
+    db_path = tmp_path / "legacy_v13_prefix.db"
+    monkeypatch.setenv("GASTOS_DB_PATH", str(db_path))
+    monkeypatch.delenv("GASTOS_AUTH_ENABLED", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    with get_conn(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, color TEXT NOT NULL DEFAULT '#64748b', monthly_budget INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE subcategories (id INTEGER PRIMARY KEY AUTOINCREMENT, category_id INTEGER NOT NULL, name TEXT NOT NULL);
+            CREATE TABLE rules (id INTEGER PRIMARY KEY AUTOINCREMENT, pattern TEXT NOT NULL, match_type TEXT NOT NULL DEFAULT 'contains', titular_filter TEXT NOT NULL DEFAULT 'all', tx_type TEXT NOT NULL DEFAULT 'gasto', category_id INTEGER, subcategory_id INTEGER, third_party_name TEXT, min_amount INTEGER, max_amount INTEGER, priority INTEGER NOT NULL DEFAULT 10, exclude_from_summary INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+            CREATE TABLE credit_cards (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, bank TEXT NOT NULL DEFAULT 'Falabella', last4 TEXT, credit_limit INTEGER NOT NULL DEFAULT 0, billing_day INTEGER, due_day INTEGER, color TEXT NOT NULL DEFAULT '#ef4444', is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+            CREATE TABLE uploads (id INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT NOT NULL, account_type TEXT NOT NULL DEFAULT 'credit_cmr', credit_card_id INTEGER, statement_date TEXT, next_billing_date TEXT, billing_cycle TEXT, card_last4 TEXT, account_number TEXT, saldo_disponible INTEGER, total_rows INTEGER NOT NULL DEFAULT 0, inserted_rows INTEGER NOT NULL DEFAULT 0, updated_rows INTEGER NOT NULL DEFAULT 0, skipped_rows INTEGER NOT NULL DEFAULT 0, storage_key TEXT, storage_bucket TEXT, file_size_bytes INTEGER, file_sha256 TEXT, content_type TEXT, uploaded_at TEXT NOT NULL DEFAULT (datetime('now')));
+            CREATE TABLE transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, dedup_key TEXT NOT NULL UNIQUE, occurrence_index INTEGER NOT NULL DEFAULT 1, account_type TEXT NOT NULL DEFAULT 'credit_cmr', purchase_date TEXT NOT NULL, purchase_month TEXT NOT NULL, billing_cycle TEXT NOT NULL, description_raw TEXT NOT NULL, description_clean TEXT NOT NULL, titular_adicional TEXT NOT NULL DEFAULT 'Titular', monto INTEGER NOT NULL, saldo INTEGER, is_income INTEGER NOT NULL DEFAULT 0, cuotas_pendientes INTEGER NOT NULL DEFAULT 0, valor_cuota INTEGER NOT NULL, tx_type TEXT NOT NULL DEFAULT 'gasto', category_id INTEGER, subcategory_id INTEGER, third_party_name TEXT, notes TEXT, exclude_from_summary INTEGER NOT NULL DEFAULT 0, categorized_by TEXT NOT NULL DEFAULT 'uncategorized', rule_id INTEGER, upload_id INTEGER, credit_card_id INTEGER, parent_tx_id INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+            CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE fixed_expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, amount INTEGER NOT NULL DEFAULT 0, entry_type TEXT NOT NULL DEFAULT 'expense', is_active INTEGER NOT NULL DEFAULT 1, active_months TEXT, notes TEXT);
+            CREATE TABLE pending_items (id INTEGER PRIMARY KEY AUTOINCREMENT, month TEXT NOT NULL, name TEXT NOT NULL, amount INTEGER NOT NULL DEFAULT 0, direction TEXT NOT NULL DEFAULT 'payable', is_done INTEGER NOT NULL DEFAULT 0, settled_month TEXT, notes TEXT);
+            CREATE TABLE projection_partner_incomes (month TEXT PRIMARY KEY, amount INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE monthly_category_budgets (month TEXT NOT NULL, category_id INTEGER NOT NULL, budget INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (month, category_id));
+            """
+        )
+        conn.execute("INSERT INTO app_settings (key, value) VALUES ('primary_bank', 'Banco Falabella')")
+        conn.execute(
+            "INSERT INTO uploads (filename, account_type, account_number, saldo_disponible) VALUES ('fal_old.pdf', 'debit_checking', '9990454376', 400000)"
+        )
+        up1 = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute(
+            "INSERT INTO uploads (filename, account_type, account_number, saldo_disponible) VALUES ('fal_new.pdf', 'debit_checking', '19990454376', 500000)"
+        )
+        up2 = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute(
+            "INSERT INTO uploads (filename, account_type, account_number, saldo_disponible) VALUES ('chl.pdf', 'debit_checking', '22220002222', 900000)"
+        )
+        up3 = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        for key, up_id, dt, saldo in (
+            ("p1", up1, "2026-10-10", 400000),
+            ("p2", up2, "2026-11-10", 500000),
+            ("p3", up3, "2026-11-12", 900000),
+        ):
+            conn.execute(
+                "INSERT INTO transactions (dedup_key, account_type, purchase_date, purchase_month, billing_cycle, description_raw, description_clean, monto, saldo, valor_cuota, upload_id) VALUES (?, 'debit_checking', ?, ?, ?, 'COMPRA', 'COMPRA', 10000, ?, 10000, ?)",
+                (key, dt, dt[:7], dt[:7], saldo, up_id),
+            )
+        conn.execute("PRAGMA user_version = 13")
+
+    with TestClient(app):
+        with get_conn(db_path) as conn:
+            bas = conn.execute("SELECT * FROM bank_accounts ORDER BY id ASC").fetchall()
+            assert len(bas) == 2
+            assert bas[0]["account_number"] == "19990454376"
+            assert bas[0]["last4"] == "4376"
+            assert bas[1]["account_number"] == "22220002222"
+
+            txs = {
+                r["dedup_key"]: r["bank_account_id"]
+                for r in conn.execute("SELECT dedup_key, bank_account_id FROM transactions").fetchall()
+            }
+            assert txs["p1"] == bas[0]["id"]
+            assert txs["p2"] == bas[0]["id"]
+            assert txs["p3"] == bas[1]["id"]
+
+
+def test_resolve_bank_account_matches_prefix_and_formatting_variants(tmp_path, monkeypatch):
+    from app.helpers import _resolve_bank_account_id
+
+    client, db_path = _setup_client(tmp_path, monkeypatch)
+    with client:
+        # Unrelated account that happens to share last4 '4376'
+        ba_other = client.post(
+            "/api/bank-accounts",
+            json={"name": "Otra Cuenta", "bank": "BCI", "account_number": "55550004376", "last4": "4376"},
+        ).json()["id"]
+        # Target account without last4 populated
+        ba_fal = client.post(
+            "/api/bank-accounts",
+            json={"name": "Falabella CC", "bank": "Falabella", "account_number": "19990454376"},
+        ).json()["id"]
+
+        with runtime_conn(None) as conn:
+            assert _resolve_bank_account_id(conn, account_number="1 999 045437 6") == ba_fal
+            assert _resolve_bank_account_id(conn, account_number="9990454376") == ba_fal
+            assert _resolve_bank_account_id(conn, account_number="999-045437-6") == ba_fal
+            assert _resolve_bank_account_id(conn, account_number="55550004376") == ba_other
+
+        # Reverse direction: stored without prefix, incoming with prefix
+        client.patch(f"/api/bank-accounts/{ba_fal}", json={"account_number": "9990454376"})
+        with runtime_conn(None) as conn:
+            assert _resolve_bank_account_id(conn, account_number="19990454376") == ba_fal

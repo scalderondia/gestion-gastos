@@ -63,6 +63,29 @@ def parse_clp(amount_str: str | None) -> int:
     return -val if neg else val
 
 
+def normalize_account_digits(value: str | None) -> str:
+    """Extrae solo los dígitos de un número de cuenta bancaria."""
+    if not value:
+        return ""
+    return "".join(ch for ch in str(value) if ch.isdigit())
+
+
+def account_numbers_match(
+    a: str | None,
+    b: str | None,
+    min_suffix_digits: int = 8,
+) -> bool:
+    """Determina si dos números de cuenta representan la misma cuenta (ignora separadores y prefijo)."""
+    da = normalize_account_digits(a)
+    db = normalize_account_digits(b)
+    if not da or not db:
+        return False
+    if da == db:
+        return True
+    shorter, longer = (da, db) if len(da) <= len(db) else (db, da)
+    return len(shorter) >= min_suffix_digits and longer.endswith(shorter)
+
+
 def to_iso_date(dd_mm_yyyy: str) -> str:
     """Convierte una fecha DD/MM/YYYY a formato ISO YYYY-MM-DD."""
     dt = datetime.strptime(dd_mm_yyyy.strip(), "%d/%m/%Y")
