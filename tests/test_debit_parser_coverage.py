@@ -213,7 +213,7 @@ def test_parse_debit_csv_rows_and_pdf_lines_edge_cases():
 
     # parse_debit_pdf_lines with signed format, wrapped lines, extra_noise_prefixes
     pdf_lines = [
-        "Emitido el 20 de marzo de 2026",
+        "Fecha Emisión: 20/03/2026",
         "Cuenta Corriente 99887766",
         "Pre-table line",
         "FECHA DETALLE MONTO SALDO",
