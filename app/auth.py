@@ -143,12 +143,13 @@ def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-def create_access_token(user_id: str, email: str) -> str:
+def create_access_token(user_id: str, email: str, token_version: int = 0) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": user_id,
         "email": email,
         "type": "access",
+        "tv": int(token_version),
         "iss": JWT_ISSUER,
         "jti": str(uuid.uuid4()),
         "iat": now,
@@ -157,13 +158,16 @@ def create_access_token(user_id: str, email: str) -> str:
     return jwt.encode(payload, get_jwt_secret(), algorithm=JWT_ALGORITHM)
 
 
-def create_refresh_token(user_id: str, family_id: str) -> tuple[str, str, datetime]:
+def create_refresh_token(
+    user_id: str, family_id: str, token_version: int = 0
+) -> tuple[str, str, datetime]:
     now = datetime.now(timezone.utc)
     expires_at = now + timedelta(seconds=get_refresh_ttl())
     payload = {
         "sub": user_id,
         "type": "refresh",
         "fam": family_id,
+        "tv": int(token_version),
         "iss": JWT_ISSUER,
         "jti": str(uuid.uuid4()),
         "iat": now,
@@ -232,9 +236,29 @@ def clear_auth_cookies(response: Response) -> None:
     )
 
 
+def _allowed_origins() -> set[str]:
+    raw = os.environ.get("ALLOWED_ORIGINS", "")
+    return {o.strip().rstrip("/").lower() for o in raw.split(",") if o.strip()}
+
+
+def verify_origin(request: Request) -> None:
+    """Reject unsafe cross-origin requests (defense in depth alongside CSRF token)."""
+    if request.method.upper() not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return
+    origin = request.headers.get("Origin")
+    if not origin:
+        return
+    origin = origin.strip().rstrip("/").lower()
+    host = (request.headers.get("Host") or "").lower()
+    same_origin = origin in {f"http://{host}", f"https://{host}"}
+    if not same_origin and origin not in _allowed_origins():
+        raise HTTPException(status_code=403, detail="Origen no permitido")
+
+
 def verify_csrf(request: Request) -> None:
     if request.method.upper() not in {"POST", "PUT", "PATCH", "DELETE"}:
         return
+    verify_origin(request)
     cookie_val = request.cookies.get(CSRF_COOKIE)
     header_val = request.headers.get("X-CSRF-Token")
     if not cookie_val or not header_val or not hmac.compare_digest(cookie_val, header_val):
@@ -277,6 +301,22 @@ def cleanup_old_refresh_tokens(conn: sqlite3.Connection) -> None:
     )
 
 
+def _revoke_family(conn: sqlite3.Connection, family_id: str) -> None:
+    sql_revoke = """
+        UPDATE refresh_tokens
+        SET revoked_at = CURRENT_TIMESTAMP
+        WHERE family_id = ? AND revoked_at IS NULL
+        """
+    if not getattr(conn, "is_postgres", False):
+        conn.execute(sql_revoke, (family_id,))
+        conn.commit()
+    else:
+        from app.db_runtime import system_conn
+
+        with system_conn() as rev_conn:
+            rev_conn.execute(sql_revoke, (family_id,))
+
+
 def rotate_refresh_token(
     conn: sqlite3.Connection,
     raw_token: str,
@@ -284,7 +324,7 @@ def rotate_refresh_token(
     ip_address: str | None = None,
 ) -> tuple[AuthUser, str, str]:
     try:
-        decode_token(raw_token, expected_type="refresh")
+        payload = decode_token(raw_token, expected_type="refresh")
     except jwt.PyJWTError as exc:
         raise HTTPException(status_code=401, detail="Refresh token inválido o expirado") from exc
 
@@ -302,19 +342,7 @@ def rotate_refresh_token(
 
     if row["revoked_at"] is not None:
         # Reuse detected: revoke the entire token family immediately.
-        sql_revoke = """
-            UPDATE refresh_tokens
-            SET revoked_at = CURRENT_TIMESTAMP
-            WHERE family_id = ? AND revoked_at IS NULL
-            """
-        if not getattr(conn, "is_postgres", False):
-            conn.execute(sql_revoke, (row["family_id"],))
-            conn.commit()
-        else:
-            from app.db_runtime import system_conn
-
-            with system_conn() as rev_conn:
-                rev_conn.execute(sql_revoke, (row["family_id"],))
+        _revoke_family(conn, row["family_id"])
         raise HTTPException(status_code=401, detail="Sesión revocada por reutilización de token")
 
     try:
@@ -337,24 +365,31 @@ def rotate_refresh_token(
         raise HTTPException(status_code=401, detail="Refresh token expirado")
 
     user_row = conn.execute(
-        "SELECT id, email, display_name, is_active FROM users WHERE id = ?",
+        "SELECT id, email, display_name, is_active, token_version FROM users WHERE id = ?",
         (row["user_id"],),
     ).fetchone()
     if not user_row or not user_row["is_active"]:
         raise HTTPException(status_code=401, detail="Usuario inválido o inactivo")
+    current_tv = int(user_row["token_version"] or 0)
+    if int(payload.get("tv", 0)) != current_tv:
+        raise HTTPException(status_code=401, detail="Refresh token inválido o expirado")
 
-    conn.execute(
-        "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = ?",
+    # Atomic claim: only one concurrent request can revoke (consume) this token.
+    claimed = conn.execute(
+        "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = ? AND revoked_at IS NULL",
         (row["id"],),
     )
+    if claimed.rowcount != 1:
+        _revoke_family(conn, row["family_id"])
+        raise HTTPException(status_code=401, detail="Sesión revocada por reutilización de token")
 
     user = AuthUser(
         id=user_row["id"],
         email=user_row["email"],
         display_name=user_row["display_name"],
     )
-    new_access = create_access_token(user.id, user.email)
-    new_refresh, new_hash, new_exp = create_refresh_token(user.id, row["family_id"])
+    new_access = create_access_token(user.id, user.email, current_tv)
+    new_refresh, new_hash, new_exp = create_refresh_token(user.id, row["family_id"], current_tv)
     store_refresh_token(
         conn,
         user.id,
@@ -385,6 +420,10 @@ def revoke_refresh_token(conn: sqlite3.Connection, raw_token: str | None) -> Non
 def revoke_all_user_tokens(
     conn: sqlite3.Connection, user_id: str, exclude_hash: str | None = None
 ) -> int:
+    # Bump token_version so every outstanding JWT (access included) is rejected.
+    conn.execute(
+        "UPDATE users SET token_version = token_version + 1 WHERE id = ?", (user_id,)
+    )
     if exclude_hash:
         cur = conn.execute(
             """
@@ -514,10 +553,12 @@ def get_optional_user(request: Request) -> AuthUser | None:
 
     with system_conn() as conn:
         row = conn.execute(
-            "SELECT id, email, display_name, is_active FROM users WHERE id = ?",
+            "SELECT id, email, display_name, is_active, token_version FROM users WHERE id = ?",
             (user_id,),
         ).fetchone()
     if not row or not row["is_active"]:
+        return None
+    if int(payload.get("tv", 0)) != int(row["token_version"] or 0):
         return None
     return AuthUser(id=row["id"], email=row["email"], display_name=row["display_name"])
 

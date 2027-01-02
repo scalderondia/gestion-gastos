@@ -348,7 +348,7 @@ async function init() {
     toast(res.inserted > 0 ? `${res.inserted} cuota(s) de terceros importadas` : "Todas las cuotas de terceros de este mes ya estaban cargadas");
     refreshMonthClosing(m);
   });
-  document.getElementById("exportCsvBtn")?.addEventListener("click", () => {
+  document.getElementById("exportCsvBtn")?.addEventListener("click", async () => {
     const f = state.txFilters;
     const qs = new URLSearchParams({
       month: f.month || "all",
@@ -363,7 +363,23 @@ async function init() {
     if (f.creditCardId && f.creditCardId !== "all") qs.set("credit_card_id", f.creditCardId);
     if (f.bankAccountId && f.bankAccountId !== "all") qs.set("bank_account_id", f.bankAccountId);
     if (f.search) qs.set("search", f.search);
-    window.location.href = `/api/export/transactions.csv?${qs}`;
+    if (f.budgetScope && f.budgetScope !== "all") qs.set("budget_scope", f.budgetScope);
+    if (f.uploadId) qs.set("upload_id", f.uploadId);
+    try {
+      const res = await api(`/api/export/transactions.csv?${qs}`, { _blob: true });
+      const blob = await res.blob();
+      const cd = res.headers.get("Content-Disposition") || "";
+      const fname = (cd.match(/filename="([^"]+)"/) || [])[1] || "gastos.csv";
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    } catch (err) {
+      toast(err.message || "No se pudo exportar el CSV", true);
+    }
   });
   document.getElementById("projHorizonSelect").addEventListener("change", (e) => {
     writePref(PREF_KEYS.projHorizon, e.target.value);

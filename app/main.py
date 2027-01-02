@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.auth import validate_auth_config
+from app.security_headers import register_security_headers
 from app.billing import validate_billing_config
 from app.db import init_db
 from app.db_runtime import validate_runtime_config
@@ -64,16 +65,17 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Gestión Gastos", version=APP_VERSION, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+register_security_headers(app)
 
 
 @app.get("/api/version")
 def get_version() -> dict[str, str]:
-    """Return the active application version."""
     return {"version": APP_VERSION}
+
+
 @app.get("/")
 def serve_index():
-    headers = {"Cache-Control": "no-store, no-cache, must-revalidate"}
-    return HTMLResponse(render_index_html(STATIC_DIR), headers=headers)
+    return HTMLResponse(render_index_html(STATIC_DIR), headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
 
 
 @app.get("/api/health")
@@ -86,14 +88,5 @@ def health():
     return payload
 
 
-app.include_router(auth.router)
-app.include_router(billing.router)
-app.include_router(settings.router)
-app.include_router(uploads.router)
-app.include_router(transactions.router)
-app.include_router(categories.router)
-app.include_router(analytics.router)
-app.include_router(projections.router)
-app.include_router(privacy.router)
-app.include_router(reconciliations.router)
-app.include_router(ai.router)
+for _r in (auth, billing, settings, uploads, transactions, categories, analytics, projections, privacy, reconciliations, ai):
+    app.include_router(_r.router)

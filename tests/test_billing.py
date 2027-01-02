@@ -518,3 +518,62 @@ def test_sqlite_v7_to_v8_migration_preserves_users(tmp_path, monkeypatch):
         assert "idx_subscriptions_status" in indexes
     finally:
         check.close()
+
+
+def _post_signed(client: TestClient, evt: dict):
+    body = json.dumps(evt).encode("utf-8")
+    sig = _sign_stripe_payload(body, "whsec_test_secret_1234567890")
+    return client.post("/api/billing/webhook", content=body, headers={"Stripe-Signature": sig})
+
+
+def test_webhook_concurrent_processing_is_not_reprocessed(billing_env):
+    evt = {"id": "evt_conc_1", "type": "ping", "data": {"object": {}}}
+    with TestClient(app) as client:
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO stripe_webhook_events (event_id, event_type, status, payload_hash) "
+                "VALUES ('evt_conc_1', 'ping', 'processing', 'x')"
+            )
+        # Fresh 'processing' event -> another worker owns it
+        assert _post_signed(client, evt).status_code == 409
+
+        # Stale 'processing' event can be reclaimed
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE stripe_webhook_events SET received_at = '2000-01-01 00:00:00' WHERE event_id = 'evt_conc_1'"
+            )
+        assert _post_signed(client, evt).status_code == 200
+        assert _post_signed(client, evt).json().get("duplicate") is True
+
+
+def test_trial_only_for_first_subscription(billing_env, monkeypatch):
+    monkeypatch.setenv("STRIPE_TRIAL_DAYS", "7")
+    fake = _FakeStripeClient()
+    monkeypatch.setattr("app.billing.get_stripe_client", lambda: fake)
+    with TestClient(app) as client:
+        uid, csrf = _register_and_login(client)
+        hdr = {"X-CSRF-Token": csrf}
+        assert client.post("/api/billing/checkout-session", json={"plan_code": "pro_monthly"}, headers=hdr).status_code == 200
+        assert fake.checkout_calls[-1]["subscription_data"]["trial_period_days"] == 7
+
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO subscriptions (user_id, stripe_customer_id, stripe_subscription_id, "
+                "stripe_price_id, plan_code, status) "
+                "VALUES (?, 'cus_test_001', 'sub_old', 'price_monthly_123', 'pro_monthly', 'canceled')",
+                (uid,),
+            )
+        assert client.post("/api/billing/checkout-session", json={"plan_code": "pro_monthly"}, headers=hdr).status_code == 200
+        assert "trial_period_days" not in fake.checkout_calls[-1]["subscription_data"]
+
+
+def test_resolve_user_skips_rls_subscription_lookup_in_postgres():
+    from app.billing import _resolve_user_id_from_stripe
+
+    class _Conn:
+        is_postgres = True
+
+        def execute(self, *a, **k):
+            raise AssertionError("subscriptions must not be queried via system connection in PG")
+
+    assert _resolve_user_id_from_stripe(_Conn(), None, subscription_id="sub_x") is None

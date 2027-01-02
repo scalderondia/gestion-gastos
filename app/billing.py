@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import logging
 import os
@@ -16,6 +16,7 @@ from app.db_runtime import runtime_conn, system_conn
 
 logger = logging.getLogger(__name__)
 
+WEBHOOK_PROCESSING_TIMEOUT_MINUTES = 5
 ENTITLED_STATUSES = frozenset({"active", "trialing"})
 
 PLAN_CATALOG_META = (
@@ -307,7 +308,8 @@ def create_checkout_session_for_user(
     trial_days = get_trial_days()
 
     sub_data: dict[str, Any] = {"metadata": {"user_id": user.id, "plan_code": plan_code}}
-    if trial_days > 0:
+    # Trial only for users who never had a subscription (anti trial-abuse).
+    if trial_days > 0 and existing_sub is None:
         sub_data["trial_period_days"] = trial_days
 
     try:
@@ -393,7 +395,8 @@ def _resolve_user_id_from_stripe(
         ).fetchone()
         if row:
             return row["id"]
-    if subscription_id:
+    # subscriptions is RLS-protected: a system connection (no tenant) sees no rows in PG.
+    if subscription_id and not getattr(conn, "is_postgres", False):
         row = conn.execute(
             "SELECT user_id FROM subscriptions WHERE stripe_subscription_id = ?",
             (subscription_id,),
@@ -615,29 +618,36 @@ def process_stripe_webhook(payload: bytes, sig_header: str | None) -> dict[str, 
     payload_hash = hashlib.sha256(payload).hexdigest()
 
     with system_conn() as conn:
-        existing = conn.execute(
-            "SELECT status FROM stripe_webhook_events WHERE event_id = ?",
-            (event_id,),
-        ).fetchone()
-        if existing:
-            if existing["status"] == "processed":
-                return {"received": True, "duplicate": True}
-            conn.execute(
+        inserted = conn.execute(
+            """
+            INSERT INTO stripe_webhook_events (event_id, event_type, status, payload_hash)
+            VALUES (?, ?, 'processing', ?)
+            ON CONFLICT(event_id) DO NOTHING
+            """,
+            (event_id, event_type, payload_hash),
+        ).rowcount
+        if not inserted:
+            # Atomic claim: only retry failed events or stale 'processing' ones.
+            stale_cutoff = (
+                datetime.now(timezone.utc) - timedelta(minutes=WEBHOOK_PROCESSING_TIMEOUT_MINUTES)
+            ).strftime("%Y-%m-%d %H:%M:%S")
+            claimed = conn.execute(
                 """
                 UPDATE stripe_webhook_events
-                SET status = 'processing', payload_hash = ?, error_message = NULL
+                SET status = 'processing', payload_hash = ?, error_message = NULL,
+                    received_at = CURRENT_TIMESTAMP
                 WHERE event_id = ?
+                  AND (status = 'failed' OR (status = 'processing' AND received_at < ?))
                 """,
-                (payload_hash, event_id),
-            )
-        else:
-            conn.execute(
-                """
-                INSERT INTO stripe_webhook_events (event_id, event_type, status, payload_hash)
-                VALUES (?, ?, 'processing', ?)
-                """,
-                (event_id, event_type, payload_hash),
-            )
+                (payload_hash, event_id, stale_cutoff),
+            ).rowcount
+            if not claimed:
+                current = conn.execute(
+                    "SELECT status FROM stripe_webhook_events WHERE event_id = ?", (event_id,)
+                ).fetchone()
+                if current and current["status"] == "processed":
+                    return {"received": True, "duplicate": True}
+                raise HTTPException(status_code=409, detail="Evento de webhook en procesamiento")
 
     handled_events = {
         "checkout.session.completed",
