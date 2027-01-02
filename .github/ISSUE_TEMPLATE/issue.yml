@@ -1,0 +1,43 @@
+name: Issue (Backlog)
+description: Crear un issue con etiquetas y dependencias compatibles con la automatización de Hermes y GitHub Actions.
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Al crear el issue, asigna **un `type:*`**, **un `prio:*`** y **exactamente un `status:*`** (`status:ready` si no tiene dependencias abiertas, o `status:blocked` si depende de otro issue abierto).
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Resumen / Problema
+      description: Qué se necesita hacer y por qué.
+    validations:
+      required: true
+
+  - type: textarea
+    id: depends_on
+    attributes:
+      label: Depende de
+      description: Lista de issues bloqueantes con formato `#N` (uno por línea, ej. `- #123`). Déjalo vacío si no tiene dependencias.
+      placeholder: |
+        - #123
+        - #124
+    validations:
+      required: false
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: Solución esperada / Alcance
+      description: Qué cambios se esperan para resolver este issue.
+    validations:
+      required: false
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Criterio de Cierre
+      description: Cómo verificar que el issue quedó completo.
+    validations:
+      required: false

@@ -61,3 +61,8 @@ node --test tests/frontend/unit.test.js
   - `docs/decisions/analytics-projections.md` (`app/analytics.py`, `app/projections.py`, `app/categorizer.py`)
   - `docs/decisions/api-routers.md` (`app/main.py`, `app/schemas.py`, `app/helpers.py`, `app/routers/*`)
   - `docs/decisions/frontend.md` (`app/static/index.html`, `app/static/styles.css`, `app/static/js/*`)
+
+## Convención de Issues y PRs
+- Usar `.github/ISSUE_TEMPLATE/issue.yml`: asignar un `type:*`, un `prio:*` y exactamente un `status:*` (`status:ready` o `status:blocked`).
+- Declarar dependencias bloqueantes siempre con `#N` en `## Depende de` (`- #123`) o `Depende de #123` / `Blocked by: #123` para que `close-linked-issues.yml` desbloquee automáticamente al cerrar la última dependencia.
+- En todo PR, incluir `Closes #<N>` para cerrar el issue, limpiar `status:ready`/`status:in-progress` y disparar el desbloqueo de dependientes.
