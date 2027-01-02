@@ -4,70 +4,208 @@ on:
   pull_request_target:
     types: [closed]
     branches: [develop]
+  issues:
+    types: [closed]
 
 permissions:
   issues: write
 
 jobs:
-  close-linked-issues:
-    if: github.event.pull_request.merged == true
+  close-and-unblock:
+    if: >-
+      (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true) ||
+      (github.event_name == 'issues' && !github.event.issue.pull_request)
     runs-on: ubuntu-latest
     steps:
-      - name: Close issues referenced with closing keywords
+      - name: Close linked issues and unblock dependents
         uses: actions/github-script@v7
         with:
           script: |
-            const pr = context.payload.pull_request;
-            const text = `${pr.title || ''}\n${pr.body || ''}`;
-            const regex = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b/gi;
-            const issueNumbers = [...new Set([...text.matchAll(regex)].map(m => Number(m[1])))];
+            function parseDependencies(body) {
+              if (!body) return [];
+              const lines = body.split(/\r?\n/);
+              const deps = new Set();
 
-            if (issueNumbers.length === 0) {
-              core.info('No linked closing issue references found.');
-              return;
+              // 1. Heading section: "## Depende de" / "## Blocked by" / "## Dependencies"
+              for (let i = 0; i < lines.length; i++) {
+                if (/^\s*#{1,6}\s*(?:depende\s+de|dependencias?|blocked\s+by|dependencies?)\s*:?\s*$/i.test(lines[i])) {
+                  for (let j = i + 1; j < lines.length; j++) {
+                    const ln = lines[j];
+                    if (/^\s*#{1,6}\s+/.test(ln)) break;
+                    if (!ln.trim()) {
+                      // Allow single blank line only if next non-empty line is a list item
+                      const next = lines[j + 1] || '';
+                      if (/^\s*[-*+]\s+/.test(next)) continue;
+                      break;
+                    }
+                    for (const m of ln.matchAll(/#(\d+)\b/g)) {
+                      deps.add(Number(m[1]));
+                    }
+                  }
+                }
+              }
+
+              // 2. Inline line: "Depende de #51 y #52." / "Blocked by: #122, #52"
+              for (const raw of lines) {
+                const line = raw.replace(/^\s*(?:[-*+]\s+|>\s+|\*\*)*/, '').trim();
+                const m = line.match(/^(?:depende\s+de|blocked\s+by|depends\s+on)\s*:?\s*(.+)$/i);
+                if (!m) continue;
+                const clause = m[1];
+                for (const ref of clause.matchAll(/#(\d+)\b/g)) {
+                  deps.add(Number(ref[1]));
+                }
+              }
+
+              return [...deps];
             }
 
-            for (const issue_number of issueNumbers) {
-              const { data: issue } = await github.rest.issues.get({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number,
-              });
-
-              if (issue.pull_request) {
-                core.info(`#${issue_number} is a PR, skipping.`);
-                continue;
-              }
-              if (issue.state !== 'open') {
-                core.info(`Issue #${issue_number} is already ${issue.state}, skipping.`);
-                continue;
-              }
-
+            async function safeRemoveLabel(issue_number, name) {
               try {
                 await github.rest.issues.removeLabel({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   issue_number,
-                  name: 'status:ready',
+                  name,
                 });
               } catch (err) {
                 if (err.status !== 404) throw err;
               }
+            }
 
+            const closedIssueNumbers = new Set();
+
+            if (context.eventName === 'pull_request_target') {
+              const pr = context.payload.pull_request;
+              const text = `${pr.title || ''}\n${pr.body || ''}`;
+              const regex = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b/gi;
+              const issueNumbers = [...new Set([...text.matchAll(regex)].map(m => Number(m[1])))];
+
+              if (issueNumbers.length === 0) {
+                core.info('No linked closing issue references found.');
+              }
+
+              for (const issue_number of issueNumbers) {
+                const { data: issue } = await github.rest.issues.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number,
+                });
+
+                if (issue.pull_request) {
+                  core.info(`#${issue_number} is a PR, skipping.`);
+                  continue;
+                }
+                if (issue.state !== 'open') {
+                  core.info(`Issue #${issue_number} is already ${issue.state}, skipping.`);
+                  continue;
+                }
+
+                await safeRemoveLabel(issue_number, 'status:ready');
+                await safeRemoveLabel(issue_number, 'status:in-progress');
+
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number,
+                  body: `Cerrado automáticamente al mergear el PR #${pr.number} en \`${pr.base.ref}\`.`,
+                });
+
+                await github.rest.issues.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number,
+                  state: 'closed',
+                  state_reason: 'completed',
+                });
+
+                closedIssueNumbers.add(issue_number);
+                core.info(`Closed issue #${issue_number}.`);
+              }
+            } else if (context.eventName === 'issues') {
+              closedIssueNumbers.add(context.payload.issue.number);
+              core.info(`Issue #${context.payload.issue.number} was closed directly.`);
+            }
+
+            if (closedIssueNumbers.size === 0) {
+              core.info('No issues closed in this event; skipping unblock check.');
+              return;
+            }
+
+            const blockedIssues = await github.paginate(github.rest.issues.listForRepo, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'status:blocked',
+              per_page: 100,
+            });
+
+            const stateCache = new Map();
+            for (const num of closedIssueNumbers) {
+              stateCache.set(num, 'closed');
+            }
+
+            async function getIssueState(issue_number) {
+              if (stateCache.has(issue_number)) return stateCache.get(issue_number);
+              try {
+                const { data } = await github.rest.issues.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number,
+                });
+                stateCache.set(issue_number, data.state);
+                return data.state;
+              } catch (err) {
+                if (err.status === 404) {
+                  stateCache.set(issue_number, 'missing');
+                  return 'missing';
+                }
+                throw err;
+              }
+            }
+
+            for (const candidate of blockedIssues) {
+              if (candidate.pull_request) continue;
+
+              const deps = parseDependencies(candidate.body).filter(n => n !== candidate.number);
+              if (deps.length === 0) continue;
+
+              const touchesClosed = deps.some(n => closedIssueNumbers.has(n));
+              if (!touchesClosed) continue;
+
+              let allClosed = true;
+              const stillOpen = [];
+              for (const depNum of deps) {
+                const st = await getIssueState(depNum);
+                if (st !== 'closed') {
+                  allClosed = false;
+                  stillOpen.push(`#${depNum}`);
+                }
+              }
+
+              if (!allClosed) {
+                core.info(`Issue #${candidate.number} remains blocked by: ${stillOpen.join(', ')}`);
+                continue;
+              }
+
+              const labelNames = new Set((candidate.labels || []).map(l => typeof l === 'string' ? l : l.name));
+              await safeRemoveLabel(candidate.number, 'status:blocked');
+
+              if (!labelNames.has('status:in-progress') && !labelNames.has('status:ready')) {
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: candidate.number,
+                  labels: ['status:ready'],
+                });
+              }
+
+              const depList = deps.map(n => `#${n}`).join(', ');
               await github.rest.issues.createComment({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                issue_number,
-                body: `Cerrado automáticamente al mergear el PR #${pr.number} en \`${pr.base.ref}\`.`,
+                issue_number: candidate.number,
+                body: `Desbloqueado automáticamente: se cerraron todas sus dependencias (${depList}).`,
               });
 
-              await github.rest.issues.update({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number,
-                state: 'closed',
-                state_reason: 'completed',
-              });
-
-              core.info(`Closed issue #${issue_number}.`);
+              core.info(`Unblocked issue #${candidate.number} (deps: ${depList}).`);
             }
