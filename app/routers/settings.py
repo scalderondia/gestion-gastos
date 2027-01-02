@@ -37,10 +37,14 @@ def update_settings(payload: SettingsPatch, tenant_id: str | None = Depends(get_
             "initial_balance_cash",
             "investment_balance_fintual",
             "emergency_fund_target_months",
+            "default_partner_income",
+            "salary_rollover_day",
         ):
             val = getattr(payload, key)
             if val is not None:
                 _upsert_setting(conn, key, str(val))
+        if payload.investment_account_label is not None:
+            _upsert_setting(conn, "investment_account_label", payload.investment_account_label.strip())
         return _read_settings(conn)
 
 
@@ -233,8 +237,17 @@ def create_fixed_expense(payload: FixedExpenseCreate, tenant_id: str | None = De
     active_months = _normalize_active_months(payload.active_months)
     with runtime_conn(tenant_id) as conn:
         fx_id = conn.insert_returning_id(
-            "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, active_months, notes) VALUES (?, ?, ?, ?, ?, ?)",
-            (payload.name.strip(), payload.amount, payload.entry_type, bool(payload.is_active), active_months, payload.notes),
+            "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, active_months, category_id, subcategory_id, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                payload.name.strip(),
+                payload.amount,
+                payload.entry_type,
+                bool(payload.is_active),
+                active_months,
+                payload.category_id,
+                payload.subcategory_id,
+                payload.notes,
+            ),
         )
         row = conn.execute("SELECT * FROM fixed_expenses WHERE id=?", (fx_id,)).fetchone()
     return dict(row)
@@ -254,10 +267,12 @@ def update_fixed_expense(
         amount = payload.amount if payload.amount is not None else row["amount"]
         is_active = bool(payload.is_active) if payload.is_active is not None else bool(row["is_active"])
         active_months = _normalize_active_months(payload.active_months) if "active_months" in payload.model_fields_set else row["active_months"]
+        category_id = payload.category_id if "category_id" in payload.model_fields_set else row["category_id"]
+        subcategory_id = payload.subcategory_id if "subcategory_id" in payload.model_fields_set else row["subcategory_id"]
         notes = payload.notes if payload.notes is not None else row["notes"]
         conn.execute(
-            "UPDATE fixed_expenses SET name=?, amount=?, is_active=?, active_months=?, notes=? WHERE id=?",
-            (name, amount, is_active, active_months, notes, fx_id),
+            "UPDATE fixed_expenses SET name=?, amount=?, is_active=?, active_months=?, category_id=?, subcategory_id=?, notes=? WHERE id=?",
+            (name, amount, is_active, active_months, category_id, subcategory_id, notes, fx_id),
         )
         updated = conn.execute("SELECT * FROM fixed_expenses WHERE id=?", (fx_id,)).fetchone()
     return dict(updated)

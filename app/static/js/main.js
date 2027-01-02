@@ -310,9 +310,10 @@ async function init() {
   });
   document.getElementById("editFintualInlineBtn")?.addEventListener("click", async () => {
     const cur = state.netWorth?.assets?.fintual_balance ?? 0;
+    const invLabel = state.netWorth?.assets?.investment_account_label || "Inversiones";
     const valStr = await promptDialog({
-      title: "Saldo Fintual / Inversiones",
-      message: "Ingresa tu saldo actual en Fintual / Inversiones (en pesos CLP, sin puntos):",
+      title: `Saldo ${invLabel}`,
+      message: `Ingresa tu saldo actual en ${invLabel} (en pesos CLP, sin puntos):`,
       defaultValue: String(cur),
       placeholder: "Ej. 500000",
       inputType: "text",
@@ -328,7 +329,7 @@ async function init() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ investment_balance_fintual: cleaned }),
     });
-    toast("Saldo Fintual actualizado");
+    toast(`Saldo ${invLabel} actualizado`);
     loadProjections();
   });
   document.getElementById("importFixedPayableBtn")?.addEventListener("click", async () => {

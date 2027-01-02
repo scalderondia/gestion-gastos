@@ -207,7 +207,7 @@ export function renderNetWorth(nw) {
     <div class="closing-box closing-box--ok">
       <div class="closing-box-label">Activos Líquidos</div>
       <div class="closing-box-val">${fmtCLP(a.liquid_cash || 0)}</div>
-      <div class="closing-box-sub">Débito ${fmtCLP(a.debit_balance)} · MP ${fmtCLP(a.mercado_pago_balance)} · Fintual ${fmtCLP(a.fintual_balance)}${(a.cash_balance || 0) !== 0 ? ` · Efec. ${fmtCLP(a.cash_balance)}` : ""}</div>
+      <div class="closing-box-sub">Débito ${fmtCLP(a.debit_balance)} · MP ${fmtCLP(a.mercado_pago_balance)} · ${esc(a.investment_account_label || "Inversiones")} ${fmtCLP(a.fintual_balance)}${(a.cash_balance || 0) !== 0 ? ` · Efec. ${fmtCLP(a.cash_balance)}` : ""}</div>
       ${(a.by_bank_account || []).length > 1
         ? `<div class="nw-card-breakdown">${a.by_bank_account.map((b) => `
             <div class="nw-card-row">
@@ -745,7 +745,7 @@ export function renderProjectionMonthCards(months) {
         <div class="proj-line"><span>Variables Est.</span><span style="color:#e11d48;font-weight:600">${fmtCLP(m.variable_total || 0)}</span></div>
         <div class="proj-line" style="align-items:center;">
           <span>Ingreso Pareja / Extra</span>
-          <input type="number" class="inline-input partner-inc-input" data-m="${m.month}" value="${m.partner_income ?? 300000}" min="0" step="1" style="width:90px;text-align:right;font-size:12px;padding:2px 4px;color:#059669;font-weight:600;" title="Editar ingreso pareja / extra para ${fmtMonth(m.month)}" />
+          <input type="number" class="inline-input partner-inc-input" data-m="${m.month}" value="${m.partner_income ?? 0}" min="0" step="1" style="width:90px;text-align:right;font-size:12px;padding:2px 4px;color:#059669;font-weight:600;" title="Editar ingreso pareja / extra para ${fmtMonth(m.month)}" />
         </div>
         <div class="proj-line"><span>Ingresos Propios</span><span style="color:#059669;font-weight:600">+${fmtCLP(m.total_income ?? 0)}</span></div>
         <div class="proj-line"><span>Saldo sin variables</span><span style="color:${(m.projected_balance_no_vars ?? 0) >= 0 ? "#0f766e" : "#e11d48"};font-weight:600">${(m.projected_balance_no_vars ?? 0) >= 0 ? "+" : ""}${fmtCLP(m.projected_balance_no_vars ?? 0)}</span></div>

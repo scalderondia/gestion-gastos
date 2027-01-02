@@ -419,6 +419,7 @@ def compute_net_worth(
             "mercado_pago_balance": mp_balance,
             "cash_balance": cash_balance,
             "fintual_balance": fintual_balance,
+            "investment_account_label": settings.get("investment_account_label") or "Inversiones",
             "liquid_cash": liquid_cash,
             "net_liquid_cash": net_liquid_cash,
             "emergency_liquid_cash": emergency_liquid_cash,

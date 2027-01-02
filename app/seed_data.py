@@ -124,7 +124,6 @@ INITIAL_RULES = [
     ("UNIMARC", "contains", "gasto", "Alimentación", "Super", None, 30),
     ("JUMBO", "contains", "gasto", "Alimentación", "Super", None, 25),
     ("SUPERMARKET", "contains", "gasto", "Alimentación", "Super", None, 25),
-    ("DON DUENDE", "contains", "gasto", "Alimentación", "Minimarket", None, 30),
     ("ALMACEN", "contains", "gasto", "Alimentación", "Minimarket", None, 20),
     ("TANTA", "contains", "gasto", "Restaurantes", "Salidas", None, 25),
     ("THE KNIFE", "contains", "gasto", "Regalos", "General", None, 25),
@@ -161,7 +160,6 @@ INITIAL_RULES = [
     ("CINEPOLIS", "contains", "gasto", "Entretenimiento", "Cine", None, 25),
     ("PUNTO TICKET", "contains", "gasto", "Entretenimiento", "Conciertos", None, 25),
     ("AIRBNB", "contains", "gasto", "Entretenimiento", "Paseo", None, 25),
-    ("SERVINVET", "contains", "gasto", "Mascotas", "Veterinario / Remedios", None, 30),
     ("EUROPET", "contains", "gasto", "Mascotas", "Comida", None, 25),
     # Reglas específicas de Cuenta Corriente / Débito
     ("REMUNERACION", "contains", "ingreso", "Ingresos", "Sueldo", None, 95),
@@ -173,8 +171,6 @@ INITIAL_RULES = [
     ("PAGO PROVEEDORES", "contains", "ingreso", "Ingresos", "Reembolsos / Isapre", None, 85),
     ("TRANSF PARA PAGO TARJETA CMR", "contains", "pago_tarjeta", None, None, None, 100),
     ("TRANSF. PARA PAGO TARJETA", "contains", "pago_tarjeta", None, None, None, 100),
-    ("AGUA POSEIDON", "contains", "gasto", "Alimentación", "Otros", None, 70),
-    ("PAGO SERVIPAG", "contains", "gasto", "Compras / Personal", "Tarjeta Cencosud", None, 70),
 ]
 
 

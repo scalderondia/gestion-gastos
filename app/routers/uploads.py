@@ -21,6 +21,7 @@ from app.parsers import (
 from app.pdf_parser import make_dedup_key, parse_falabella_pdf
 from app.pg import is_postgres_enabled
 from app.utils import make_debit_dedup_key, make_legacy_signed_debit_dedup_key
+from app.helpers import _read_settings
 from app.projections import add_months, resolve_salary_billing_cycle
 from app.schemas import (
     ReceiptDownloadUrlOut,
@@ -261,6 +262,8 @@ def _ingest_debit_statement(
             same_or_legacy_ba_sql = "bank_account_id IS NULL"
             ba_match_params = ()
 
+        salary_rollover_day = _read_settings(conn)["salary_rollover_day"]
+
         existing = conn.execute(
             f"""
             SELECT id, saldo, monto, valor_cuota FROM transactions
@@ -324,7 +327,12 @@ def _ingest_debit_statement(
             cat_by = "auto_payment" if tx_type == "pago_tarjeta" else ("rule" if tx_type == "ingreso" else "uncategorized")
 
         effective_cycle = resolve_salary_billing_cycle(
-            tx.purchase_date, tx.description_clean, tx_type, norm_income, tx.billing_cycle
+            tx.purchase_date,
+            tx.description_clean,
+            tx_type,
+            norm_income,
+            tx.billing_cycle,
+            rollover_day=salary_rollover_day,
         )
         tx_id = conn.insert_returning_id(
             """
