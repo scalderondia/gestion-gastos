@@ -335,10 +335,10 @@ export function renderCategoriesManager() {
 
   wrap.querySelectorAll(".cat-item").forEach((el) => {
     const cid = Number(el.dataset.catId);
-    const cat = state.categories.find((c) => c.id === cid);
 
     const colorInp = el.querySelector(".cat-color-input");
     colorInp.addEventListener("change", async (e) => {
+      const cat = state.categories.find((c) => c.id === cid);
       const prevColor = safeColor(cat?.color);
       const nextColor = e.target.value;
       try {
@@ -357,6 +357,7 @@ export function renderCategoriesManager() {
 
     const nameInp = el.querySelector(".cat-name-input");
     nameInp.addEventListener("change", async (e) => {
+      const cat = state.categories.find((c) => c.id === cid);
       const prevName = cat?.name || "";
       const nextName = e.target.value.trim();
       if (!nextName) {
@@ -364,13 +365,18 @@ export function renderCategoriesManager() {
         toast("El nombre de la categoría no puede estar vacío.", true);
         return;
       }
-      if (nextName === prevName) return;
+      if (nextName === prevName) {
+        e.target.value = prevName;
+        return;
+      }
       try {
         await api(`/api/categories/${cid}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name: nextName }),
         });
+        e.target.value = nextName;
+        colorInp.setAttribute("aria-label", `Color de ${nextName}`);
         toast("Categoría actualizada");
         await loadCategories();
       } catch (err) {

@@ -189,7 +189,7 @@ export async function loadReconciliations(status = currentRecStatus, month = und
     if (currentRecMonth) qs.set("month", currentRecMonth);
     const data = await api(`/api/reconciliations?${qs}`);
     const items = data.items || [];
-    if (status === "suggested") {
+    if (status === "suggested" && !currentRecMonth) {
       updatePendingReconciliationsBadge(items.length);
     }
     if (items.length === 0) {
@@ -227,6 +227,10 @@ async function handleRecAction(url, method, okMsg) {
     await api(url, { method });
     toast(okMsg);
     await loadReconciliations(currentRecStatus);
+    if (currentRecMonth) {
+      const badgeData = await api("/api/reconciliations?status=suggested").catch(() => null);
+      if (badgeData?.items) updatePendingReconciliationsBadge(badgeData.items.length);
+    }
     if (state.tab === "transactions") await loadTransactions();
     await loadDashboard();
   } catch (err) {

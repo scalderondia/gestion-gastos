@@ -359,13 +359,13 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
           ).join("") + (hasPreset ? "" : `<option value="${esc(am)}" selected>${esc(formatActiveMonths(am))}</option>`);
           return `
             <div class="top-item fx-row" data-fx-id="${f.id}" style="padding:7px 10px;">
-              <label class="checkbox-label" style="flex:1;min-width:0;align-items:flex-start;">
-                <input type="checkbox" class="fx-toggle" ${f.is_active ? "checked" : ""} style="margin-top:2px;" />
+              <div class="checkbox-label" style="flex:1;min-width:0;align-items:flex-start;">
+                <input type="checkbox" class="fx-toggle" ${f.is_active ? "checked" : ""} aria-label="Activar ${esc(f.name)}" style="margin-top:2px;" />
                 <div style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;margin-left:4px;">
                   <input type="text" class="inline-input fx-name" value="${esc(f.name)}" aria-label="Nombre del ítem" style="font-weight:600;padding:2px 5px;font-size:12.5px;${f.is_active ? "" : "text-decoration:line-through;color:#94a3b8;"}" />
                   <input type="text" class="inline-input fx-notes" value="${esc(f.notes || "")}" placeholder="Notas (opcional)" aria-label="Notas del ítem" style="font-size:10.5px;color:#64748b;padding:1px 5px;" />
                 </div>
-              </label>
+              </div>
               <div class="item-controls">
                 <select class="inline-input fx-months" title="Meses activos" style="width:76px;font-size:11px;padding:3px 4px;${am ? "background:#fff1f2;color:#be123c;border-color:#fda4af;" : ""}">${opts}</select>
                 <input type="number" class="inline-input fx-amount" value="${f.amount}" min="0" step="1" style="width:92px;text-align:right;" />
@@ -497,13 +497,13 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
       ).join("") + (hasPreset ? "" : `<option value="${esc(am)}" selected>${esc(formatActiveMonths(am))}</option>`);
       return `
       <div class="top-item fx-row" data-fx-id="${f.id}" style="padding:7px 10px;">
-        <label class="checkbox-label" style="flex:1;min-width:0;align-items:flex-start;">
-          <input type="checkbox" class="fx-toggle" ${f.is_active ? "checked" : ""} style="margin-top:2px;" />
+        <div class="checkbox-label" style="flex:1;min-width:0;align-items:flex-start;">
+          <input type="checkbox" class="fx-toggle" ${f.is_active ? "checked" : ""} aria-label="Activar ${esc(f.name)}" style="margin-top:2px;" />
           <div style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;margin-left:4px;">
             <input type="text" class="inline-input fx-name" value="${esc(f.name)}" aria-label="Nombre del ítem" style="font-weight:600;padding:2px 5px;font-size:12.5px;${f.is_active ? "" : "text-decoration:line-through;color:#94a3b8;"}" />
             <input type="text" class="inline-input fx-notes" value="${esc(f.notes || "")}" placeholder="Notas (opcional)" aria-label="Notas del ítem" style="font-size:10.5px;color:#64748b;padding:1px 5px;" />
           </div>
-        </label>
+        </div>
         <div class="item-controls">
           <select class="inline-input fx-months" title="Meses activos" style="width:76px;font-size:11px;padding:3px 4px;${am ? "background:#fff1f2;color:#be123c;border-color:#fda4af;" : ""}">${opts}</select>
           <input type="number" class="inline-input fx-amount" value="${f.amount}" min="0" step="1" style="width:92px;text-align:right;" />

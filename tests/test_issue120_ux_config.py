@@ -260,13 +260,31 @@ def test_rules_exclude_titular_and_reapply_preserves_manual(client: TestClient):
     saved_rule2 = next(r for r in client.get("/api/rules").json() if r["id"] == saved_rule_id)
     assert bool(saved_rule2["exclude_from_summary"]) is False
 
-    # Re-apply rules (only_uncategorized=false) preserves manual categorizations
-    tx_auto = _create_manual_tx(client, description="CAFE_AUTO_123", category_id=cat_a)
+    # Re-apply rules (only_uncategorized=false) updates rule-categorized txs while preserving manual categorizations
+    tx_auto = _create_manual_tx(client, description="CAFE_AUTO_123")
+    assert tx_auto["categorized_by"] == "uncategorized"
     tx_manual = _create_manual_tx(client, description="CAFE_AUTO_123 MANUAL", category_id=cat_a)
-    # Mark tx_manual explicitly manual
-    client.patch(f"/api/transactions/{tx_manual['id']}", json={"category_id": cat_a})
-    # Reset tx_auto to rule-categorized via API create rule then change priority
-    client.post(
+    assert tx_manual["categorized_by"] == "manual"
+
+    # Categorize tx_auto via an initial rule to cat_a so categorized_by becomes "rule"
+    first_rule = client.post(
+        "/api/rules",
+        json={
+            "pattern": "CAFE_AUTO",
+            "match_type": "contains",
+            "tx_type": "gasto",
+            "category_id": cat_a,
+            "priority": 50,
+            "apply_now": True,
+        },
+    )
+    assert first_rule.status_code == 200, first_rule.text
+    txs_mid = {t["id"]: t for t in client.get("/api/transactions?month=2026-11").json()["items"]}
+    assert txs_mid[tx_auto["id"]]["category_id"] == cat_a
+    assert txs_mid[tx_auto["id"]]["categorized_by"] == "rule"
+
+    # Add a higher-priority rule pointing to cat_b without applying yet
+    second_rule = client.post(
         "/api/rules",
         json={
             "pattern": "CAFE_AUTO_123",
@@ -277,15 +295,18 @@ def test_rules_exclude_titular_and_reapply_preserves_manual(client: TestClient):
             "apply_now": False,
         },
     )
+    assert second_rule.status_code == 200, second_rule.text
+
     # Apply rules with only_uncategorized=false
     reapply = client.post("/api/rules/apply?only_uncategorized=false")
     assert reapply.status_code == 200, reapply.text
     txs_after = {t["id"]: t for t in client.get("/api/transactions?month=2026-11").json()["items"]}
+    # tx_auto was categorized by rule, so it must be updated to cat_b
+    assert txs_after[tx_auto["id"]]["category_id"] == cat_b
+    assert txs_after[tx_auto["id"]]["categorized_by"] == "rule"
     # tx_manual was categorized manually, so it must retain cat_a
     assert txs_after[tx_manual["id"]]["category_id"] == cat_a
     assert txs_after[tx_manual["id"]]["categorized_by"] == "manual"
-    # tx_auto was also created via manual endpoint so its categorized_by is checked too
-    assert tx_auto["id"] in txs_after
 
 
 def test_multicurrency_usd_workspace_budget_and_limit(client: TestClient):
