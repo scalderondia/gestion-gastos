@@ -150,6 +150,9 @@ class SettingsPatch(BaseModel):
     initial_balance_cash: int | None = None
     investment_balance_fintual: int | None = Field(default=None, ge=0)
     emergency_fund_target_months: int | None = Field(default=None, ge=1, le=24)
+    default_partner_income: int | None = Field(default=None, ge=0)
+    salary_rollover_day: int | None = Field(default=None, ge=1, le=31)
+    investment_account_label: str | None = Field(default=None, min_length=1, max_length=60)
 
 
 class FixedExpenseCreate(BaseModel):
@@ -158,6 +161,8 @@ class FixedExpenseCreate(BaseModel):
     entry_type: Literal["expense", "income", "variable"] = "expense"
     is_active: bool = True
     active_months: str | None = None
+    category_id: int | None = None
+    subcategory_id: int | None = None
     notes: str | None = None
 
 
@@ -166,6 +171,8 @@ class FixedExpensePatch(BaseModel):
     amount: int | None = Field(default=None, ge=0)
     is_active: bool | None = None
     active_months: str | None = None
+    category_id: int | None = None
+    subcategory_id: int | None = None
     notes: str | None = None
 
 

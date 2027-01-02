@@ -276,7 +276,7 @@ export function renderKPIs(k, opts = {}) {
           <span class="pill pill-ok">Abonos</span>
         </div>
         <div class="kpi-value" style="color:#059669">${fmtCLP(k.income_total)}</div>
-        <div class="kpi-meta">Sueldo, reembolsos Isapre y transferencias recibidas</div>
+        <div class="kpi-meta">Sueldo, reembolsos y transferencias recibidas</div>
       </div>
 
       <div class="kpi-card">
@@ -547,13 +547,13 @@ export function renderBudgetBars(byCat) {
         extraNotes.push(`+${fmtCLP(c.spent_installments)} en cuotas anteriores`);
       }
       if (isSingle && (c.spent_fixed_excluded || 0) > 0) {
-        extraNotes.push(`excl. ${fmtCLP(c.spent_fixed_excluded)} Psicólogo fijo`);
+        extraNotes.push(`excl. ${fmtCLP(c.spent_fixed_excluded)} gasto fijo`);
       }
       const extraNoteHtml = extraNotes.length > 0
         ? `<div style="font-size:11px;color:#64748b;margin-top:3px;">${extraNotes.join(" · ")}</div>`
         : "";
       const isapreHtml = (c.isapre_reimbursement || 0) > 0
-        ? `<div style="font-size:11px;color:#059669;margin-top:3px;">Reembolso Isapre: −${fmtCLP(c.isapre_reimbursement)}</div>`
+        ? `<div style="font-size:11px;color:#059669;margin-top:3px;">Reembolso salud: −${fmtCLP(c.isapre_reimbursement)}</div>`
         : "";
 
       let subsHtml = "";

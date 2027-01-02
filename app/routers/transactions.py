@@ -14,7 +14,9 @@ from app.auth import require_auth
 from app.categorizer import apply_rules_to_existing, validate_regex_pattern
 from app.db_runtime import get_tenant_user_id, runtime_conn
 from app.helpers import (
-    _has_fixed_psicologo,
+    _get_fixed_excluded_links,
+    _is_excluded_by_fixed_expense,
+    _read_settings,
     _resolve_bank_account_id,
     _resolve_credit_card_id,
     ensure_month_pending_items_seeded,
@@ -36,7 +38,8 @@ router = APIRouter(tags=["transactions"], dependencies=[Depends(require_auth)])
 
 def _compute_tx_budget_status(
     tx: dict,
-    has_fixed_psicologo: bool,
+    excluded_cats: set[int],
+    excluded_pairs: set[tuple[int, int]],
     base_budgets: dict[int, int],
     month_overrides: dict[tuple[str, int], int],
     month_mode: str = "billing_cycle",
@@ -49,13 +52,8 @@ def _compute_tx_budget_status(
     if int(tx.get("cuotas_pendientes") or 0) > 0:
         return (False, "cuota")
     cat_id = tx.get("category_id")
-    cat_name = tx.get("category_name") or ""
-    sub_low = (tx.get("subcategory_name") or "").lower()
-    if (
-        has_fixed_psicologo
-        and cat_name == "Salud"
-        and ("psicolog" in sub_low or "psicólog" in sub_low)
-    ):
+    sub_id = tx.get("subcategory_id")
+    if _is_excluded_by_fixed_expense(cat_id, sub_id, excluded_cats, excluded_pairs):
         return (False, "gasto_fijo")
     if cat_id is None:
         return (False, "sin_categoria")
@@ -73,7 +71,7 @@ def _compute_tx_budget_status(
 def _annotate_tx_budget_rows(conn, rows: list[dict], month_mode: str = "billing_cycle") -> list[dict]:
     if not rows:
         return rows
-    has_fixed_psico = _has_fixed_psicologo(conn)
+    excluded_cats, excluded_pairs = _get_fixed_excluded_links(conn)
     cat_ids = sorted({int(r["category_id"]) for r in rows if r.get("category_id") is not None})
     months = sorted(
         {str(m) for r in rows for m in (r.get("billing_cycle"), r.get("purchase_month")) if m}
@@ -100,7 +98,7 @@ def _annotate_tx_budget_rows(conn, rows: list[dict], month_mode: str = "billing_
             }
     for row in rows:
         in_b, reason = _compute_tx_budget_status(
-            row, has_fixed_psico, base_budgets, month_overrides, month_mode=month_mode
+            row, excluded_cats, excluded_pairs, base_budgets, month_overrides, month_mode=month_mode
         )
         row["in_budget"] = in_b
         row["budget_exclusion_reason"] = reason
@@ -321,7 +319,7 @@ def list_transactions(
             )
             in_budget_total = 0
             if total > 0:
-                has_fixed_psico = _has_fixed_psicologo(conn)
+                excluded_cats, excluded_pairs = _get_fixed_excluded_links(conn)
                 base_budgets = {
                     int(r["id"]): int(r["monthly_budget"] or 0)
                     for r in conn.execute("SELECT id, monthly_budget FROM categories").fetchall()
@@ -334,28 +332,22 @@ def list_transactions(
                     f"""
                     SELECT
                         t.category_id,
-                        c.name AS category_name,
-                        s.name AS subcategory_name,
+                        t.subcategory_id,
                         {ym_expr} AS ym,
                         COALESCE(SUM(t.valor_cuota), 0) AS amt
                     FROM transactions t
-                    LEFT JOIN categories c ON c.id = t.category_id
-                    LEFT JOIN subcategories s ON s.id = t.subcategory_id
                     WHERE {where_sql}
                       AND COALESCE(t.exclude_from_summary, FALSE) = FALSE
                       AND t.tx_type = 'gasto'
                       AND COALESCE(t.cuotas_pendientes, 0) <= 0
                       AND t.category_id IS NOT NULL
-                    GROUP BY t.category_id, c.name, s.name, {ym_expr}
+                    GROUP BY t.category_id, t.subcategory_id, {ym_expr}
                     """,
                     params,
                 ).fetchall()
                 for gr in grp_rows:
-                    sub_low = (gr["subcategory_name"] or "").lower()
-                    if (
-                        has_fixed_psico
-                        and (gr["category_name"] or "") == "Salud"
-                        and ("psicolog" in sub_low or "psicólog" in sub_low)
+                    if _is_excluded_by_fixed_expense(
+                        gr["category_id"], gr["subcategory_id"], excluded_cats, excluded_pairs
                     ):
                         continue
                     cat_id = int(gr["category_id"])
@@ -792,7 +784,12 @@ def create_manual_transaction(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=f"Fecha de compra inválida: {exc}") from exc
             billing_cycle = resolve_salary_billing_cycle(
-                payload.purchase_date, desc_clean, payload.tx_type, is_income_val, base_cycle
+                payload.purchase_date,
+                desc_clean,
+                payload.tx_type,
+                is_income_val,
+                base_cycle,
+                rollover_day=_read_settings(conn)["salary_rollover_day"],
             )
 
         if payload.account_type == "debit_checking":

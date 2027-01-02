@@ -5,7 +5,7 @@ from app.db import get_conn
 from app.utils import account_numbers_match, normalize_account_digits
 
 
-CURRENT_SCHEMA_VERSION = 16
+CURRENT_SCHEMA_VERSION = 17
 
 
 def migrate(db_path: Path | None = None) -> None:
@@ -671,6 +671,21 @@ def migrate(db_path: Path | None = None) -> None:
             cols_users = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
             if cols_users and "token_version" not in cols_users:
                 conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
+
+        # v17: relación opcional category_id / subcategory_id en fixed_expenses
+        if user_ver < 17:
+            cols_fx = {r[1] for r in conn.execute("PRAGMA table_info(fixed_expenses)").fetchall()}
+            if "category_id" not in cols_fx:
+                conn.execute(
+                    "ALTER TABLE fixed_expenses ADD COLUMN category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL"
+                )
+            if "subcategory_id" not in cols_fx:
+                conn.execute(
+                    "ALTER TABLE fixed_expenses ADD COLUMN subcategory_id INTEGER REFERENCES subcategories(id) ON DELETE SET NULL"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_fixed_expenses_cat_sub ON fixed_expenses(category_id, subcategory_id)"
+            )
 
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 

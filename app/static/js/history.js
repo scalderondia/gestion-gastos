@@ -348,6 +348,7 @@ export function renderMonthHealthCard(month, kpis, forecast, byCatArg) {
   const emMonths = nw?.emergency_months ?? null;
   const emTarget = nw?.emergency_target_months ?? 6;
   const fintualBal = nw?.assets?.fintual_balance ?? 0;
+  const invLabel = nw?.assets?.investment_account_label || "Inversiones";
   const liqCash = nw?.assets?.liquid_cash ?? 0;
   const netLiq = nw?.assets?.net_liquid_cash ?? liqCash;
   const cycleDue = nw?.liabilities?.current_cycle_due ?? 0;
@@ -357,8 +358,8 @@ export function renderMonthHealthCard(month, kpis, forecast, byCatArg) {
     value: emMonths != null ? `${emMonths.toFixed(2).replace(".", ",")} meses` : "—",
     sub: nw
       ? (cycleDue > 0
-        ? `Liquidez neta ${fmtCLP(netLiq)} (−${fmtCLP(cycleDue)} ciclo)${fintualBal === 0 ? " · Fintual en $0 (Config.)" : ""}`
-        : `Liquidez neta ${fmtCLP(netLiq)}${fintualBal === 0 ? " · Fintual en $0 (Config.)" : ""}`)
+        ? `Liquidez neta ${fmtCLP(netLiq)} (−${fmtCLP(cycleDue)} ciclo)${fintualBal === 0 ? ` · ${invLabel} en $0 (Config.)` : ""}`
+        : `Liquidez neta ${fmtCLP(netLiq)}${fintualBal === 0 ? ` · ${invLabel} en $0 (Config.)` : ""}`)
       : "Sin datos de liquidez",
     meta: `Meta: 3–${emTarget} meses`,
     status: emStatus,
@@ -384,7 +385,7 @@ export function renderMonthHealthCard(month, kpis, forecast, byCatArg) {
     .map((t) => {
       const sm = statusMeta[t.status] || statusMeta.warn;
       return `
-        <div class="health-tile status-${t.status}${t.goSettings ? " clickable" : ""}" ${t.goSettings ? 'data-health-action="settings" title="Ir a Configuración para cargar tu saldo de Fintual"' : ""}>
+        <div class="health-tile status-${t.status}${t.goSettings ? " clickable" : ""}" ${t.goSettings ? 'data-health-action="settings" title="Ir a Configuración para cargar tu saldo de inversiones"' : ""}>
           <div class="health-tile-top">
             <span class="health-tile-label">${esc(t.label)}</span>
             <span style="font-size:12px;" title="${sm.label}">${sm.icon}</span>

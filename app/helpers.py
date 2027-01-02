@@ -8,25 +8,37 @@ from app.projections import add_months, build_installment_projections
 from app.utils import account_numbers_match, normalize_account_digits
 
 
-def _read_settings(conn) -> dict[str, int]:
-    keys = (
+def _read_settings(conn) -> dict[str, int | str]:
+    int_keys = (
         "cmr_credit_limit",
         "initial_balance_mercado_pago",
         "initial_balance_cash",
         "investment_balance_fintual",
         "emergency_fund_target_months",
+        "default_partner_income",
+        "salary_rollover_day",
     )
+    str_keys = ("investment_account_label",)
+    all_keys = int_keys + str_keys
     rows = conn.execute(
-        f"SELECT key, value FROM app_settings WHERE key IN ({','.join('?' for _ in keys)})",
-        keys,
+        f"SELECT key, value FROM app_settings WHERE key IN ({','.join('?' for _ in all_keys)})",
+        all_keys,
     ).fetchall()
-    m = {r["key"]: int(r["value"]) for r in rows}
+    raw = {r["key"]: r["value"] for r in rows}
+    m: dict[str, int] = {}
+    for k in int_keys:
+        if k in raw and raw[k] is not None and str(raw[k]).strip() != "":
+            m[k] = int(raw[k])
+    label = (raw.get("investment_account_label") or "").strip() or "Inversiones"
     return {
         "cmr_credit_limit": m.get("cmr_credit_limit", 0),
         "initial_balance_mercado_pago": m.get("initial_balance_mercado_pago", 0),
         "initial_balance_cash": m.get("initial_balance_cash", 0),
         "investment_balance_fintual": m.get("investment_balance_fintual", 0),
         "emergency_fund_target_months": m.get("emergency_fund_target_months", 6),
+        "default_partner_income": m.get("default_partner_income", 0),
+        "salary_rollover_day": m.get("salary_rollover_day", 24),
+        "investment_account_label": label,
     }
 
 
@@ -125,19 +137,43 @@ def _resolve_bank_account_id(
     return row["id"] if row else None
 
 
-def _has_fixed_psicologo(conn) -> bool:
-    return (
-        conn.execute(
-            """
-            SELECT 1 FROM fixed_expenses
-            WHERE entry_type = 'expense'
-              AND is_active = TRUE
-              AND (LOWER(name) LIKE '%psicolog%' OR LOWER(name) LIKE '%psicólog%')
-            LIMIT 1
-            """
-        ).fetchone()
-        is not None
-    )
+def _get_fixed_excluded_links(conn) -> tuple[set[int], set[tuple[int, int]]]:
+    """Retorna (category_ids, (category_id, subcategory_id)) de gastos fijos activos vinculados."""
+    rows = conn.execute(
+        """
+        SELECT category_id, subcategory_id
+        FROM fixed_expenses
+        WHERE entry_type = 'expense'
+          AND is_active = TRUE
+          AND (category_id IS NOT NULL OR subcategory_id IS NOT NULL)
+        """
+    ).fetchall()
+    excluded_cats: set[int] = set()
+    excluded_pairs: set[tuple[int, int]] = set()
+    for r in rows:
+        cid = r["category_id"]
+        sid = r["subcategory_id"]
+        if cid is not None and sid is None:
+            excluded_cats.add(int(cid))
+        elif cid is not None and sid is not None:
+            excluded_pairs.add((int(cid), int(sid)))
+    return excluded_cats, excluded_pairs
+
+
+def _is_excluded_by_fixed_expense(
+    cat_id: int | None,
+    sub_id: int | None,
+    excluded_cats: set[int],
+    excluded_pairs: set[tuple[int, int]],
+) -> bool:
+    if cat_id is None:
+        return False
+    cid = int(cat_id)
+    if cid in excluded_cats:
+        return True
+    if sub_id is not None and (cid, int(sub_id)) in excluded_pairs:
+        return True
+    return False
 
 
 def _import_third_party_for_month(conn, ym: str) -> dict:
@@ -271,7 +307,6 @@ def _fixed_expense_matches_tx(fx_name: str, fx_notes: str | None, fx_amount: int
         "crunchy": ("crunchy",),
         "gemini": ("gemini", "google one"),
         "movistar": ("movistar",),
-        "psicologo": ("psico", "terapia"),
         "seguro": ("seguro", "bci seguros", "hdi", "sura", "mapfre", "consorcio"),
     }
     stop_words = {"de", "la", "el", "los", "las", "del", "casa", "auto", "depto", "mensual", "roll"}

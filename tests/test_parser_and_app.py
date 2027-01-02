@@ -561,10 +561,6 @@ def test_sync_variable_expenses_includes_all_classified_months_and_late_start(tm
             """,
             (cats["Viajes / Vacaciones"],),
         )
-        # Psicologo en gastos fijos -> debe excluirse la subcategoria Psicólogo del variable Salud
-        conn.execute(
-            "INSERT INTO fixed_expenses (name, amount, entry_type, is_active) VALUES ('Psicologo', 46600, 'expense', 1)"
-        )
         psico_sub = conn.execute(
             "SELECT id FROM subcategories WHERE category_id = ? AND name = 'Psicólogo'",
             (cats["Salud"],),
@@ -573,6 +569,11 @@ def test_sync_variable_expenses_includes_all_classified_months_and_late_start(tm
             "INSERT INTO subcategories (category_id, name) VALUES (?, 'Psicólogo')",
             (cats["Salud"],),
         ).lastrowid
+        # Psicologo en gastos fijos vinculado -> debe excluirse la subcategoria del variable Salud
+        conn.execute(
+            "INSERT INTO fixed_expenses (name, amount, entry_type, is_active, category_id, subcategory_id) VALUES ('Psicologo', 46600, 'expense', 1, ?, ?)",
+            (cats["Salud"], psico_sub_id),
+        )
         farm_sub_id = conn.execute(
             "SELECT id FROM subcategories WHERE category_id = ? AND name = 'Farmacia'",
             (cats["Salud"],),
@@ -608,12 +609,8 @@ def test_sync_variable_expenses_includes_all_classified_months_and_late_start(tm
     assert items["Mascotas"]["amount"] == 40000
     assert "4 meses: Abr-Jul" in items["Mascotas"]["notes"]
 
-    assert items["Salud (sin Psicólogo)"]["amount"] == 60000
-    assert "sin Psicólogo" in items["Salud (sin Psicólogo)"]["notes"]
-
-    assert items["Vacaciones Invierno"]["amount"] == 200000
-    assert items["Vacaciones Invierno"]["active_months"] == "7,8"
-    assert "Viajes / Vacaciones" not in items
+    assert items["Salud"]["amount"] == 60000
+    assert "Vacaciones Invierno" not in items
 
 
 def test_phases_1_to_4_scenarios_cae_networth_pacing_and_suggestions(tmp_path: Path):
@@ -1500,7 +1497,13 @@ def test_budget_inclusion_metadata_and_transactions_scope_filter(client: TestCli
     if not any("psicolog" in f["name"].lower() and f["entry_type"] == "expense" for f in fxs):
         assert client.post(
             "/api/fixed-expenses",
-            json={"name": "Psicologo", "amount": 80000, "entry_type": "expense"},
+            json={
+                "name": "Psicologo",
+                "amount": 80000,
+                "entry_type": "expense",
+                "category_id": salud["id"],
+                "subcategory_id": psico_id,
+            },
         ).status_code == 200
 
     # 1) Compra Farmacia en 1 cuota -> EN presupuesto

@@ -644,7 +644,7 @@ test.describe("Frontend Unit Tests - Emergency Fund Net Liquidity (Issue #65)", 
       state.netWorth.liabilities.current_cycle_due = 0;
       state.netWorth.assets.net_liquid_cash = 1000000;
       renderMonthHealthCard("2026-11", { income_total: 2000000 }, null);
-      assert.ok(grid.innerHTML.includes("Liquidez neta $1.000.000 · Fintual en $0 (Config.)"));
+      assert.ok(grid.innerHTML.includes("Liquidez neta $1.000.000 · Inversiones en $0 (Config.)"));
     } finally {
       global.document.getElementById = prevGetEl;
     }
