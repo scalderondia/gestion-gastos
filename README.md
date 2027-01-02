@@ -45,6 +45,7 @@ Luego abrir `http://127.0.0.1:8000` en el navegador.
 SQLite sigue siendo el backend por defecto. La capa PostgreSQL (`app/pg.py`) solo se activa con `DATABASE_URL`.
 
 - `DATABASE_URL`: p. ej. `postgresql+psycopg://user:pass@localhost:5432/gastos` (nunca commitear `.env`).
+- Pool / PgBouncer (opcionales): `PG_PGBOUNCER=1` (desactiva *prepared statements* en psycopg v3 con `prepare_threshold=None`), `PG_PREPARE_THRESHOLD` (`none`/`off`/`disabled` o entero; sobrescribe `PG_PGBOUNCER`), `PG_USE_NULL_POOL=1` (usa `NullPool`), `PG_POOL_SIZE` (5), `PG_MAX_OVERFLOW` (10), `PG_POOL_TIMEOUT` (30), `PG_POOL_RECYCLE` (300), `PG_POOL_PRE_PING` (1), `PG_CONNECT_TIMEOUT` (10).
 - `GASTOS_DB_PATH`: ruta SQLite (sin cambios).
 - Esquema PG gestionado por Alembic (no se ejecuta al iniciar la app):
 

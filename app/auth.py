@@ -34,6 +34,8 @@ MAX_PASSWORD_LENGTH = 128
 _EPHEMERAL_SECRET = secrets.token_urlsafe(48)
 _DUMMY_HASH_CACHE: dict[tuple[int, int, int], str] = {}
 _DUMMY_HASH_LOCK = threading.Lock()
+_USER_CACHE_UNSET = object()
+_REQUEST_USER_CACHE_ATTR = "_cached_auth_user"
 
 
 @dataclass(frozen=True)
@@ -536,7 +538,7 @@ def get_client_ip(request: Request) -> str:
     return peer_ip
 
 
-def get_optional_user(request: Request) -> AuthUser | None:
+def _resolve_optional_user(request: Request) -> AuthUser | None:
     token = request.cookies.get(ACCESS_COOKIE)
     if not token:
         return None
@@ -561,6 +563,19 @@ def get_optional_user(request: Request) -> AuthUser | None:
     if int(payload.get("tv", 0)) != int(row["token_version"] or 0):
         return None
     return AuthUser(id=row["id"], email=row["email"], display_name=row["display_name"])
+
+
+def get_optional_user(request: Request) -> AuthUser | None:
+    state = getattr(request, "state", None)
+    if state is not None:
+        cached = getattr(state, _REQUEST_USER_CACHE_ATTR, _USER_CACHE_UNSET)
+        if cached is not _USER_CACHE_UNSET:
+            return cached
+
+    user = _resolve_optional_user(request)
+    if state is not None:
+        setattr(state, _REQUEST_USER_CACHE_ATTR, user)
+    return user
 
 
 def require_auth(request: Request) -> AuthUser | None:
