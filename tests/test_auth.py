@@ -388,7 +388,6 @@ def test_security_headers_present(auth_env):
 
 
 def test_bounded_upload_read_rejects_oversize():
-    import asyncio
     import io
 
     from fastapi import HTTPException, UploadFile
@@ -397,7 +396,7 @@ def test_bounded_upload_read_rejects_oversize():
 
     up = UploadFile(filename="x.pdf", file=io.BytesIO(b"a" * 3000))
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(_read_upload_bounded(up, 2048))
+        _read_upload_bounded(up, 2048)
     assert exc.value.status_code == 413
     ok = UploadFile(filename="x.pdf", file=io.BytesIO(b"a" * 100))
-    assert len(asyncio.run(_read_upload_bounded(ok, 2048))) == 100
+    assert len(_read_upload_bounded(ok, 2048)) == 100

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 from app.auth import AuthUser, rate_limiter, require_authenticated_user
 from app.billing import (
@@ -64,4 +65,4 @@ def create_portal_session(user: AuthUser = Depends(require_authenticated_user)):
 async def stripe_webhook(request: Request):
     payload = await request.body()
     sig_header = request.headers.get("Stripe-Signature")
-    return process_stripe_webhook(payload, sig_header)
+    return await run_in_threadpool(process_stripe_webhook, payload, sig_header)
