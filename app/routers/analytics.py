@@ -534,8 +534,16 @@ def analytics_summary(
             except ValueError:
                 days_in_m = 30
             is_cur_m = selected_month == current_ym_now
-            day_of_m = today_dt.day if is_cur_m else days_in_m
-            days_rem = max(1, days_in_m - day_of_m + 1) if is_cur_m else 0
+            is_future_m = selected_month > current_ym_now
+            if is_cur_m:
+                day_of_m = today_dt.day
+                days_rem = max(1, days_in_m - day_of_m + 1)
+            elif is_future_m:
+                day_of_m = 0
+                days_rem = days_in_m
+            else:
+                day_of_m = days_in_m
+                days_rem = 0
 
             # Unificado: base desde categorías con monthly_budget > 0 + estacionales/extras activos en fixed_expenses
             plan_vars = get_plan_variable_expenses(conn)
@@ -611,6 +619,7 @@ def analytics_summary(
             month_forecast = {
                 "month": selected_month,
                 "is_current_month": is_cur_m,
+                "is_future_month": is_future_m,
                 "day_of_month": day_of_m,
                 "days_in_month": days_in_m,
                 "days_remaining": days_rem,

@@ -642,6 +642,9 @@ def test_analytics_category_matrix_multi_card(client: TestClient):
 
 
 def test_net_worth_multi_card_and_clamping(client: TestClient):
+    from datetime import datetime as _dt
+
+    cur_ym = _dt.now().strftime("%Y-%m")
     card_a, card_b = _setup_two_cards(client)
     with get_conn() as conn:
         conn.execute(
@@ -651,13 +654,19 @@ def test_net_worth_multi_card_and_clamping(client: TestClient):
                 billing_cycle, description_raw, description_clean, titular_adicional,
                 monto, saldo, cuotas_pendientes, valor_cuota, tx_type
             ) VALUES
-            ('nw_deb', 'debit_checking', NULL, '2026-11-20', '2026-11', '2026-11', 'SALDO', 'SALDO', 'Titular', 0, 1000000, 0, 0, 'ingreso'),
-            ('nw_a1', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'COMPRA A', 'COMPRA A', 'Titular', 50000, NULL, 0, 50000, 'gasto'),
-            ('nw_a_ep', 'credit_cmr', ?, '2026-11-15', '2026-11', '2026-11', 'ABONO A', 'ABONO A', 'Titular', 120000, NULL, 0, -120000, 'pago_anticipado'),
-            ('nw_b1', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'COMPRA B', 'COMPRA B', 'Titular', 80000, NULL, 0, 80000, 'gasto'),
-            ('nw_b_inst', 'credit_cmr', ?, '2026-11-11', '2026-11', '2026-11', 'CUOTA B', 'CUOTA B', 'Titular', 60000, NULL, 2, 30000, 'gasto')
+            ('nw_deb', 'debit_checking', NULL, ?, ?, ?, 'SALDO', 'SALDO', 'Titular', 0, 1000000, 0, 0, 'ingreso'),
+            ('nw_a1', 'credit_cmr', ?, ?, ?, ?, 'COMPRA A', 'COMPRA A', 'Titular', 50000, NULL, 0, 50000, 'gasto'),
+            ('nw_a_ep', 'credit_cmr', ?, ?, ?, ?, 'ABONO A', 'ABONO A', 'Titular', 120000, NULL, 0, -120000, 'pago_anticipado'),
+            ('nw_b1', 'credit_cmr', ?, ?, ?, ?, 'COMPRA B', 'COMPRA B', 'Titular', 80000, NULL, 0, 80000, 'gasto'),
+            ('nw_b_inst', 'credit_cmr', ?, ?, ?, ?, 'CUOTA B', 'CUOTA B', 'Titular', 60000, NULL, 2, 30000, 'gasto')
             """,
-            (card_a, card_a, card_b, card_b),
+            (
+                f"{cur_ym}-20", cur_ym, cur_ym,
+                card_a, f"{cur_ym}-10", cur_ym, cur_ym,
+                card_a, f"{cur_ym}-15", cur_ym, cur_ym,
+                card_b, f"{cur_ym}-10", cur_ym, cur_ym,
+                card_b, f"{cur_ym}-11", cur_ym, cur_ym,
+            ),
         )
 
     res_all = client.get("/api/analytics/net-worth")
@@ -690,6 +699,9 @@ def test_net_worth_multi_card_and_clamping(client: TestClient):
 
 
 def test_net_worth_emergency_fund_edge_cases(client: TestClient):
+    from datetime import datetime as _dt
+
+    cur_ym = _dt.now().strftime("%Y-%m")
     card_a, card_b = _setup_two_cards(client)
     with get_conn() as conn:
         conn.execute(
@@ -699,13 +711,19 @@ def test_net_worth_emergency_fund_edge_cases(client: TestClient):
                 billing_cycle, description_raw, description_clean, titular_adicional,
                 monto, saldo, cuotas_pendientes, valor_cuota, tx_type
             ) VALUES
-            ('ef_deb', 'debit_checking', NULL, '2026-11-20', '2026-11', '2026-11', 'SALDO', 'SALDO', 'Titular', 0, 200000, 0, 0, 'ingreso'),
-            ('ef_a_1c', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'COMPRA A', 'COMPRA A', 'Titular', 50000, NULL, 0, 50000, 'gasto'),
-            ('ef_a_inst', 'credit_cmr', ?, '2026-11-11', '2026-11', '2026-11', 'CUOTA A', 'CUOTA A', 'Titular', 60000, NULL, 2, 30000, 'gasto'),
-            ('ef_a_ep', 'credit_cmr', ?, '2026-11-12', '2026-11', '2026-11', 'ABONO A', 'ABONO A', 'Titular', 60000, NULL, 0, -60000, 'pago_anticipado'),
-            ('ef_b_tp', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'TERCEROS B', 'TERCEROS B', 'Titular', 90000, NULL, 3, 30000, 'terceros')
+            ('ef_deb', 'debit_checking', NULL, ?, ?, ?, 'SALDO', 'SALDO', 'Titular', 0, 200000, 0, 0, 'ingreso'),
+            ('ef_a_1c', 'credit_cmr', ?, ?, ?, ?, 'COMPRA A', 'COMPRA A', 'Titular', 50000, NULL, 0, 50000, 'gasto'),
+            ('ef_a_inst', 'credit_cmr', ?, ?, ?, ?, 'CUOTA A', 'CUOTA A', 'Titular', 60000, NULL, 2, 30000, 'gasto'),
+            ('ef_a_ep', 'credit_cmr', ?, ?, ?, ?, 'ABONO A', 'ABONO A', 'Titular', 60000, NULL, 0, -60000, 'pago_anticipado'),
+            ('ef_b_tp', 'credit_cmr', ?, ?, ?, ?, 'TERCEROS B', 'TERCEROS B', 'Titular', 90000, NULL, 3, 30000, 'terceros')
             """,
-            (card_a, card_a, card_a, card_b),
+            (
+                f"{cur_ym}-20", cur_ym, cur_ym,
+                card_a, f"{cur_ym}-10", cur_ym, cur_ym,
+                card_a, f"{cur_ym}-11", cur_ym, cur_ym,
+                card_a, f"{cur_ym}-12", cur_ym, cur_ym,
+                card_b, f"{cur_ym}-10", cur_ym, cur_ym,
+            ),
         )
 
     # Case 1-3: Card A has raw_1c=50k + cur_own_inst=30k - ep=60k => cur_cycle_due=20k (cur_1c=0).
@@ -733,9 +751,9 @@ def test_net_worth_emergency_fund_edge_cases(client: TestClient):
                 billing_cycle, description_raw, description_clean, titular_adicional,
                 monto, saldo, cuotas_pendientes, valor_cuota, tx_type
             ) VALUES
-            ('ef_b_big', 'credit_cmr', ?, '2026-11-10', '2026-11', '2026-11', 'GRANDE B', 'GRANDE B', 'Titular', 500000, NULL, 0, 500000, 'gasto')
+            ('ef_b_big', 'credit_cmr', ?, ?, ?, ?, 'GRANDE B', 'GRANDE B', 'Titular', 500000, NULL, 0, 500000, 'gasto')
             """,
-            (card_b,),
+            (card_b, f"{cur_ym}-10", cur_ym, cur_ym),
         )
     nw_def = client.get("/api/analytics/net-worth").json()
     assert nw_def["liabilities"]["current_cycle_due"] == 520000

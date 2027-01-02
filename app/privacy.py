@@ -117,8 +117,8 @@ _TABLE_SELECTS: dict[str, tuple[list[str], str]] = {
         "SELECT id, name, amount, entry_type, is_active, active_months, notes FROM fixed_expenses ORDER BY id ASC",
     ),
     "pending_items": (
-        ["id", "month", "name", "amount", "direction", "is_done", "settled_month", "notes"],
-        "SELECT id, month, name, amount, direction, is_done, settled_month, notes FROM pending_items ORDER BY month DESC, id ASC",
+        ["id", "month", "name", "amount", "direction", "is_done", "settled_month", "origin_month", "notes"],
+        "SELECT id, month, name, amount, direction, is_done, settled_month, origin_month, notes FROM pending_items ORDER BY month DESC, id ASC",
     ),
     "projection_partner_incomes": (
         ["month", "amount"],
