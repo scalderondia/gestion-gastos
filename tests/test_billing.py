@@ -577,3 +577,87 @@ def test_resolve_user_skips_rls_subscription_lookup_in_postgres():
             raise AssertionError("subscriptions must not be queried via system connection in PG")
 
     assert _resolve_user_id_from_stripe(_Conn(), None, subscription_id="sub_x") is None
+
+
+def test_billing_config_exposes_pricing_trial_and_entitlements(billing_env, monkeypatch):
+    monkeypatch.setenv("STRIPE_TRIAL_DAYS", "14")
+    monkeypatch.setenv("STRIPE_BILLING_CURRENCY", "CLP")
+    monkeypatch.setenv("STRIPE_PRICE_PRO_MONTHLY_AMOUNT", "4990")
+    monkeypatch.setenv("STRIPE_PRICE_PRO_YEARLY_AMOUNT", "49900")
+    with TestClient(app) as client:
+        res = client.get("/api/billing/config")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["billing_enabled"] is True
+        assert body["trial_days"] == 14
+        assert isinstance(body["entitlements"], list) and len(body["entitlements"]) >= 4
+        by_code = {p["code"]: p for p in body["plans"]}
+        assert by_code["pro_monthly"]["amount"] == 4990
+        assert by_code["pro_monthly"]["currency"] == "CLP"
+        assert "$4.990 CLP/mes" in by_code["pro_monthly"]["display_price"]
+        assert by_code["pro_yearly"]["amount"] == 49900
+        assert by_code["pro_yearly"]["savings_pct"] == 17
+
+
+def test_pro_gates_and_free_account_limits(billing_env):
+    with TestClient(app) as client:
+        uid, csrf = _register_and_login(client)
+        hdr = {"X-CSRF-Token": csrf}
+
+        # Free user is blocked on Pro-only AI and What-If endpoints
+        r_brief = client.post("/api/ai/dashboard-brief", json={}, headers=hdr)
+        assert r_brief.status_code == 402
+        r_sim = client.post("/api/projections/simulate", json={"months_ahead": 6}, headers=hdr)
+        assert r_sim.status_code == 402
+
+        # Free user can have 1 active credit card, but creating a 2nd fails with 402
+        r_cards = client.get("/api/credit-cards?active_only=true")
+        assert r_cards.status_code == 200
+        if len(r_cards.json()) == 0:
+            c1 = client.post("/api/credit-cards", json={"name": "Tarjeta 1", "bank": "Falabella"}, headers=hdr)
+            assert c1.status_code == 201
+        c2 = client.post("/api/credit-cards", json={"name": "Tarjeta 2", "bank": "Santander"}, headers=hdr)
+        assert c2.status_code == 402
+
+        # Free user can have 1 active bank account, but creating a 2nd fails with 402
+        r_bas = client.get("/api/bank-accounts?active_only=true")
+        assert r_bas.status_code == 200
+        if len(r_bas.json()) == 0:
+            b1 = client.post("/api/bank-accounts", json={"name": "Cuenta 1", "bank": "Falabella"}, headers=hdr)
+            assert b1.status_code == 201
+        b2 = client.post("/api/bank-accounts", json={"name": "Cuenta 2", "bank": "BCI"}, headers=hdr)
+        assert b2.status_code == 402
+
+        # Upgrading to Pro removes the limits
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO subscriptions (user_id, stripe_customer_id, stripe_subscription_id, "
+                "stripe_price_id, plan_code, status) "
+                "VALUES (?, 'cus_pro_121', 'sub_pro_121', 'price_monthly_123', 'pro_monthly', 'active')",
+                (uid,),
+            )
+
+        st = client.get("/api/billing/status")
+        assert st.status_code == 200
+        assert st.json()["entitlements"]["ai_brief"] is True
+        assert st.json()["entitlements"]["max_credit_cards"] is None
+
+        c2_pro = client.post("/api/credit-cards", json={"name": "Tarjeta 2 Pro", "bank": "Santander"}, headers=hdr)
+        assert c2_pro.status_code == 201
+        b2_pro = client.post("/api/bank-accounts", json={"name": "Cuenta 2 Pro", "bank": "BCI"}, headers=hdr)
+        assert b2_pro.status_code == 201
+        r_sim_pro = client.post("/api/projections/simulate", json={"months_ahead": 6}, headers=hdr)
+        assert r_sim_pro.status_code == 200
+
+
+def test_pro_gates_are_noop_when_billing_disabled(monkeypatch, tmp_path):
+    monkeypatch.setenv("GASTOS_DB_PATH", str(tmp_path / "billing_off.db"))
+    monkeypatch.setenv("GASTOS_BILLING_ENABLED", "0")
+    monkeypatch.setenv("GASTOS_AUTH_ENABLED", "0")
+    with TestClient(app) as client:
+        r_sim = client.post("/api/projections/simulate", json={"months_ahead": 6})
+        assert r_sim.status_code == 200
+        c1 = client.post("/api/credit-cards", json={"name": "Card A", "bank": "Falabella"})
+        c2 = client.post("/api/credit-cards", json={"name": "Card B", "bank": "BCI"})
+        assert c1.status_code in (200, 201)
+        assert c2.status_code in (200, 201)

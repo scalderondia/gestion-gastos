@@ -1,4 +1,5 @@
 import { updateUncategorizedBadge } from "./dashboard.js";
+import { confirmDialog } from "./dialogs.js";
 import { renderCategoryAverages, renderCategoryMatrix } from "./matrix.js";
 import { drillDownToTransactions, switchTab } from "./navigation.js";
 import { MONTH_SHORT, readPref, state, writePref } from "./state.js";
@@ -650,6 +651,14 @@ export async function loadMonthClosing(month, kpis, forecast = null, opts = {}) 
         });
       }
       row.querySelector(".pend-del").addEventListener("click", async () => {
+        const name = row.querySelector(".item-label-text")?.textContent?.trim() || "este pendiente";
+        const confirmed = await confirmDialog({
+          title: "Eliminar pendiente",
+          message: `¿Eliminar "${name}" de la lista de pendientes?`,
+          confirmText: "Eliminar",
+          danger: true,
+        });
+        if (!confirmed) return;
         await api(`/api/pending-items/${id}`, { method: "DELETE" });
         loadMonthClosing(month, kpis, activeForecast, { cards });
       });

@@ -257,11 +257,22 @@ def list_transactions(
     budget_scope: Literal["all", "in_budget", "out_budget"] = "all",
     upload_id: int | None = None,
     search: str | None = None,
+    sort_by: Literal["purchase_date", "valor_cuota", "monto", "description_clean"] = "purchase_date",
+    sort_dir: Literal["asc", "desc"] = "desc",
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     include_split_parents: bool = False,
     tenant_id: str | None = Depends(get_tenant_user_id),
 ):
+    sort_col_map = {
+        "purchase_date": "t.purchase_date",
+        "valor_cuota": "t.valor_cuota",
+        "monto": "t.monto",
+        "description_clean": "LOWER(t.description_clean)",
+    }
+    order_col = sort_col_map.get(sort_by, "t.purchase_date")
+    order_dir = "ASC" if sort_dir == "asc" else "DESC"
+    order_sql = f"{order_col} {order_dir}, t.id DESC"
     clauses, params = _build_tx_filters(
         month=month, months=months, month_mode=month_mode, account_type=account_type,
         credit_card_id=credit_card_id, bank_account_id=bank_account_id, tx_type=tx_type,
@@ -368,7 +379,7 @@ def list_transactions(
                 f"""
                 {base_select}
                 WHERE {where_sql}
-                ORDER BY t.purchase_date DESC, t.id DESC
+                ORDER BY {order_sql}
                 LIMIT ? OFFSET ?
                 """,
                 [*params, limit, offset],
@@ -379,7 +390,7 @@ def list_transactions(
                 f"""
                 {base_select}
                 WHERE {where_sql}
-                ORDER BY t.purchase_date DESC, t.id DESC
+                ORDER BY {order_sql}
                 """,
                 params,
             ).fetchall()

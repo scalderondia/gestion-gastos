@@ -673,7 +673,7 @@ export function renderBudgetBars(byCat) {
         : "";
 
       return `
-        <div class="budget-row" data-cat-key="${catKey}">
+        <div class="budget-row" data-cat-key="${catKey}" role="button" tabindex="0" aria-expanded="${isExpanded ? "true" : "false"}">
           <div class="budget-row-top">
             <div class="cat-name-wrap">
               <span class="dot" style="background:${safeColor(c.color)}"></span>
@@ -741,10 +741,19 @@ export function renderBudgetBars(byCat) {
   });
 
   container.querySelectorAll(".budget-row").forEach((el) => {
-    el.addEventListener("click", () => {
+    const toggleRow = () => {
       const key = el.dataset.catKey;
       state.dash.expandedCat = state.dash.expandedCat === key ? null : key;
       renderBudgetBars(byCat);
+      container.querySelector(`.budget-row[data-cat-key="${CSS.escape ? CSS.escape(key) : key}"]`)?.focus?.();
+    };
+    el.addEventListener("click", toggleRow);
+    el.addEventListener("keydown", (e) => {
+      if (e.target !== el) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggleRow();
+      }
     });
   });
 
@@ -831,7 +840,7 @@ export function renderTotalSpentByCategory(byCat, totalOwnSpent = 0) {
       }
 
       return `
-        <div class="budget-row total-cat-row" data-cat-key="${catKey}">
+        <div class="budget-row total-cat-row" data-cat-key="${catKey}" role="button" tabindex="0" aria-expanded="${isExpanded ? "true" : "false"}">
           <div class="budget-row-top">
             <div class="cat-name-wrap">
               <span class="dot" style="background:${safeColor(c.color)}"></span>
@@ -854,10 +863,19 @@ export function renderTotalSpentByCategory(byCat, totalOwnSpent = 0) {
     .join("");
 
   container.querySelectorAll(".total-cat-row").forEach((el) => {
-    el.addEventListener("click", () => {
+    const toggleRow = () => {
       const key = el.dataset.catKey;
       state.dash.expandedTotalCat = state.dash.expandedTotalCat === key ? null : key;
       renderTotalSpentByCategory(byCat, totalOwnSpent);
+      container.querySelector(`.total-cat-row[data-cat-key="${CSS.escape ? CSS.escape(key) : key}"]`)?.focus?.();
+    };
+    el.addEventListener("click", toggleRow);
+    el.addEventListener("keydown", (e) => {
+      if (e.target !== el) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggleRow();
+      }
     });
   });
 
@@ -897,8 +915,10 @@ export function renderTopExpenses(items) {
   }
   container.innerHTML = items
     .map(
-      (it) => `
-      <div class="top-item">
+      (it) => {
+        const catKey = it.category_id == null ? "none" : String(it.category_id);
+        return `
+      <div class="top-item clickable" role="button" tabindex="0" data-cat-key="${catKey}" data-search="${esc(it.description || "")}" title="Ver movimientos de ${esc(it.description || "este comercio")}">
         <div>
           <div class="top-item-title">${esc(it.description)}${it.notes ? ` <span class="tx-note-pill">🏷 ${esc(it.notes)}</span>` : ""}</div>
           <div class="top-item-meta">
@@ -912,9 +932,31 @@ export function renderTopExpenses(items) {
         </div>
         <div class="top-item-amount">${fmtCLP(it.amount)}</div>
       </div>
-    `
+    `;
+      }
     )
     .join("");
+
+  container.querySelectorAll(".top-item.clickable").forEach((el) => {
+    const drill = () => {
+      const catKey = el.dataset.catKey;
+      drillDownToTransactions({
+        txType: "gasto",
+        categoryId: catKey === "none" ? "none" : (catKey || ""),
+        subcategoryId: "",
+        onlyUncat: catKey === "none",
+        search: el.dataset.search || "",
+      });
+    };
+    el.addEventListener("click", drill);
+    el.addEventListener("keydown", (e) => {
+      if (e.target !== el) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        drill();
+      }
+    });
+  });
 }
 
 export function renderIncomeSection(groups, items, totalIncome) {
@@ -934,7 +976,7 @@ export function renderIncomeSection(groups, items, totalIncome) {
       const catKey = g.category_id == null ? "none" : String(g.category_id);
       const subKey = g.subcategory_id == null ? "none" : String(g.subcategory_id);
       return `
-        <div class="budget-row income-drill-row" data-cat-key="${catKey}" data-sub-key="${subKey}" title="Ver abonos de ${esc(g.label)}">
+        <div class="budget-row income-drill-row" data-cat-key="${catKey}" data-sub-key="${subKey}" role="button" tabindex="0" title="Ver abonos de ${esc(g.label)}">
           <div class="budget-row-top">
             <div class="cat-name-wrap">
               <span class="dot" style="background:${safeColor(g.color)}"></span>
@@ -956,7 +998,7 @@ export function renderIncomeSection(groups, items, totalIncome) {
     .join("");
 
   incCatWrap.querySelectorAll(".income-drill-row").forEach((el) => {
-    el.addEventListener("click", () => {
+    const drill = () => {
       const catKey = el.dataset.catKey;
       const subKey = el.dataset.subKey;
       drillDownToTransactions({
@@ -965,6 +1007,14 @@ export function renderIncomeSection(groups, items, totalIncome) {
         subcategoryId: catKey === "none" ? "" : subKey,
         onlyUncat: false,
       });
+    };
+    el.addEventListener("click", drill);
+    el.addEventListener("keydown", (e) => {
+      if (e.target !== el) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        drill();
+      }
     });
   });
 
@@ -1199,8 +1249,15 @@ export async function loadDashboardBrief({ forceRefresh = false } = {}) {
     renderDashboardBrief(data);
   } catch (err) {
     if (_lastBriefFilterKey !== requestKey) return;
+    const isProGate = Number(err?.status) === 402;
     const msg = err?.message || "No se pudo generar el briefing del mes. Intenta nuevamente.";
-    bodyEl.innerHTML = `<div class="ai-brief-error">${esc(msg)}</div>`;
+    bodyEl.innerHTML = isProGate
+      ? `<div class="ai-brief-error">${esc(msg)} <button type="button" class="btn btn-secondary btn-sm btn-go-billing">Ver planes en Configuración →</button></div>`
+      : `<div class="ai-brief-error">${esc(msg)}</div>`;
+    bodyEl.querySelector(".btn-go-billing")?.addEventListener("click", async () => {
+      const nav = await import("./navigation.js");
+      nav.switchTab("settings");
+    });
     bodyEl.classList.remove("hidden");
     toast(msg, true);
   } finally {

@@ -616,7 +616,7 @@ export function renderCategoryAverages(matrix) {
       }
 
       return `
-        <div class="budget-row avg-cat-row" data-cat-key="${catKey}">
+        <div class="budget-row avg-cat-row" data-cat-key="${catKey}" role="button" tabindex="0" aria-expanded="${isExpanded ? "true" : "false"}">
           <div class="budget-row-top">
             <div class="cat-name-wrap" style="flex-wrap:wrap;gap:6px;">
               <span class="dot" style="background:${safeColor(r.color)}"></span>
@@ -638,10 +638,19 @@ export function renderCategoryAverages(matrix) {
     .join("");
 
   container.querySelectorAll(".avg-cat-row").forEach((el) => {
-    el.addEventListener("click", () => {
+    const toggleRow = () => {
       const key = el.dataset.catKey;
       state.dash.expandedAvgCat = state.dash.expandedAvgCat === key ? null : key;
       renderCategoryAverages(matrix);
+      container.querySelector(`.avg-cat-row[data-cat-key="${CSS.escape ? CSS.escape(key) : key}"]`)?.focus?.();
+    };
+    el.addEventListener("click", toggleRow);
+    el.addEventListener("keydown", (e) => {
+      if (e.target !== el) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggleRow();
+      }
     });
   });
 
@@ -790,7 +799,7 @@ export function renderCategoryMatrix(matrix, selectedMonth) {
       }
 
       return `
-        <tr class="matrix-cat-row" data-cat-key="${catKey}">
+        <tr class="matrix-cat-row" data-cat-key="${catKey}" role="button" tabindex="0" aria-expanded="${isExpanded ? "true" : "false"}">
           <td>
             <div class="cat-name-wrap">
               <span class="matrix-chevron">${chevron}</span>
@@ -834,7 +843,7 @@ export function renderCategoryMatrix(matrix, selectedMonth) {
   `;
 
   wrap.querySelectorAll(".matrix-cat-row").forEach((tr) => {
-    tr.addEventListener("click", () => {
+    const toggleRow = () => {
       const key = tr.dataset.catKey;
       if (state.dash.expandedMatrixCats.has(key)) {
         state.dash.expandedMatrixCats.delete(key);
@@ -842,6 +851,15 @@ export function renderCategoryMatrix(matrix, selectedMonth) {
         state.dash.expandedMatrixCats.add(key);
       }
       renderCategoryMatrix(matrix, selectedMonth);
+      wrap.querySelector(`.matrix-cat-row[data-cat-key="${CSS.escape ? CSS.escape(key) : key}"]`)?.focus?.();
+    };
+    tr.addEventListener("click", toggleRow);
+    tr.addEventListener("keydown", (e) => {
+      if (e.target !== tr) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggleRow();
+      }
     });
   });
 

@@ -1,3 +1,4 @@
+import { confirmDialog } from "./dialogs.js";
 import { populateThirdPartySuggestions, renderActivePlans, renderThirdPartySummary } from "./plans.js";
 import { loadCategories, loadCreditCards } from "./selects.js";
 import { state } from "./state.js";
@@ -173,6 +174,13 @@ export function renderNetWorthHistory(history) {
   wrap.querySelectorAll(".nw-del-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const m = btn.dataset.m;
+      const confirmed = await confirmDialog({
+        title: "Eliminar snapshot",
+        message: `¿Eliminar el snapshot de Patrimonio Neto de ${fmtMonth(m)}?`,
+        confirmText: "Eliminar",
+        danger: true,
+      });
+      if (!confirmed) return;
       await api(`/api/analytics/net-worth/snapshots/${encodeURIComponent(m)}`, { method: "DELETE" });
       toast(`Snapshot ${fmtMonth(m)} eliminado`);
       loadProjections();
@@ -418,6 +426,14 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
         loadProjections();
       });
       row.querySelector(".fx-del").addEventListener("click", async () => {
+        const name = row.querySelector(".item-label-text")?.textContent?.trim() || "este extra variable";
+        const confirmed = await confirmDialog({
+          title: "Eliminar extra variable",
+          message: `¿Eliminar "${name}" de tus proyecciones?`,
+          confirmText: "Eliminar",
+          danger: true,
+        });
+        if (!confirmed) return;
         await api(`/api/fixed-expenses/${id}`, { method: "DELETE" });
         toast("Extra eliminado");
         loadProjections();
@@ -502,6 +518,14 @@ export function renderFixedItems(list, activeTotal, listElId, subElId) {
       loadProjections();
     });
     row.querySelector(".fx-del").addEventListener("click", async () => {
+      const name = row.querySelector(".item-label-text")?.textContent?.trim() || "este ítem";
+      const confirmed = await confirmDialog({
+        title: "Eliminar ítem fijo",
+        message: `¿Eliminar "${name}" de tus proyecciones?`,
+        confirmText: "Eliminar",
+        danger: true,
+      });
+      if (!confirmed) return;
       await api(`/api/fixed-expenses/${id}`, { method: "DELETE" });
       toast("Ítem eliminado");
       loadProjections();

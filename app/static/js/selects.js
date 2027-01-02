@@ -60,8 +60,9 @@ export function populateBankAccountSelects() {
       : "all";
   }
 
-  const uploadBa = document.getElementById("uploadBankAccountSelect");
-  if (uploadBa) {
+  ["uploadBankAccountSelect", "modalUploadBankAccountSelect"].forEach((selId) => {
+    const uploadBa = document.getElementById(selId);
+    if (!uploadBa) return;
     const prev = uploadBa.value;
     uploadBa.innerHTML = `<option value="">Detección automática (por N° cuenta / banco)</option>` +
       activeAccounts.map((a) => `<option value="${a.id}">${esc(formatBankAccountLabel(a))} · ${esc(a.bank)}</option>`).join("");
@@ -70,7 +71,7 @@ export function populateBankAccountSelects() {
     } else if (activeAccounts.length > 0) {
       uploadBa.value = String(activeAccounts[0].id);
     }
-  }
+  });
 
   const manBa = document.getElementById("manBankAccount");
   if (manBa) {
@@ -128,8 +129,9 @@ export function populateCreditCardSelects() {
       : "all";
   }
 
-  const uploadCc = document.getElementById("uploadCreditCardSelect");
-  if (uploadCc) {
+  ["uploadCreditCardSelect", "modalUploadCreditCardSelect"].forEach((selId) => {
+    const uploadCc = document.getElementById(selId);
+    if (!uploadCc) return;
     const prev = uploadCc.value;
     uploadCc.innerHTML = `<option value="">Detección automática (por últimos 4 dígitos)</option>` +
       activeCards.map((c) => `<option value="${c.id}">${esc(formatCreditCardLabel(c))} · ${esc(c.bank)}</option>`).join("");
@@ -138,7 +140,7 @@ export function populateCreditCardSelects() {
     } else if (activeCards.length > 0) {
       uploadCc.value = String(activeCards[0].id);
     }
-  }
+  });
 
   const manCc = document.getElementById("manCreditCard");
   if (manCc) {
@@ -215,6 +217,27 @@ export function syncSubcategorySelect(catSelectId, subSelectId, selectedSubId = 
 
 /* ---------------- Dashboard ---------------- */
 
+export function countActiveDashFilters(dashState = state.dash) {
+  let count = 0;
+  if (dashState?.accountType && dashState.accountType !== "all") count += 1;
+  if (dashState?.titular && dashState.titular !== "all") count += 1;
+  if (dashState?.creditCardId && String(dashState.creditCardId) !== "all") count += 1;
+  if (dashState?.bankAccountId && String(dashState.bankAccountId) !== "all") count += 1;
+  return count;
+}
+
+export function updateDashFiltersToggleLabel() {
+  const btn = document.getElementById("toggleDashFiltersBtn");
+  if (!btn) return;
+  const sec = document.getElementById("dashSecondaryFilters");
+  const isOpen = sec ? sec.classList.contains("open") : btn.getAttribute("aria-expanded") === "true";
+  const count = countActiveDashFilters();
+  btn.textContent = count > 0
+    ? `⚙ Filtros (${count}) ${isOpen ? "▴" : "▾"}`
+    : `⚙ Filtros ${isOpen ? "▴" : "▾"}`;
+  btn.classList.toggle("has-active-filters", count > 0);
+}
+
 export function syncSharedFilterButtons() {
   const pairs = [
     ["histAmountMode", "amountMode"],
@@ -244,6 +267,7 @@ export function syncSharedFilterButtons() {
       el.value = baVal;
     }
   });
+  updateDashFiltersToggleLabel();
 }
 
 export function buildMonthOptionsHtml(months, selectedMonth, currentMonth = null) {

@@ -134,6 +134,9 @@ export async function loadTransactions({ append = false } = {}) {
   if (f.bankAccountId && f.bankAccountId !== "all") qs.set("bank_account_id", f.bankAccountId);
   if (f.uploadId) qs.set("upload_id", String(f.uploadId));
   if (f.search) qs.set("search", f.search);
+  qs.set("sort_by", f.sortBy || "purchase_date");
+  qs.set("sort_dir", f.sortDir === "asc" ? "asc" : "desc");
+  syncTxSortHeaders();
 
   const scrollBox = document.querySelector("#tab-transactions .table-scroll");
   const prevScrollTop = !append && scrollBox ? scrollBox.scrollTop : 0;
@@ -472,6 +475,24 @@ export function initTxScrollListener() {
       obs.observe(sentinel);
     }
   }
+}
+
+export function syncTxSortHeaders() {
+  const sortBy = state.txFilters?.sortBy || "purchase_date";
+  const sortDir = state.txFilters?.sortDir === "asc" ? "asc" : "desc";
+  document.querySelectorAll("#tab-transactions .th-sort-btn").forEach((btn) => {
+    const col = btn.dataset.sortBy;
+    const isActive = col === sortBy;
+    btn.classList.toggle("is-active", isActive);
+    const th = btn.closest("th");
+    if (th) {
+      th.setAttribute("aria-sort", isActive ? (sortDir === "asc" ? "ascending" : "descending") : "none");
+    }
+    const icon = btn.querySelector(".th-sort-icon");
+    if (icon) {
+      icon.textContent = isActive ? (sortDir === "asc" ? "↑" : "↓") : "↕";
+    }
+  });
 }
 
 export function renderTransactionsTable(rows) {

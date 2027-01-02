@@ -357,7 +357,16 @@ export function renderCategoriesManager() {
 
     el.querySelectorAll(".btn-del-sub").forEach((b) => {
       b.addEventListener("click", async () => {
+        const subName = b.closest(".sub-chip")?.querySelector("span")?.textContent?.trim() || "esta subcategoría";
+        const confirmed = await confirmDialog({
+          title: "Eliminar subcategoría",
+          message: `¿Eliminar "${subName}"? Los movimientos asociados conservarán su categoría principal.`,
+          confirmText: "Eliminar",
+          danger: true,
+        });
+        if (!confirmed) return;
         await api(`/api/subcategories/${b.dataset.subId}`, { method: "DELETE" });
+        toast("Subcategoría eliminada");
         await Promise.all([loadCategories(), loadCreditCards()]);
         renderCategoriesManager();
       });
@@ -365,21 +374,69 @@ export function renderCategoriesManager() {
   });
 }
 
-export async function handlePdfUpload(file) {
-  if (!file) return;
+let isUploadingPdf = false;
+
+export function openUploadModal() {
+  const modalResult = document.getElementById("modalUploadResultBox");
+  if (modalResult) {
+    modalResult.classList.add("hidden");
+    modalResult.innerHTML = "";
+  }
+  const progress = document.getElementById("modalUploadProgress");
+  if (progress && !isUploadingPdf) progress.classList.add("hidden");
+  openModal("uploadModal");
+}
+
+function setUploadBusyUI(busy, filename = "", source = "settings") {
+  const zoneIds = source === "modal" ? ["modalUploadDropzone"] : ["settingsDropzone", "dashDropzone"];
+  const ctrlIds = source === "modal"
+    ? ["modalUploadCreditCardSelect", "modalUploadBankAccountSelect", "modalPdfPasswordInput", "modalUploadFileInput"]
+    : ["uploadCreditCardSelect", "uploadBankAccountSelect", "pdfPasswordInput", "settingsFileInput", "dashFileInput"];
+  zoneIds.forEach((id) => {
+    const z = document.getElementById(id);
+    if (!z) return;
+    z.classList.toggle("is-uploading", busy);
+    z.setAttribute("aria-busy", busy ? "true" : "false");
+  });
+  ctrlIds.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = busy;
+  });
+  if (source === "modal") {
+    const prog = document.getElementById("modalUploadProgress");
+    const progText = document.getElementById("modalUploadProgressText");
+    if (prog) prog.classList.toggle("hidden", !busy);
+    if (progText && busy) progText.textContent = `Procesando ${filename || "cartola"}...`;
+  }
+}
+
+export async function handlePdfUpload(file, opts = {}) {
+  if (!file || isUploadingPdf) return;
+  const source = opts.source || "settings";
+  isUploadingPdf = true;
+
+  const pwdId = source === "modal" ? "modalPdfPasswordInput" : "pdfPasswordInput";
+  const cardIdSel = source === "modal" ? "modalUploadCreditCardSelect" : "uploadCreditCardSelect";
+  const baIdSel = source === "modal" ? "modalUploadBankAccountSelect" : "uploadBankAccountSelect";
+  const boxId = source === "modal" ? "modalUploadResultBox" : "uploadResultBox";
+
   const formData = new FormData();
   formData.append("file", file);
-  const pwd = document.getElementById("pdfPasswordInput")?.value;
+  const pwdEl = document.getElementById(pwdId);
+  const pwd = pwdEl?.value;
   if (pwd) formData.append("password", pwd);
-  const cardId = document.getElementById("uploadCreditCardSelect")?.value;
+  const cardId = document.getElementById(cardIdSel)?.value;
   if (cardId) formData.append("credit_card_id", cardId);
-  const baId = document.getElementById("uploadBankAccountSelect")?.value;
+  const baId = document.getElementById(baIdSel)?.value;
   if (baId) formData.append("bank_account_id", baId);
 
+  setUploadBusyUI(true, file.name, source);
   try {
     toast(`Procesando ${file.name}...`);
     const res = await api("/api/uploads/pdf", { method: "POST", body: formData });
-    const box = document.getElementById("uploadResultBox");
+    if (pwdEl) pwdEl.value = "";
+
+    const box = document.getElementById(boxId);
     const bankNames = {
       falabella: "Banco Falabella",
       banco_chile: "Banco de Chile",
@@ -388,47 +445,70 @@ export async function handlePdfUpload(file) {
     };
     const bankLabel = bankNames[res.bank_id] || res.bank_id || "";
     const accountLabel = res.account_type === "debit_checking" ? "Cuenta Corriente / Débito" : "Tarjeta de Crédito";
-    box.classList.remove("hidden");
-    box.innerHTML = `
-      <strong>¡Carga completada!</strong> (${esc(res.filename)}${bankLabel ? ` · ${esc(bankLabel)}` : ""} · ${accountLabel} · Ciclo ${fmtMonth(res.billing_cycle)})<br>
-      Leídos: <strong>${res.total_rows}</strong> ·
-      Nuevos agregados: <strong style="color:#047857">+${res.inserted_rows}</strong> ·
-      Ya existentes omitidos: <strong>${res.skipped_rows}</strong> ·
-      Actualizados: <strong>${res.updated_rows || 0}</strong><br>
-      ${res.skipped_foreign_currency_rows > 0 ? `<span style="color:#b45309">Advertencia: se omitieron <strong>${res.skipped_foreign_currency_rows}</strong> movimientos en moneda extranjera (USD) para evitar corrupción en CLP.</span><br>` : ""}
-      ${res.uncategorized_new > 0 ? `Quedaron <strong>${res.uncategorized_new}</strong> movimientos nuevos sin categorizar.` : "Todos los movimientos nuevos quedaron clasificados."}
-    `;
+    const viewBtnHtml = res.upload_id
+      ? `<div class="upload-result-actions"><button type="button" class="btn btn-primary btn-sm btn-view-uploaded-tx" data-upload-id="${res.upload_id}">Ver movimientos cargados →</button></div>`
+      : "";
+    if (box) {
+      box.classList.remove("hidden");
+      box.innerHTML = `
+        <strong>¡Carga completada!</strong> (${esc(res.filename)}${bankLabel ? ` · ${esc(bankLabel)}` : ""} · ${accountLabel} · Ciclo ${fmtMonth(res.billing_cycle)})<br>
+        Leídos: <strong>${res.total_rows}</strong> ·
+        Nuevos agregados: <strong style="color:#047857">+${res.inserted_rows}</strong> ·
+        Ya existentes omitidos: <strong>${res.skipped_rows}</strong> ·
+        Actualizados: <strong>${res.updated_rows || 0}</strong><br>
+        ${res.skipped_foreign_currency_rows > 0 ? `<span style="color:#b45309">Advertencia: se omitieron <strong>${res.skipped_foreign_currency_rows}</strong> movimientos en moneda extranjera (USD) para evitar corrupción en CLP.</span><br>` : ""}
+        ${res.uncategorized_new > 0 ? `Quedaron <strong>${res.uncategorized_new}</strong> movimientos nuevos sin categorizar.` : "Todos los movimientos nuevos quedaron clasificados."}
+        ${viewBtnHtml}
+      `;
+      box.querySelector(".btn-view-uploaded-tx")?.addEventListener("click", () => {
+        if (source === "modal") closeModal("uploadModal");
+        drillDownToTransactions({ txType: "all", uploadId: res.upload_id });
+      });
+    }
     toast(`+${res.inserted_rows} nuevos movimientos importados`);
     if (state.tab === "dashboard") {
       state.dash.month = res.billing_cycle;
       await loadDashboard();
-    } else {
+    } else if (state.tab === "settings") {
       await loadSettings();
+      await loadDashboard();
+    } else {
       await loadDashboard();
     }
   } catch (err) {
     toast(err.message, true);
+    const box = document.getElementById(boxId);
+    if (box && source === "modal") {
+      box.classList.remove("hidden");
+      box.innerHTML = `<strong style="color:#be123c">No se pudo procesar la cartola</strong><br>${esc(err.message || "Error inesperado")}`;
+    }
+  } finally {
+    isUploadingPdf = false;
+    setUploadBusyUI(false, "", source);
   }
 }
 
-export function wireDropzone(zoneId, inputId) {
+export function wireDropzone(zoneId, inputId, opts = {}) {
   const zone = document.getElementById(zoneId);
   const input = document.getElementById(inputId);
   if (!zone || !input) return;
-  zone.addEventListener("click", () => input.click());
+  zone.addEventListener("click", () => {
+    if (isUploadingPdf) return;
+    input.click();
+  });
   input.addEventListener("change", () => {
-    if (input.files[0]) handlePdfUpload(input.files[0]);
+    if (input.files[0]) handlePdfUpload(input.files[0], opts);
     input.value = "";
   });
   zone.addEventListener("dragover", (e) => {
     e.preventDefault();
-    zone.classList.add("dragover");
+    if (!isUploadingPdf) zone.classList.add("dragover");
   });
   zone.addEventListener("dragleave", () => zone.classList.remove("dragover"));
   zone.addEventListener("drop", (e) => {
     e.preventDefault();
     zone.classList.remove("dragover");
-    if (e.dataTransfer.files[0]) handlePdfUpload(e.dataTransfer.files[0]);
+    if (!isUploadingPdf && e.dataTransfer.files[0]) handlePdfUpload(e.dataTransfer.files[0], opts);
   });
 }
 

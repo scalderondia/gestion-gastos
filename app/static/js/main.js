@@ -11,8 +11,8 @@ import { wirePrivacyControls } from "./privacy.js";
 import { loadProjections } from "./projections.js";
 import { initWhatIfControls } from "./whatif.js";
 import { loadRules, renderRulesTable, toggleEditRuleFields } from "./rules.js";
-import { loadBankAccounts, loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter } from "./selects.js";
-import { handleUploadBankAccountReassign, handleUploadCardReassign, handleUploadDownload, handleUploadRollback, loadSettings, openBankAccountModal, openCreditCardModal, renderBankAccountsManager, renderCategoriesManager, renderCreditCardsManager, viewUploadTransactions, wireDropzone } from "./settings.js";
+import { loadBankAccounts, loadCategories, loadCreditCards, syncMonthSelects, syncSharedFilterButtons, syncSubcategorySelect, syncTxSubcategoryFilter, updateDashFiltersToggleLabel } from "./selects.js";
+import { handleUploadBankAccountReassign, handleUploadCardReassign, handleUploadDownload, handleUploadRollback, loadSettings, openBankAccountModal, openCreditCardModal, openUploadModal, renderBankAccountsManager, renderCategoriesManager, renderCreditCardsManager, viewUploadTransactions, wireDropzone } from "./settings.js";
 import { PREF_KEYS, clearSessionDOM, historyNav, readPref, resetSessionState, state, writePref } from "./state.js";
 import { initTheme } from "./theme.js";
 import {
@@ -53,7 +53,12 @@ async function init() {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
-  document.getElementById("quickUploadBtn").addEventListener("click", () => switchTab("settings"));
+  document.getElementById("quickUploadBtn").addEventListener("click", () => openUploadModal());
+  document.getElementById("dashEmptyUploadBtn")?.addEventListener("click", () => openUploadModal());
+  document.getElementById("closeUploadModal")?.addEventListener("click", () => closeModal("uploadModal"));
+  document.getElementById("uploadModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "uploadModal") closeModal("uploadModal");
+  });
   wirePrivacyControls();
 
   // Dashboard filters
@@ -104,9 +109,9 @@ async function init() {
     if (!sec) return;
     const isOpen = sec.classList.toggle("open");
     if (btn) {
-      btn.textContent = `⚙ Filtros ${isOpen ? "▴" : "▾"}`;
       btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
     }
+    updateDashFiltersToggleLabel();
   });
   document.getElementById("budgetModeToggle")?.querySelectorAll(".seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -249,6 +254,20 @@ async function init() {
     state.txFilters.onlyUncat = e.target.checked;
     replaceHistoryState();
     loadTransactions();
+  });
+  document.querySelectorAll("#tab-transactions .th-sort-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const col = btn.dataset.sortBy;
+      if (!col) return;
+      if (state.txFilters.sortBy === col) {
+        state.txFilters.sortDir = state.txFilters.sortDir === "asc" ? "desc" : "asc";
+      } else {
+        state.txFilters.sortBy = col;
+        state.txFilters.sortDir = "desc";
+      }
+      replaceHistoryState();
+      loadTransactions();
+    });
   });
   let searchTimer = null;
   document.getElementById("txSearchInput").addEventListener("input", (e) => {
@@ -843,8 +862,9 @@ async function init() {
     }
   });
 
-  wireDropzone("dashDropzone", "dashFileInput");
-  wireDropzone("settingsDropzone", "settingsFileInput");
+  wireDropzone("dashDropzone", "dashFileInput", { source: "dash" });
+  wireDropzone("settingsDropzone", "settingsFileInput", { source: "settings" });
+  wireDropzone("modalUploadDropzone", "modalUploadFileInput", { source: "modal" });
 
   // Credit Cards management modal
   document.getElementById("openCreditCardModalBtn")?.addEventListener("click", () => openCreditCardModal(null));

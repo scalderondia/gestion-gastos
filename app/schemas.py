@@ -317,11 +317,17 @@ class BillingPlanOut(BaseModel):
     name: str
     interval: Literal["month", "year"]
     configured: bool
+    amount: int | None = None
+    currency: str = "CLP"
+    display_price: str | None = None
+    savings_pct: int | None = None
 
 
 class BillingConfigOut(BaseModel):
     billing_enabled: bool
+    trial_days: int = 0
     plans: list[BillingPlanOut]
+    entitlements: list[dict] = Field(default_factory=list)
 
 
 class BillingSubscriptionOut(BaseModel):
@@ -340,6 +346,7 @@ class BillingStatusOut(BaseModel):
     is_pro: bool
     can_manage_billing: bool
     subscription: BillingSubscriptionOut | None = None
+    entitlements: dict = Field(default_factory=dict)
 
 
 class BillingCheckoutRequest(BaseModel):

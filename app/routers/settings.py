@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.auth import require_auth
+from app.billing import enforce_free_account_limit
 from app.db_runtime import DBIntegrityError, get_tenant_user_id, runtime_conn
 from app.helpers import _read_settings, _read_workspace, _upsert_setting
 from app.schemas import (
@@ -62,6 +63,8 @@ def list_credit_cards(
 @router.post("/api/credit-cards", status_code=201)
 def create_credit_card(payload: CreditCardCreate, tenant_id: str | None = Depends(get_tenant_user_id)):
     with runtime_conn(tenant_id) as conn:
+        if bool(payload.is_active):
+            enforce_free_account_limit(conn, tenant_id, "credit_cards")
         try:
             card_id = conn.insert_returning_id(
                 """
@@ -147,6 +150,8 @@ def list_bank_accounts(
 @router.post("/api/bank-accounts", status_code=201)
 def create_bank_account(payload: BankAccountCreate, tenant_id: str | None = Depends(get_tenant_user_id)):
     with runtime_conn(tenant_id) as conn:
+        if bool(payload.is_active):
+            enforce_free_account_limit(conn, tenant_id, "bank_accounts")
         try:
             ba_id = conn.insert_returning_id(
                 """

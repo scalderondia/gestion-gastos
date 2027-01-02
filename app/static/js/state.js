@@ -103,6 +103,8 @@ function createInitialTxFilters() {
     onlyUncat: false,
     uploadId: null,
     search: "",
+    sortBy: "purchase_date",
+    sortDir: "desc",
   };
 }
 
@@ -232,7 +234,9 @@ export const state = {
   },
   billing: {
     enabled: false,
+    trialDays: 0,
     plans: [],
+    entitlements: [],
     status: null,
   },
   workspace: {
@@ -289,6 +293,8 @@ export const state = {
     onlyUncat: false,
     uploadId: null,
     search: "",
+    sortBy: "purchase_date",
+    sortDir: "desc",
   },
   cameFromDash: false,
   returnTab: "dashboard",
