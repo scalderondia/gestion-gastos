@@ -325,3 +325,70 @@ def test_dashboard_brief_fallback_does_not_poison_cache(brief_db: Path) -> None:
         assert r_ok.json()["source"] == "agy"
         assert r_ok.json()["cached"] is False
         assert r_ok.json()["headline"] == "Brief generado por agy tras recuperación"
+
+
+def test_dashboard_brief_budget_excludes_unbudgeted_and_tracks_cycle_dates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #186: budget_used_pct debe medir solo categorías con presupuesto > 0 y exponer cycle_date_range."""
+    from app.ai_service import _build_dashboard_brief_prompt, _build_fallback_dashboard_brief
+
+    db_file = tmp_path / "test_ai_brief_186.db"
+    monkeypatch.setenv("GASTOS_DB_PATH", str(db_file))
+    monkeypatch.setenv("GASTOS_FAST_TEST", "1")
+    get_ai_cache().clear()
+
+    init_db(db_file)
+    seed_initial_data()
+    migrate()
+
+    with get_conn(db_file) as conn:
+        conn.execute("UPDATE categories SET monthly_budget = 0")
+        cats = [dict(r) for r in conn.execute("SELECT id, name FROM categories ORDER BY id ASC").fetchall()]
+        cat_budgeted_id = int(cats[0]["id"])
+        cat_unbudgeted_id = int(cats[1]["id"])
+        conn.execute("UPDATE categories SET monthly_budget = 200000 WHERE id = ?", (cat_budgeted_id,))
+
+        txs = [
+            ("b186-1", "2027-01-02", "2027-01", "SUPER", 80000, 0, cat_budgeted_id),
+            ("b186-2", "2026-12-30", "2026-12", "ARRIENDO", 300000, 0, cat_unbudgeted_id),
+            ("b186-3", "2026-10-15", "2026-10", "CUOTA VIAJE", 100000, 3, cat_unbudgeted_id),
+        ]
+        for dk, pdate, pmonth, desc, amount, cp, cat_id in txs:
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    dedup_key, account_type, purchase_date, purchase_month, billing_cycle,
+                    description_raw, description_clean, titular_adicional, monto, valor_cuota,
+                    cuotas_pendientes, tx_type, category_id
+                ) VALUES (?, 'credit_cmr', ?, ?, '2027-01', ?, ?, 'Titular', ?, ?, ?, 'gasto', ?)
+                """,
+                (dk, pdate, pmonth, desc, desc, amount, amount, cp, cat_id),
+            )
+
+        ctx = build_dashboard_brief_context(conn, month="2027-01")
+        summary = ctx["summary"]
+
+        assert summary["total_budget"] == 200000
+        assert summary["own_spent"] == 480000
+        assert summary["budgeted_spent"] == 80000
+        assert summary["unbudgeted_spent"] == 400000
+        assert summary["installments_spent"] == 100000
+        assert summary["one_cuota_spent"] == 380000
+        assert summary["budget_used_pct"] == 40.0
+        assert summary["own_spent_vs_budget_pct"] == 240.0
+        assert ctx["cycle_date_range"] == {
+            "min_purchase_date": "2026-10-15",
+            "max_purchase_date": "2027-01-02",
+        }
+
+        fb = _build_fallback_dashboard_brief(ctx)
+        joined_findings = " ".join(fb.findings)
+        assert "40.0%" in fb.headline
+        assert "40.0%" in joined_findings
+        assert "excedido" not in joined_findings.lower()
+        assert "sin presupuesto" in joined_findings.lower()
+
+        prompt = _build_dashboard_brief_prompt(ctx)
+        assert "summary.budgeted_spent" in prompt
+        assert "cycle_date_range" in prompt

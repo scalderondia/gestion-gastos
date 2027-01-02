@@ -976,14 +976,31 @@ def build_dashboard_brief_context(
         bank_account_id=bank_account_id,
     )
 
+    # Presupuesto mensual comprometido (respetando overrides mensuales si existen).
+    categories = conn.execute("SELECT id, name, monthly_budget FROM categories").fetchall()
+    overrides = {
+        int(r["category_id"]): int(r["budget"])
+        for r in conn.execute(
+            "SELECT category_id, budget FROM monthly_category_budgets WHERE month = ?",
+            (target_month,),
+        ).fetchall()
+    }
+    eff_budget_by_cat_id = {
+        int(c["id"]): overrides.get(int(c["id"]), int(c["monthly_budget"] or 0))
+        for c in categories
+    }
+    total_budget = sum(eff_budget_by_cat_id.values())
+
     cur_rows = conn.execute(
         f"""
         SELECT
             t.id,
+            t.purchase_date,
             t.tx_type,
             t.account_type,
             t.titular_adicional,
             t.valor_cuota,
+            t.cuotas_pendientes,
             t.exclude_from_summary,
             t.category_id,
             COALESCE(c.name, 'Sin categorizar') AS category_name
@@ -1010,12 +1027,17 @@ def build_dashboard_brief_context(
                 dedup_payment_target_ids.add(int(rr["target_tx_id"]))
 
     own_spent = 0
+    budgeted_spent = 0
+    unbudgeted_spent = 0
+    one_cuota_spent = 0
+    installments_spent = 0
     third_party_total = 0
     adicional_spent = 0
     titular_spent = 0
     payments_total = 0
     income_total = 0
     tx_count = 0
+    gasto_dates: list[str] = []
     cur_cat_totals: dict[str, int] = defaultdict(int)
 
     for r in cur_rows:
@@ -1036,23 +1058,37 @@ def build_dashboard_brief_context(
         if tx_type == "gasto":
             own_spent += vc
             tx_count += 1
+            cat_id_raw = r["category_id"]
+            cat_budget = eff_budget_by_cat_id.get(int(cat_id_raw), 0) if cat_id_raw is not None else 0
+            if cat_budget > 0:
+                budgeted_spent += vc
+            else:
+                unbudgeted_spent += vc
+            try:
+                cp = int(r["cuotas_pendientes"] or 0)
+            except (TypeError, ValueError):
+                cp = 0
+            if cp > 1:
+                installments_spent += vc
+            else:
+                one_cuota_spent += vc
+            pdate = str(r["purchase_date"] or "").strip()
+            if pdate:
+                gasto_dates.append(pdate)
             if str(r["titular_adicional"] or "") == "Adicional":
                 adicional_spent += vc
             else:
                 titular_spent += vc
             cur_cat_totals[str(r["category_name"])] += vc
 
-    # Presupuesto mensual comprometido (respetando overrides mensuales si existen).
-    categories = conn.execute("SELECT id, name, monthly_budget FROM categories").fetchall()
-    overrides = {
-        int(r["category_id"]): int(r["budget"])
-        for r in conn.execute(
-            "SELECT category_id, budget FROM monthly_category_budgets WHERE month = ?",
-            (target_month,),
-        ).fetchall()
-    }
-    total_budget = sum(overrides.get(int(c["id"]), int(c["monthly_budget"] or 0)) for c in categories)
-    budget_used_pct = round((own_spent / total_budget) * 100, 1) if total_budget > 0 else None
+    budget_used_pct = round((budgeted_spent / total_budget) * 100, 1) if total_budget > 0 else None
+    own_spent_vs_budget_pct = round((own_spent / total_budget) * 100, 1) if total_budget > 0 else None
+    gasto_dates.sort()
+    cycle_date_range = (
+        {"min_purchase_date": gasto_dates[0], "max_purchase_date": gasto_dates[-1]}
+        if gasto_dates
+        else None
+    )
 
     # Baseline: promedio de los últimos 3 meses disponibles anteriores al mes seleccionado.
     prev_months_rows = conn.execute(
@@ -1149,12 +1185,18 @@ def build_dashboard_brief_context(
             "bank_account_id": bank_account_id,
         },
         "pacing": compute_month_pacing(target_month),
+        "cycle_date_range": cycle_date_range,
         "summary": {
             "own_spent": own_spent,
+            "budgeted_spent": budgeted_spent,
+            "unbudgeted_spent": unbudgeted_spent,
+            "one_cuota_spent": one_cuota_spent,
+            "installments_spent": installments_spent,
             "tx_count": tx_count,
             "income_total": income_total,
             "total_budget": total_budget,
             "budget_used_pct": budget_used_pct,
+            "own_spent_vs_budget_pct": own_spent_vs_budget_pct,
             "titular_spent": titular_spent,
             "adicional_spent": adicional_spent,
             "third_party_total": third_party_total,
@@ -1179,6 +1221,8 @@ def _build_fallback_dashboard_brief(context: Mapping[str, Any]) -> DashboardBrie
     month = context["month"]
 
     own_spent = int(summary["own_spent"])
+    budgeted_spent = int(summary.get("budgeted_spent", own_spent))
+    unbudgeted_spent = int(summary.get("unbudgeted_spent", 0))
     budget_pct = summary["budget_used_pct"]
     total_budget = int(summary["total_budget"])
     third_party_total = int(summary["third_party_total"])
@@ -1212,10 +1256,16 @@ def _build_fallback_dashboard_brief(context: Mapping[str, Any]) -> DashboardBrie
         )
 
     if total_budget > 0 and budget_pct is not None:
-        rem = total_budget - own_spent
+        rem = total_budget - budgeted_spent
         rem_txt = f"quedan {_fmt_clp(rem)}" if rem >= 0 else f"excedido por {_fmt_clp(abs(rem))}"
+        unb_txt = (
+            f" (excluye {_fmt_clp(unbudgeted_spent)} en categorías sin presupuesto)"
+            if unbudgeted_spent > 0
+            else ""
+        )
         findings.append(
-            f"Has comprometido el {budget_pct}% del presupuesto mensual ({_fmt_clp(total_budget)}); {rem_txt}."
+            f"En categorías con presupuesto llevas {_fmt_clp(budgeted_spent)} ({budget_pct}% de "
+            f"{_fmt_clp(total_budget)}); {rem_txt}{unb_txt}."
         )
 
     if top_changes:
@@ -1294,6 +1344,12 @@ def _build_dashboard_brief_prompt(context: Mapping[str, Any]) -> str:
         "Reglas:\n"
         "- Usa únicamente los datos de CONTEXTO_JSON; no inventes montos ni transacciones.\n"
         "- Entrega entre 3 y 4 hallazgos concisos en español.\n"
+        "- Para evaluar cumplimiento de presupuesto usa summary.budgeted_spent y summary.budget_used_pct "
+        "(solo categorías con presupuesto > 0). Nunca compares summary.own_spent completo contra "
+        "summary.total_budget cuando existan gastos sin presupuesto (summary.unbudgeted_spent).\n"
+        "- pacing indica únicamente el avance del mes calendario, NO del billing_cycle (que puede incluir "
+        "compras de meses anteriores y cuotas; revisa cycle_date_range). No afirmes que el total de "
+        "movimientos o gastos del ciclo ocurrió en los días transcurridos del mes calendario.\n"
         "- Conserva los montos exactos de summary para real_vs_noise.\n"
         "- Para cada anomalía de CONTEXTO_JSON, mantén su description/amount/date/reason y mejora su explanation si aporta claridad.\n"
         "- No incluyas texto fuera del JSON.\n\n"
