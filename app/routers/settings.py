@@ -51,12 +51,18 @@ def list_credit_cards(
     tenant_id: str | None = Depends(get_tenant_user_id),
 ):
     with runtime_conn(tenant_id) as conn:
-        if active_only:
-            rows = conn.execute(
-                "SELECT * FROM credit_cards WHERE is_active = TRUE ORDER BY id ASC"
-            ).fetchall()
-        else:
-            rows = conn.execute("SELECT * FROM credit_cards ORDER BY id ASC").fetchall()
+        where_clause = "WHERE c.is_active = TRUE" if active_only else ""
+        rows = conn.execute(
+            f"""
+            SELECT
+                c.*,
+                (SELECT COUNT(*) FROM transactions t WHERE t.credit_card_id = c.id) AS tx_count,
+                (SELECT COUNT(*) FROM uploads u WHERE u.credit_card_id = c.id) AS upload_count
+            FROM credit_cards c
+            {where_clause}
+            ORDER BY c.id ASC
+            """
+        ).fetchall()
     return [dict(r) for r in rows]
 
 

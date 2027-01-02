@@ -168,7 +168,7 @@ export function renderMatrixLineChart(matrix, selectedMonth) {
     const val = Math.round(maxVal * t);
     return `
       <line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="var(--chart-grid)" stroke-width="1" />
-      <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="var(--chart-label)">${val >= 1000000 ? (val / 1000000).toFixed(1) + "M" : Math.round(val / 1000) + "k"}</text>
+      <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="var(--chart-label)">${fmtShortCLP(val)}</text>
     `;
   }).join("");
 
@@ -280,7 +280,7 @@ export function renderMatrixStackedChart(matrix, selectedMonth) {
     const val = Math.round(maxVal * t);
     return `
       <line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="var(--chart-grid)" stroke-width="1" />
-      <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="var(--chart-label)">${val >= 1000000 ? (val / 1000000).toFixed(1) + "M" : Math.round(val / 1000) + "k"}</text>
+      <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="var(--chart-label)">${fmtShortCLP(val)}</text>
     `;
   }).join("");
 

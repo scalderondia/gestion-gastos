@@ -56,10 +56,10 @@ let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeader
   isPurgeConfirmationValid, shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle,
   renderNetWorth, renderMonthHealthCard, getClosingBillingLabel, validateSplitParts, distributeEqualSplit,
   computeManualValorCuota, buildManualTransactionPayload,
-  renderTxReconciliationBadgeHtml, renderReconciliationCardHtml, formatAccountLabel,
+  renderTxReconciliationBadgeHtml, renderReconciliationCardHtml, formatAccountLabel, analyzeManualReconciliationPair,
   drillDownToTransactions, switchTab,
   formatWhatIfDelta, buildWhatIfSimulationPayload, summarizeNetWorthHistoryDelta,
-  fmtShortCLP, suggestPattern, formatActiveMonths, isGenericThirdPartyName, appliesToMonth,
+  fmtShortCLP, getCurrencyInputConfig, suggestPattern, formatActiveMonths, isGenericThirdPartyName, appliesToMonth,
   formatCreditCardLabel, getSubcategories, buildMonthOptionsHtml,
   renderSubOptionsHtml, renderTxBudgetTagHtml, renderTxRowHtml,
   getMatrixSeriesContext, getDefaultActiveMatrixKeys, ensureActiveMatrixSeries,
@@ -68,7 +68,7 @@ let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeader
 test.before(async () => {
   ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders,
      isAbortError, beginRequest, abortRequest, abortAllRequests, api, registerAuthHandlers,
-     fmtShortCLP, suggestPattern, formatActiveMonths, isGenericThirdPartyName, appliesToMonth } = await load("utils.js"));
+     fmtShortCLP, getCurrencyInputConfig, suggestPattern, formatActiveMonths, isGenericThirdPartyName, appliesToMonth } = await load("utils.js"));
   ({ buildHistorySnapshot, buildHashFromSnapshot, parseHashToSnapshot, applySnapshotToState, openModal, closeAllModals, handlePopState, MODAL_IDS,
      drillDownToTransactions, switchTab } =
     await load("navigation.js"));
@@ -83,7 +83,7 @@ test.before(async () => {
   ({ renderNetWorth, loadProjections } = await load("projections.js"));
   ({ renderMonthHealthCard, renderHistoryChart, computeMonthClosingCmr, getClosingBillingLabel, filterHistoryByMonths } = await load("history.js"));
   ({ validateSplitParts, distributeEqualSplit, computeManualValorCuota, buildManualTransactionPayload, renderSubOptionsHtml, renderTxBudgetTagHtml, renderTxRowHtml, renderTxReconciliationBadgeHtml } = await load("transactions.js"));
-  ({ renderReconciliationCardHtml, formatAccountLabel } = await load("reconciliations.js"));
+  ({ renderReconciliationCardHtml, formatAccountLabel, analyzeManualReconciliationPair } = await load("reconciliations.js"));
   ({ formatWhatIfDelta, buildWhatIfSimulationPayload, summarizeNetWorthHistoryDelta } = await load("whatif.js"));
   ({ formatCreditCardLabel, getSubcategories, buildMonthOptionsHtml } = await load("selects.js"));
   ({ getMatrixSeriesContext, getDefaultActiveMatrixKeys, ensureActiveMatrixSeries, renderMatrixLineChart, renderMatrixStackedChart } = await load("matrix.js"));
@@ -1436,7 +1436,8 @@ test.describe("Frontend Unit Tests - Navigation Snapshots, Selects & Matrix Help
       target_valor_cuota: -10000,
     });
     assert.ok(rejCard.includes("Rechazado"));
-    assert.ok(!rejCard.includes("rec-confirm-btn"));
+    assert.ok(rejCard.includes("rec-confirm-btn"));
+    assert.ok(rejCard.includes("rec-restore-btn"));
     assert.ok(!rejCard.includes("rec-unlink-btn"));
     assert.ok(!rejCard.includes("<img src=x"));
   });
@@ -2591,6 +2592,72 @@ test.describe("Issue #121 - UX Polish helpers", () => {
       );
     } finally {
       global.fetch = prevFetch;
+    }
+  });
+});
+
+test.describe("Issue #120 - Manual reconciliation pair & multi-currency helpers", () => {
+  test("analyzeManualReconciliationPair detects card_payment, internal_transfer, and invalid pairs", () => {
+    const debitOut = { id: 1, account_type: "debit_checking", bank_account_id: 10, is_income: 0, tx_type: "pago_tarjeta" };
+    const creditRow = { id: 2, account_type: "credit_cmr", is_income: 1, tx_type: "pago_anticipado" };
+    assert.deepStrictEqual(analyzeManualReconciliationPair(debitOut, creditRow), {
+      kind: "card_payment",
+      source_tx_id: 1,
+      target_tx_id: 2,
+    });
+    assert.deepStrictEqual(analyzeManualReconciliationPair(creditRow, debitOut), {
+      kind: "card_payment",
+      source_tx_id: 1,
+      target_tx_id: 2,
+    });
+
+    const mpIn = { id: 3, account_type: "mercado_pago", is_income: 1, tx_type: "ingreso" };
+    assert.deepStrictEqual(analyzeManualReconciliationPair(debitOut, mpIn), {
+      kind: "internal_transfer",
+      source_tx_id: 1,
+      target_tx_id: 3,
+    });
+
+    // Different checking accounts with opposite direction
+    const debit2In = { id: 4, account_type: "debit_checking", bank_account_id: 20, is_income: 1, tx_type: "ingreso" };
+    assert.deepStrictEqual(analyzeManualReconciliationPair(debitOut, debit2In), {
+      kind: "internal_transfer",
+      source_tx_id: 1,
+      target_tx_id: 4,
+    });
+
+    // Incompatible: same checking account
+    const sameAcctIn = { id: 5, account_type: "debit_checking", bank_account_id: 10, is_income: 1, tx_type: "ingreso" };
+    assert.strictEqual(analyzeManualReconciliationPair(debitOut, sameAcctIn), null);
+
+    // Incompatible: split_parent rejected
+    const splitParent = { id: 6, account_type: "credit_cmr", is_income: 0, tx_type: "gasto", categorized_by: "split_parent" };
+    assert.strictEqual(analyzeManualReconciliationPair(debitOut, splitParent), null);
+
+    // Incompatible: same tx id
+    assert.strictEqual(analyzeManualReconciliationPair(debitOut, debitOut), null);
+  });
+
+  test("fmtShortCLP and getCurrencyInputConfig adapt to CLP and USD", () => {
+    const prevWs = state.workspace;
+    try {
+      state.workspace = { default_currency: "CLP" };
+      const clpCfg = getCurrencyInputConfig();
+      assert.strictEqual(clpCfg.budgetStep, 5000);
+      assert.strictEqual(clpCfg.limitStep, 10000);
+      assert.strictEqual(clpCfg.chartFloor, 100000);
+      assert.strictEqual(fmtShortCLP(350), "$350");
+
+      state.workspace = { default_currency: "USD" };
+      const usdCfg = getCurrencyInputConfig();
+      assert.strictEqual(usdCfg.budgetStep, 1);
+      assert.strictEqual(usdCfg.limitStep, 1);
+      assert.strictEqual(usdCfg.chartFloor, 100);
+      assert.strictEqual(fmtShortCLP(350), "US$350");
+      assert.strictEqual(fmtShortCLP(1500), "US$2k");
+      assert.strictEqual(fmtShortCLP(1500000), "US$1.5M");
+    } finally {
+      state.workspace = prevWs;
     }
   });
 });

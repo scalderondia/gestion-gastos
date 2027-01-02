@@ -1,10 +1,12 @@
 import { loadDashboard } from "./dashboard.js";
+import { confirmDialog } from "./dialogs.js";
 import { closeModal, openModal } from "./navigation.js";
 import { state } from "./state.js";
 import { loadTransactions } from "./transactions.js";
 import { api, esc, fmtCLP, toast } from "./utils.js";
 
 let currentRecStatus = "suggested";
+let currentRecMonth = "";
 
 const ACCOUNT_LABELS = {
   credit_cmr: "CMR Crédito",
@@ -15,6 +17,87 @@ const ACCOUNT_LABELS = {
 
 export function formatAccountLabel(acct) {
   return ACCOUNT_LABELS[acct] || acct || "Cuenta";
+}
+
+function isTxIncome(tx) {
+  return Boolean(Number(tx?.is_income)) || tx?.tx_type === "ingreso";
+}
+
+export function analyzeManualReconciliationPair(txA, txB) {
+  if (!txA || !txB) return null;
+  if (txA.id == null || txB.id == null || Number(txA.id) === Number(txB.id)) return null;
+  if (txA.categorized_by === "split_parent" || txB.categorized_by === "split_parent") return null;
+
+  const aIsCredit = txA.account_type === "credit_cmr";
+  const bIsCredit = txB.account_type === "credit_cmr";
+
+  // Case 1: card_payment (1 non-credit outflow + 1 credit_cmr row)
+  if (aIsCredit !== bIsCredit) {
+    const debitLeg = aIsCredit ? txB : txA;
+    const creditLeg = aIsCredit ? txA : txB;
+    if (isTxIncome(debitLeg)) return null;
+    return {
+      kind: "card_payment",
+      source_tx_id: Number(debitLeg.id),
+      target_tx_id: Number(creditLeg.id),
+    };
+  }
+
+  // Case 2: internal_transfer (2 non-credit rows from different accounts with opposite direction)
+  if (!aIsCredit && !bIsCredit) {
+    const sameType = txA.account_type === txB.account_type;
+    const diffCheckingAccounts =
+      txA.account_type === "debit_checking" &&
+      txA.bank_account_id != null &&
+      txB.bank_account_id != null &&
+      Number(txA.bank_account_id) !== Number(txB.bank_account_id);
+    if (sameType && !diffCheckingAccounts) return null;
+
+    const aInc = isTxIncome(txA);
+    const bInc = isTxIncome(txB);
+    if (aInc === bInc) return null;
+
+    const source = aInc ? txB : txA;
+    const target = aInc ? txA : txB;
+    return {
+      kind: "internal_transfer",
+      source_tx_id: Number(source.id),
+      target_tx_id: Number(target.id),
+    };
+  }
+
+  return null;
+}
+
+export async function reconcileSelectedPair(txA, txB) {
+  const pair = analyzeManualReconciliationPair(txA, txB);
+  if (!pair) {
+    toast("Los 2 movimientos seleccionados no son compatibles para conciliación.", true);
+    return false;
+  }
+  const kindLabel = pair.kind === "card_payment" ? "Pago de tarjeta" : "Traspaso propio";
+  const confirmed = await confirmDialog({
+    title: "Conciliar par manualmente",
+    message: `¿Vincular estos 2 movimientos como "${kindLabel}"?`,
+    confirmText: "Conciliar",
+  });
+  if (!confirmed) return false;
+  try {
+    await api("/api/reconciliations/manual", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(pair),
+    });
+    toast(`Par conciliado (${kindLabel})`);
+    const badgeData = await api("/api/reconciliations?status=suggested").catch(() => null);
+    if (badgeData?.items) updatePendingReconciliationsBadge(badgeData.items.length);
+    await loadTransactions();
+    await loadDashboard();
+    return true;
+  } catch (err) {
+    toast(err.message || "Error al conciliar par", true);
+    return false;
+  }
 }
 
 export function updatePendingReconciliationsBadge(count) {
@@ -56,7 +139,12 @@ export function renderReconciliationCardHtml(item) {
     `
     : item.status === "confirmed"
       ? `<button type="button" class="btn btn-secondary btn-sm rec-unlink-btn" data-rec-id="${item.id}">Desvincular</button>`
-      : "";
+      : item.status === "rejected"
+        ? `
+          <button type="button" class="btn btn-primary btn-sm rec-confirm-btn" data-rec-id="${item.id}">Confirmar</button>
+          <button type="button" class="btn btn-secondary btn-sm rec-restore-btn" data-rec-id="${item.id}">Restaurar</button>
+        `
+        : "";
 
   return `
     <div class="rec-pair-card" data-rec-id="${item.id}">
@@ -82,14 +170,24 @@ export function renderReconciliationCardHtml(item) {
   `;
 }
 
-export async function loadReconciliations(status = currentRecStatus) {
+export async function loadReconciliations(status = currentRecStatus, month = undefined) {
   currentRecStatus = status;
+  if (month !== undefined) {
+    currentRecMonth = String(month || "").trim();
+  } else {
+    const monthEl = document.getElementById("reconcileMonthFilter");
+    if (monthEl && typeof monthEl.value === "string") {
+      currentRecMonth = monthEl.value.trim();
+    }
+  }
   const listEl = document.getElementById("reconcileList");
   if (!listEl) return;
   listEl.innerHTML = `<p style="color:#64748b;padding:12px 0;">Cargando conciliaciones...</p>`;
 
   try {
-    const data = await api(`/api/reconciliations?status=${encodeURIComponent(status)}`);
+    const qs = new URLSearchParams({ status });
+    if (currentRecMonth) qs.set("month", currentRecMonth);
+    const data = await api(`/api/reconciliations?${qs}`);
     const items = data.items || [];
     if (status === "suggested") {
       updatePendingReconciliationsBadge(items.length);
@@ -112,6 +210,11 @@ export async function loadReconciliations(status = currentRecStatus) {
     listEl.querySelectorAll(".rec-unlink-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         await handleRecAction(`/api/reconciliations/${btn.dataset.recId}?suppress_auto=true`, "DELETE", "Vínculo revertido");
+      });
+    });
+    listEl.querySelectorAll(".rec-restore-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await handleRecAction(`/api/reconciliations/${btn.dataset.recId}?suppress_auto=false`, "DELETE", "Par restaurado");
       });
     });
   } catch (err) {
@@ -154,18 +257,26 @@ export function initReconciliationPanel() {
   if (runBtn) {
     runBtn.addEventListener("click", async () => {
       try {
+        const monthVal = document.getElementById("reconcileMonthFilter")?.value?.trim() || "";
         const res = await api("/api/reconciliations/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
+          body: JSON.stringify(monthVal ? { month: monthVal } : {}),
         });
         toast(`Escaneo listo: ${res.auto_confirmed} confirmados, ${res.suggested} sugeridos`);
-        await loadReconciliations(currentRecStatus);
+        await loadReconciliations(currentRecStatus, monthVal);
         if (state.tab === "transactions") await loadTransactions();
         await loadDashboard();
       } catch (err) {
         toast(err.message || "Error al buscar coincidencias", true);
       }
+    });
+  }
+
+  const monthFilterEl = document.getElementById("reconcileMonthFilter");
+  if (monthFilterEl) {
+    monthFilterEl.addEventListener("change", () => {
+      loadReconciliations(currentRecStatus, monthFilterEl.value || "");
     });
   }
 

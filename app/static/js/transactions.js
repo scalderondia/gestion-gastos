@@ -1,5 +1,6 @@
 import { loadDashboard, updateUncategorizedBadge } from "./dashboard.js";
 import { closeModal, openModal } from "./navigation.js";
+import { analyzeManualReconciliationPair } from "./reconciliations.js";
 import { loadRules } from "./rules.js";
 import { getSubcategories, syncSubcategorySelect } from "./selects.js";
 import { state } from "./state.js";
@@ -778,6 +779,8 @@ export function openRuleModal(tx) {
   document.getElementById("modalCategory").value = tx.category_id ? String(tx.category_id) : "";
   syncSubcategorySelect("modalCategory", "modalSubcategory", tx.subcategory_id || "");
   document.getElementById("modalThirdParty").value = tx.third_party_name || "";
+  const exclEl = document.getElementById("modalExcludeSummary");
+  if (exclEl) exclEl.checked = Boolean(tx.exclude_from_summary);
   toggleModalFields();
   openModal("ruleModal");
 }
@@ -802,6 +805,17 @@ export function updateBulkBar() {
     const total = (state.transactions || []).length;
     selectAllEl.checked = total > 0 && n === total;
     selectAllEl.indeterminate = n > 0 && n < total;
+  }
+  const recBtn = document.getElementById("txBulkReconcileBtn");
+  if (recBtn) {
+    let canReconcile = false;
+    if (n === 2) {
+      const [idA, idB] = Array.from(state.selectedTxIds);
+      const txA = (state.transactions || []).find((r) => r.id === idA);
+      const txB = (state.transactions || []).find((r) => r.id === idB);
+      canReconcile = Boolean(analyzeManualReconciliationPair(txA, txB));
+    }
+    recBtn.classList.toggle("hidden", !canReconcile);
   }
 }
 

@@ -1,6 +1,6 @@
 import { activateFocusTrap, releaseFocusTrap } from "./navigation.js";
 import { state } from "./state.js";
-import { api, fmtCurrency, isAbortError, toast } from "./utils.js";
+import { api, fmtCurrency, getCurrencyInputConfig, isAbortError, toast } from "./utils.js";
 
 export const SUPPORTED_CURRENCIES = [
   { code: "CLP", name: "Peso Chileno", symbol: "$", example: "$125.000" },
@@ -142,6 +142,39 @@ let draftState = {
 };
 let _onCompletedCallback = null;
 
+export function syncCurrencyUI(currencyCode) {
+  const cfg = getCurrencyInputConfig(currencyCode);
+  const isZeroDec = cfg.decimals === 0;
+  const labelText = `${cfg.symbol} ${cfg.code}`;
+
+  document.querySelectorAll("[data-currency-label]").forEach((el) => {
+    el.textContent = labelText;
+  });
+
+  const cmrLimit = document.getElementById("cmrLimitInput");
+  if (cmrLimit) {
+    cmrLimit.step = String(cfg.limitStep);
+    cmrLimit.placeholder = isZeroDec ? "Ej. 6000000" : "Ej. 5000";
+  }
+  const initFintual = document.getElementById("initFintualInput");
+  if (initFintual) {
+    initFintual.step = String(cfg.limitStep);
+  }
+  const ccLimit = document.getElementById("ccLimit");
+  if (ccLimit) {
+    ccLimit.step = String(cfg.limitStep);
+    ccLimit.placeholder = isZeroDec ? "Ej. 3000000" : "Ej. 1500";
+  }
+  const newCatBudget = document.getElementById("newCatBudget");
+  if (newCatBudget) {
+    newCatBudget.step = String(cfg.budgetStep);
+    newCatBudget.placeholder = `Presupuesto ${cfg.symbol}`;
+  }
+  document.querySelectorAll(".cat-budget-input").forEach((el) => {
+    el.step = String(cfg.budgetStep);
+  });
+}
+
 export function syncWorkspaceBranding() {
   const subtitleEl = document.getElementById("brandSubtitle");
   if (subtitleEl) {
@@ -153,6 +186,7 @@ export function syncWorkspaceBranding() {
   if (wsTypeSel) wsTypeSel.value = state.workspace?.workspace_type || "personal";
   const wsCurrSel = document.getElementById("wsCurrencySelect");
   if (wsCurrSel) wsCurrSel.value = state.workspace?.default_currency || "CLP";
+  syncCurrencyUI(state.workspace?.default_currency);
 }
 
 export async function loadWorkspace({ signal } = {}) {

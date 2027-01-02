@@ -684,7 +684,7 @@ def update_transaction(
                         """
                         UPDATE rules
                         SET match_type = ?, tx_type = ?, category_id = ?, subcategory_id = ?,
-                            third_party_name = ?, priority = ?
+                            third_party_name = ?, priority = ?, exclude_from_summary = ?
                         WHERE id = ?
                         """,
                         (
@@ -694,6 +694,7 @@ def update_transaction(
                             subcategory_id,
                             third_party_name,
                             payload.rule_priority,
+                            exclude_from_summary,
                             created_rule_id,
                         ),
                     )
@@ -702,8 +703,8 @@ def update_transaction(
                         """
                         INSERT INTO rules (
                             pattern, match_type, titular_filter, tx_type,
-                            category_id, subcategory_id, third_party_name, priority
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            category_id, subcategory_id, third_party_name, priority, exclude_from_summary
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             pattern,
@@ -714,6 +715,7 @@ def update_transaction(
                             subcategory_id,
                             third_party_name,
                             payload.rule_priority,
+                            exclude_from_summary,
                         ),
                     )
 
