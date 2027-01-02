@@ -187,6 +187,7 @@ export async function api(url, options = {}) {
     } catch (_) {}
     throw new Error(detail);
   }
+  if (options._blob) return res;
   return res.json();
 }
 
