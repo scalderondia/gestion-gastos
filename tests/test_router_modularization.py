@@ -109,6 +109,7 @@ EXPECTED_ROUTES = {
     (("GET",), "/api/ai/status"),
     (("POST",), "/api/ai/query"),
     (("POST",), "/api/ai/dashboard-brief"),
+    (("POST",), "/api/ai/suggest-categories"),
 }
 
 ROUTER_MODULES = [

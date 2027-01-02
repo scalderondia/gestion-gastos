@@ -20,14 +20,18 @@ import {
   applyBulkDelete,
   applyBulkEdit,
   applyEqualSplit,
+  approveSelectedAiSuggestions,
   buildManualTransactionPayload,
   clearTxSelection,
+  closeAiSuggestCategoriesModal,
   computeManualValorCuota,
   loadTransactions,
+  openAiSuggestCategoriesModal,
   renderTransactionsTable,
   submitSplitForm,
   syncBulkControls,
   toggleModalFields,
+  toggleSelectAllAiSuggestions,
   toggleSelectAllTx,
   unsplitCurrentTx,
 } from "./transactions.js";
@@ -452,6 +456,17 @@ async function init() {
   document.getElementById("bulkCategory")?.addEventListener("change", syncBulkControls);
   document.getElementById("txBulkApplyBtn")?.addEventListener("click", applyBulkEdit);
   document.getElementById("txBulkDeleteBtn")?.addEventListener("click", applyBulkDelete);
+
+  // AI Category Suggestions modal
+  document.getElementById("aiSuggestCatBtn")?.addEventListener("click", () => openAiSuggestCategoriesModal());
+  document.getElementById("aiSuggestCatRegenBtn")?.addEventListener("click", () => openAiSuggestCategoriesModal({ forceRefresh: true }));
+  document.getElementById("closeAiSuggestCatModal")?.addEventListener("click", closeAiSuggestCategoriesModal);
+  document.getElementById("cancelAiSuggestCatModal")?.addEventListener("click", closeAiSuggestCategoriesModal);
+  document.getElementById("aiSuggestCatModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "aiSuggestCatModal") closeAiSuggestCategoriesModal();
+  });
+  document.getElementById("aiSuggestCatSelectAll")?.addEventListener("change", (e) => toggleSelectAllAiSuggestions(e.target.checked));
+  document.getElementById("aiSuggestCatApproveBtn")?.addEventListener("click", approveSelectedAiSuggestions);
 
   // Split transaction modal
   document.getElementById("closeSplitTxModal")?.addEventListener("click", () => closeModal("splitTxModal"));

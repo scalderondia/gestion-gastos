@@ -378,6 +378,7 @@ export const MODAL_IDS = [
   "purgeAccountModal",
   "uploadDetailModal",
   "reconcileModal",
+  "aiSuggestCatModal",
 ];
 
 export function closeAllModals({ fromHistory = false } = {}) {
