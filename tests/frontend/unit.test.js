@@ -2377,3 +2377,23 @@ test.describe("Issue #115 - Dark Mode CSS/SVG & Session Clear", () => {
     }
   });
 });
+
+test.describe("Issue #154 - Bank Account Modal CSS class", () => {
+  test("bankAccountForm uses existing modal-body class instead of nonexistent modal-form", () => {
+    const fs = require("fs");
+    const html = fs.readFileSync(path.join(__dirname, "../../app/static/index.html"), "utf8");
+    const css = fs.readFileSync(path.join(__dirname, "../../app/static/styles.css"), "utf8");
+    assert.ok(
+      /<form\s+id="bankAccountForm"\s+class="modal-body">/.test(html),
+      "bankAccountForm should use class='modal-body'"
+    );
+    assert.ok(
+      !/class="[^"]*\bmodal-form\b[^"]*"/.test(html),
+      "index.html should not reference nonexistent modal-form class"
+    );
+    assert.ok(
+      /\.modal-body\s*\{/.test(css),
+      "styles.css should define .modal-body"
+    );
+  });
+});
