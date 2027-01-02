@@ -574,5 +574,43 @@ class ProjectionSimulateRequest(BaseModel):
     prepayments: list[WhatIfPrepayment] = Field(default_factory=list, max_length=20)
 
 
+AISection = Literal["overview", "credit_cards", "projections", "net_worth", "transactions_summary"]
+
+
+class AIQueryRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=4000)
+    section: AISection = "overview"
+    month: str | None = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    account_type: AccountFilter = "all"
+    credit_card_id: int | None = Field(default=None, ge=1)
+    use_cache: bool = True
+    allow_fallback: bool = True
+
+
+class AIStatusOut(BaseModel):
+    available: bool
+    binary: str
+    resolved_path: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    timeout_seconds: int
+    cache: dict[str, int]
+    data_fingerprint: str | None = None
+
+
+class AIQueryResponse(BaseModel):
+    ok: bool
+    section: AISection
+    cached: bool = False
+    fallback: bool = False
+    model: str | None = None
+    cache_key: str
+    data_fingerprint: str
+    response: str | None = None
+    error: str | None = None
+    error_code: str | None = None
+
+
+
 
 

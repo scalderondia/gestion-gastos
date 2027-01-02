@@ -1,0 +1,63 @@
+"""Router FastAPI de solo lectura para integración base con la CLI `agy`."""
+from __future__ import annotations
+
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.ai_service import (
+    AgyExecutionError,
+    AgyTimeoutError,
+    AgyUnavailableError,
+    compute_data_fingerprint,
+    get_agy_status,
+    query_with_cache,
+)
+from app.auth import require_auth
+from app.db_runtime import get_tenant_user_id, runtime_conn
+from app.schemas import AIQueryRequest, AIQueryResponse, AIStatusOut
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/ai", tags=["ai"], dependencies=[Depends(require_auth)])
+
+
+@router.get("/status", response_model=AIStatusOut)
+def ai_status(user_id: str | None = Depends(get_tenant_user_id)) -> dict:
+    """Informa si `agy` está disponible, su configuración básica y stats de caché."""
+    fp_hash: str | None = None
+    try:
+        with runtime_conn(user_id) as conn:
+            fp_hash = compute_data_fingerprint(conn, user_id=user_id)["hash"]
+    except Exception as exc:
+        logger.warning("No se pudo calcular data_fingerprint en /api/ai/status: %s", exc)
+        fp_hash = None
+    return get_agy_status(data_fingerprint=fp_hash)
+
+
+@router.post("/query", response_model=AIQueryResponse)
+def ai_query(
+    payload: AIQueryRequest,
+    user_id: str | None = Depends(get_tenant_user_id),
+) -> dict:
+    """Ejecuta una consulta de solo lectura sobre un paquete de contexto compacto."""
+    with runtime_conn(user_id) as conn:
+        try:
+            return query_with_cache(
+                conn,
+                prompt=payload.prompt,
+                section=payload.section,
+                month=payload.month,
+                account_type=payload.account_type,
+                credit_card_id=payload.credit_card_id,
+                user_id=user_id,
+                use_cache=payload.use_cache,
+                allow_fallback=payload.allow_fallback,
+            )
+        except AgyUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except AgyTimeoutError as exc:
+            raise HTTPException(status_code=504, detail=str(exc)) from exc
+        except AgyExecutionError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
