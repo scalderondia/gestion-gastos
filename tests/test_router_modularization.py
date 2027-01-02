@@ -106,6 +106,8 @@ EXPECTED_ROUTES = {
     (("POST",), "/api/reconciliations/{rec_id}/reject"),
     (("POST",), "/api/reconciliations/manual"),
     (("DELETE",), "/api/reconciliations/{rec_id}"),
+    (("GET",), "/api/ai/status"),
+    (("POST",), "/api/ai/query"),
 }
 
 ROUTER_MODULES = [
@@ -119,6 +121,7 @@ ROUTER_MODULES = [
     "app.routers.projections",
     "app.routers.privacy",
     "app.routers.reconciliations",
+    "app.routers.ai",
 ]
 
 
