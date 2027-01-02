@@ -100,6 +100,8 @@ def update_credit_card(
         existing = conn.execute("SELECT * FROM credit_cards WHERE id = ?", (card_id,)).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Tarjeta de crédito no encontrada.")
+        if not bool(existing["is_active"]) and bool(updates.get("is_active")):
+            enforce_free_account_limit(conn, tenant_id, "credit_cards")
         if updates:
             fields: list[str] = []
             vals: list = []
@@ -187,6 +189,8 @@ def update_bank_account(
         existing = conn.execute("SELECT * FROM bank_accounts WHERE id = ?", (account_id,)).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Cuenta bancaria no encontrada.")
+        if not bool(existing["is_active"]) and bool(updates.get("is_active")):
+            enforce_free_account_limit(conn, tenant_id, "bank_accounts")
         if updates:
             fields: list[str] = []
             vals: list = []

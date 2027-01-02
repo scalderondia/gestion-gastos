@@ -642,7 +642,7 @@ export function renderCategoryAverages(matrix) {
       const key = el.dataset.catKey;
       state.dash.expandedAvgCat = state.dash.expandedAvgCat === key ? null : key;
       renderCategoryAverages(matrix);
-      container.querySelector(`.avg-cat-row[data-cat-key="${CSS.escape ? CSS.escape(key) : key}"]`)?.focus?.();
+      container.querySelector(`.avg-cat-row[data-cat-key="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(key) : key}"]`)?.focus?.();
     };
     el.addEventListener("click", toggleRow);
     el.addEventListener("keydown", (e) => {
@@ -851,7 +851,7 @@ export function renderCategoryMatrix(matrix, selectedMonth) {
         state.dash.expandedMatrixCats.add(key);
       }
       renderCategoryMatrix(matrix, selectedMonth);
-      wrap.querySelector(`.matrix-cat-row[data-cat-key="${CSS.escape ? CSS.escape(key) : key}"]`)?.focus?.();
+      wrap.querySelector(`.matrix-cat-row[data-cat-key="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(key) : key}"]`)?.focus?.();
     };
     tr.addEventListener("click", toggleRow);
     tr.addEventListener("keydown", (e) => {

@@ -607,6 +607,8 @@ def test_pro_gates_and_free_account_limits(billing_env):
         # Free user is blocked on Pro-only AI and What-If endpoints
         r_brief = client.post("/api/ai/dashboard-brief", json={}, headers=hdr)
         assert r_brief.status_code == 402
+        r_query = client.post("/api/ai/query", json={"prompt": "Resumen de gastos"}, headers=hdr)
+        assert r_query.status_code == 402
         r_sim = client.post("/api/projections/simulate", json={"months_ahead": 6}, headers=hdr)
         assert r_sim.status_code == 402
 
@@ -619,6 +621,21 @@ def test_pro_gates_and_free_account_limits(billing_env):
         c2 = client.post("/api/credit-cards", json={"name": "Tarjeta 2", "bank": "Santander"}, headers=hdr)
         assert c2.status_code == 402
 
+        # Creating an inactive credit card is allowed, but activating it via PATCH fails with 402
+        c_inactive = client.post(
+            "/api/credit-cards",
+            json={"name": "Tarjeta Inactiva", "bank": "BCI", "is_active": False},
+            headers=hdr,
+        )
+        assert c_inactive.status_code == 201
+        c_inactive_id = c_inactive.json()["id"]
+        c_reactivate = client.patch(
+            f"/api/credit-cards/{c_inactive_id}",
+            json={"is_active": True},
+            headers=hdr,
+        )
+        assert c_reactivate.status_code == 402
+
         # Free user can have 1 active bank account, but creating a 2nd fails with 402
         r_bas = client.get("/api/bank-accounts?active_only=true")
         assert r_bas.status_code == 200
@@ -627,6 +644,21 @@ def test_pro_gates_and_free_account_limits(billing_env):
             assert b1.status_code == 201
         b2 = client.post("/api/bank-accounts", json={"name": "Cuenta 2", "bank": "BCI"}, headers=hdr)
         assert b2.status_code == 402
+
+        # Creating an inactive bank account is allowed, but activating it via PATCH fails with 402
+        b_inactive = client.post(
+            "/api/bank-accounts",
+            json={"name": "Cuenta Inactiva", "bank": "Santander", "is_active": False},
+            headers=hdr,
+        )
+        assert b_inactive.status_code == 201
+        b_inactive_id = b_inactive.json()["id"]
+        b_reactivate = client.patch(
+            f"/api/bank-accounts/{b_inactive_id}",
+            json={"is_active": True},
+            headers=hdr,
+        )
+        assert b_reactivate.status_code == 402
 
         # Upgrading to Pro removes the limits
         with get_conn() as conn:
@@ -641,6 +673,21 @@ def test_pro_gates_and_free_account_limits(billing_env):
         assert st.status_code == 200
         assert st.json()["entitlements"]["ai_brief"] is True
         assert st.json()["entitlements"]["max_credit_cards"] is None
+
+        c_reactivate_pro = client.patch(
+            f"/api/credit-cards/{c_inactive_id}",
+            json={"is_active": True},
+            headers=hdr,
+        )
+        assert c_reactivate_pro.status_code == 200
+        assert bool(c_reactivate_pro.json()["is_active"]) is True
+        b_reactivate_pro = client.patch(
+            f"/api/bank-accounts/{b_inactive_id}",
+            json={"is_active": True},
+            headers=hdr,
+        )
+        assert b_reactivate_pro.status_code == 200
+        assert bool(b_reactivate_pro.json()["is_active"]) is True
 
         c2_pro = client.post("/api/credit-cards", json={"name": "Tarjeta 2 Pro", "bank": "Santander"}, headers=hdr)
         assert c2_pro.status_code == 201

@@ -745,7 +745,7 @@ export function renderBudgetBars(byCat) {
       const key = el.dataset.catKey;
       state.dash.expandedCat = state.dash.expandedCat === key ? null : key;
       renderBudgetBars(byCat);
-      container.querySelector(`.budget-row[data-cat-key="${CSS.escape ? CSS.escape(key) : key}"]`)?.focus?.();
+      container.querySelector(`.budget-row[data-cat-key="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(key) : key}"]`)?.focus?.();
     };
     el.addEventListener("click", toggleRow);
     el.addEventListener("keydown", (e) => {
@@ -867,7 +867,7 @@ export function renderTotalSpentByCategory(byCat, totalOwnSpent = 0) {
       const key = el.dataset.catKey;
       state.dash.expandedTotalCat = state.dash.expandedTotalCat === key ? null : key;
       renderTotalSpentByCategory(byCat, totalOwnSpent);
-      container.querySelector(`.total-cat-row[data-cat-key="${CSS.escape ? CSS.escape(key) : key}"]`)?.focus?.();
+      container.querySelector(`.total-cat-row[data-cat-key="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(key) : key}"]`)?.focus?.();
     };
     el.addEventListener("click", toggleRow);
     el.addEventListener("keydown", (e) => {
