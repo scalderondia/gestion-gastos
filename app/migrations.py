@@ -2,6 +2,7 @@
 from __future__ import annotations
 from pathlib import Path
 from app.db import get_conn
+from app.utils import account_numbers_match, normalize_account_digits
 
 
 CURRENT_SCHEMA_VERSION = 16
@@ -563,8 +564,22 @@ def migrate(db_path: Path | None = None) -> None:
                     """
                 ).fetchall()
             ]
-            first_num = distinct_nums[0] if distinct_nums else None
-            first_digits = "".join(ch for ch in (first_num or "") if ch.isdigit())
+            groups: list[dict] = []
+            for acc_num in distinct_nums:
+                acc_digits = normalize_account_digits(acc_num)
+                matched = next(
+                    (g for g in groups if account_numbers_match(acc_num, g["canonical"])),
+                    None,
+                )
+                if matched is not None:
+                    matched["members"].append(acc_num)
+                    if len(acc_digits) > len(normalize_account_digits(matched["canonical"])):
+                        matched["canonical"] = acc_num
+                else:
+                    groups.append({"canonical": acc_num, "members": [acc_num]})
+
+            first_num = groups[0]["canonical"] if groups else None
+            first_digits = normalize_account_digits(first_num)
             first_last4 = first_digits[-4:] if len(first_digits) >= 4 else None
 
             cur_ba = conn.execute(
@@ -576,13 +591,15 @@ def migrate(db_path: Path | None = None) -> None:
             )
             default_ba_id = cur_ba.lastrowid
 
-            # Si existen múltiples account_number distintos en uploads débito, crear una cuenta adicional por cada uno
+            # Si existen múltiples cuentas distintas en uploads débito, crear una cuenta adicional por cada grupo
             palette = ["#0284c7", "#7c3aed", "#d97706", "#db2777", "#16a34a", "#475569"]
             num_to_ba_id: dict[str, int] = {}
-            if first_num:
-                num_to_ba_id[first_num] = default_ba_id
-            for idx, acc_num in enumerate(distinct_nums[1:]):
-                digits = "".join(ch for ch in acc_num if ch.isdigit())
+            if groups:
+                for member in groups[0]["members"]:
+                    num_to_ba_id[member] = default_ba_id
+            for idx, group in enumerate(groups[1:]):
+                acc_num = group["canonical"]
+                digits = normalize_account_digits(acc_num)
                 last4 = digits[-4:] if len(digits) >= 4 else None
                 label = f"Cuenta Bancaria *{last4}" if last4 else f"Cuenta Bancaria {idx + 2}"
                 # Evitar colisión de nombre si ya existiera
@@ -599,7 +616,8 @@ def migrate(db_path: Path | None = None) -> None:
                     """,
                     (label, default_bank, acc_num, last4, color),
                 )
-                num_to_ba_id[acc_num] = cur_extra.lastrowid
+                for member in group["members"]:
+                    num_to_ba_id[member] = cur_extra.lastrowid
 
             for acc_num, ba_id in num_to_ba_id.items():
                 conn.execute(
