@@ -5,6 +5,7 @@ import unicodedata
 from fastapi import HTTPException
 
 from app.projections import add_months, build_installment_projections
+from app.utils import account_numbers_match, normalize_account_digits
 
 
 def _read_settings(conn) -> dict[str, int]:
@@ -74,13 +75,28 @@ def _resolve_bank_account_id(
 
     clean_num = (account_number or "").strip()
     if clean_num:
-        digits = "".join(ch for ch in clean_num if ch.isdigit())
+        digits = normalize_account_digits(clean_num)
         row = conn.execute(
             "SELECT id FROM bank_accounts WHERE TRIM(COALESCE(account_number, '')) = ? ORDER BY is_active DESC, id ASC LIMIT 1",
             (clean_num,),
         ).fetchone()
         if row:
             return row["id"]
+        if digits:
+            candidates = conn.execute(
+                """
+                SELECT id, account_number
+                FROM bank_accounts
+                WHERE account_number IS NOT NULL AND TRIM(account_number) != ''
+                ORDER BY is_active DESC, id ASC
+                """
+            ).fetchall()
+            for cand in candidates:
+                if normalize_account_digits(cand["account_number"]) == digits:
+                    return cand["id"]
+            for cand in candidates:
+                if account_numbers_match(clean_num, cand["account_number"]):
+                    return cand["id"]
         if len(digits) >= 4:
             last4 = digits[-4:]
             row = conn.execute(
