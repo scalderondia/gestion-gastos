@@ -879,8 +879,8 @@ export function renderHistoryChart(history, refVal, opts = {}) {
     const y = padT + chartH * (1 - t);
     const val = Math.round(maxVal * t);
     return `
-      <line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="#eef2f7" stroke-width="1" />
-      <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="#64748b">${val >= 1000000 ? (val / 1000000).toFixed(1) + "M" : Math.round(val / 1000) + "k"}</text>
+      <line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="var(--chart-grid)" stroke-width="1" />
+      <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="var(--chart-label)">${val >= 1000000 ? (val / 1000000).toFixed(1) + "M" : Math.round(val / 1000) + "k"}</text>
     `;
   }).join("");
 
@@ -889,9 +889,9 @@ export function renderHistoryChart(history, refVal, opts = {}) {
     const ry = padT + chartH * (1 - refVal / maxVal);
     const label = opts.refLabel || "Prom.";
     refLine = `
-      <line x1="${padL}" y1="${ry}" x2="${w - padR}" y2="${ry}" stroke="#64748b" stroke-dasharray="5 4" stroke-width="1.5" />
-      <rect x="${w - padR - 118}" y="${ry - 18}" width="118" height="16" rx="4" fill="#ffffff" fill-opacity="0.88" />
-      <text x="${w - padR - 3}" y="${ry - 6}" text-anchor="end" font-size="10" fill="#475569" font-weight="700">${label} ${fmtCLP(refVal)}</text>
+      <line x1="${padL}" y1="${ry}" x2="${w - padR}" y2="${ry}" stroke="var(--chart-label)" stroke-dasharray="5 4" stroke-width="1.5" />
+      <rect x="${w - padR - 118}" y="${ry - 18}" width="118" height="16" rx="4" fill="var(--chart-stroke-contrast)" fill-opacity="0.88" />
+      <text x="${w - padR - 3}" y="${ry - 6}" text-anchor="end" font-size="10" fill="var(--chart-label-strong)" font-weight="700">${label} ${fmtCLP(refVal)}</text>
     `;
   }
 
@@ -923,16 +923,16 @@ export function renderHistoryChart(history, refVal, opts = {}) {
     const yTop = debDraw > 0 ? yDeb : yCred;
     const totalBarH = credH + debH;
     const barOpacity = isPartial ? ' fill-opacity="0.45"' : "";
-    const partialStroke = isPartial ? ' stroke="#64748b" stroke-width="1.2" stroke-dasharray="3 2"' : "";
+    const partialStroke = isPartial ? ' stroke="var(--chart-label)" stroke-width="1.2" stroke-dasharray="3 2"' : "";
     const monthLbl = `${fmtShortM(d.month)}${isPartial ? "*" : ""}`;
 
     return `
       <g class="hist-bar" data-ym="${d.month}" data-month="${fmtMonth(d.month)}" data-partial="${isPartial ? "1" : "0"}" data-own="${d.own_spent}" data-cred="${credRaw}" data-deb="${debRaw}" data-inc="${d.income_total || 0}" data-third="${d.third_party_total}" style="cursor:pointer">
         ${credDraw > 0 ? `<rect x="${x}" y="${yCred}" width="${barW}" height="${Math.max(credH, 2)}" rx="4" fill="${baseColor}"${barOpacity}${debDraw <= 0 ? partialStroke : ""} />` : ""}
         ${debDraw > 0 ? `<rect x="${x}" y="${yDeb}" width="${barW}" height="${Math.max(debH, 2)}" rx="4" fill="#10b981"${barOpacity}${credDraw <= 0 ? partialStroke : ""} />` : ""}
-        ${isPartial && credDraw > 0 && debDraw > 0 ? `<rect x="${x}" y="${yTop}" width="${barW}" height="${Math.max(totalBarH, 2)}" rx="4" fill="none" stroke="#64748b" stroke-width="1.2" stroke-dasharray="3 2" />` : ""}
-        ${showBarVals && own > 0 ? `<text x="${x + barW / 2}" y="${Math.max(padT - 4, yTop - 5)}" text-anchor="middle" font-size="9.5" font-weight="600" fill="${isPartial ? "#64748b" : "#334155"}">${fmtShortCLP(own)}</text>` : ""}
-        <text x="${x + barW / 2}" y="${h - 12}" text-anchor="middle" font-size="10.5" fill="${isPartial ? "#64748b" : "#475569"}" font-style="${isPartial ? "italic" : "normal"}">${monthLbl}</text>
+        ${isPartial && credDraw > 0 && debDraw > 0 ? `<rect x="${x}" y="${yTop}" width="${barW}" height="${Math.max(totalBarH, 2)}" rx="4" fill="none" stroke="var(--chart-label)" stroke-width="1.2" stroke-dasharray="3 2" />` : ""}
+        ${showBarVals && own > 0 ? `<text x="${x + barW / 2}" y="${Math.max(padT - 4, yTop - 5)}" text-anchor="middle" font-size="9.5" font-weight="600" fill="${isPartial ? "var(--chart-label)" : "var(--chart-label-strong)"}">${fmtShortCLP(own)}</text>` : ""}
+        <text x="${x + barW / 2}" y="${h - 12}" text-anchor="middle" font-size="10.5" fill="${isPartial ? "var(--chart-label)" : "var(--chart-label-strong)"}" font-style="${isPartial ? "italic" : "normal"}">${monthLbl}</text>
       </g>
     `;
   }).join("");
@@ -945,10 +945,10 @@ export function renderHistoryChart(history, refVal, opts = {}) {
     legendItems.push(`<span class="legend-item"><i class="dot" style="background:#10b981"></i>Débito / Otros</span>`);
   }
   if (refVal > 0) {
-    legendItems.push(`<span class="legend-item"><span style="display:inline-block;width:14px;border-top:2px dashed #64748b;vertical-align:middle;margin-right:4px;"></span>Promedio cerrados</span>`);
+    legendItems.push(`<span class="legend-item"><span style="display:inline-block;width:14px;border-top:2px dashed var(--chart-label);vertical-align:middle;margin-right:4px;"></span>Promedio cerrados</span>`);
   }
   if (hasPartial) {
-    legendItems.push(`<span class="legend-item" style="color:#64748b;">* Mes en curso (fuera del promedio)</span>`);
+    legendItems.push(`<span class="legend-item" style="color:var(--chart-label);">* Mes en curso (fuera del promedio)</span>`);
   }
 
   container.innerHTML = `

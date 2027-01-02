@@ -1,5 +1,5 @@
 import { activateFocusTrap, releaseFocusTrap } from "./navigation.js";
-import { state } from "./state.js";
+import { clearUserPrefs, state } from "./state.js";
 import { getCookie, registerAuthHandlers, toast } from "./utils.js";
 
 let refreshPromise = null;
@@ -124,8 +124,11 @@ async function handleAuthSubmit(url, payload) {
   }
   const prevUserId = state.auth?.user?.id || null;
   state.auth.user = data.user || null;
-  if (prevUserId && prevUserId !== state.auth.user?.id && typeof onSessionClearedCallback === "function") {
-    onSessionClearedCallback();
+  if (prevUserId && prevUserId !== state.auth.user?.id) {
+    clearUserPrefs(prevUserId);
+    if (typeof onSessionClearedCallback === "function") {
+      onSessionClearedCallback();
+    }
   }
   const loginPw = document.getElementById("loginPassword");
   const regPw = document.getElementById("registerPassword");
@@ -145,6 +148,10 @@ export async function initAuth(onAuthenticated, { onSessionCleared } = {}) {
   registerAuthHandlers({
     onRefresh: attemptTokenRefresh,
     onUnauthorized: (msg) => {
+      const prevUserId = state.auth?.user?.id || null;
+      state.auth.user = null;
+      renderAuthUser();
+      clearUserPrefs(prevUserId);
       if (typeof onSessionClearedCallback === "function") {
         onSessionClearedCallback();
       }
@@ -181,8 +188,10 @@ export async function initAuth(onAuthenticated, { onSessionCleared } = {}) {
       credentials: "same-origin",
       headers: csrf ? { "X-CSRF-Token": csrf } : {},
     });
+    const prevUserId = state.auth?.user?.id || null;
     state.auth.user = null;
     renderAuthUser();
+    clearUserPrefs(prevUserId);
     if (typeof onSessionClearedCallback === "function") {
       onSessionClearedCallback();
     }

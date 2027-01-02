@@ -2270,3 +2270,106 @@ test("filterHistoryByMonths filtra barras por meses elegibles seleccionados", ()
   assert.deepStrictEqual(filterHistoryByMonths(hist, null).map((d) => d.month), ["2026-01", "2026-03"]);
   assert.deepStrictEqual(filterHistoryByMonths(hist, ["2026-03"]).map((d) => d.month), ["2026-03"]);
 });
+
+test.describe("Issue #115 - Dark Mode CSS/SVG & Session Clear", () => {
+  test("styles.css targets .data-table in dark mode instead of nonexistent .table", () => {
+    const fs = require("fs");
+    const css = fs.readFileSync(path.join(__dirname, "../../app/static/styles.css"), "utf8");
+    assert.ok(!/\[data-theme="dark"\]\s+\.table\b/.test(css), "should not have [data-theme=\"dark\"] .table");
+    assert.ok(css.includes('[data-theme="dark"] .data-table thead th'));
+    assert.ok(css.includes('[data-theme="dark"] .data-table tbody tr:hover td'));
+    assert.ok(css.includes('[data-theme="dark"] #tab-transactions .data-table th'));
+  });
+
+  test("renderHistoryChart uses theme CSS variables instead of hardcoded light SVG colors", () => {
+    const prevGetEl = global.document.getElementById;
+    const containerEl = { innerHTML: "", querySelectorAll: () => [] };
+    try {
+      global.document.getElementById = (id) => (id === "categoryMatrixContainer" ? containerEl : null);
+      renderHistoryChart(
+        [{ month: "2026-01", own_spent: 10000, credit_spent: 10000, debit_spent: 0, third_party_total: 0 }],
+        8000,
+        { categoryKey: "all", partialMonths: new Set(["2026-01"]) }
+      );
+      assert.ok(containerEl.innerHTML.includes('stroke="var(--chart-grid)"'));
+      assert.ok(containerEl.innerHTML.includes('fill="var(--chart-label)"'));
+      assert.ok(containerEl.innerHTML.includes('fill="var(--chart-stroke-contrast)"'));
+      assert.ok(containerEl.innerHTML.includes('fill="var(--chart-label-strong)"'));
+      assert.ok(!containerEl.innerHTML.includes('stroke="#eef2f7"'));
+      assert.ok(!containerEl.innerHTML.includes('fill="#ffffff"'));
+    } finally {
+      global.document.getElementById = prevGetEl;
+    }
+  });
+
+  test("clearSessionDOM clears user data containers and hides session cards", async () => {
+    const { clearSessionDOM } = await load("state.js");
+    const prevGetEl = global.document.getElementById;
+    const els = {
+      kpiGrid: { innerHTML: "<div>secret</div>" },
+      txTableBody: { innerHTML: "<tr><td>salary</td></tr>" },
+      billingSettingsCard: { classList: { hidden: false, add(c) { if (c === "hidden") this.hidden = true; } } },
+      txSummaryLine: { textContent: "42 movimientos" },
+      rulesCountLine: { textContent: "9 reglas" },
+      txSearchInput: { value: "farmacia" },
+      pendingPayableTotal: { textContent: "$500.000" },
+      pendingReceivableTotal: { textContent: "$120.000" },
+    };
+    try {
+      global.document.getElementById = (id) => els[id] || null;
+      clearSessionDOM();
+      assert.strictEqual(els.kpiGrid.innerHTML, "");
+      assert.strictEqual(els.txTableBody.innerHTML, "");
+      assert.strictEqual(els.billingSettingsCard.classList.hidden, true);
+      assert.strictEqual(els.txSummaryLine.textContent, "0 movimientos");
+      assert.strictEqual(els.rulesCountLine.textContent, "0 reglas");
+      assert.strictEqual(els.txSearchInput.value, "");
+      assert.strictEqual(els.pendingPayableTotal.textContent, "$0");
+      assert.strictEqual(els.pendingReceivableTotal.textContent, "$0");
+    } finally {
+      global.document.getElementById = prevGetEl;
+    }
+  });
+
+  test("logout clears user localStorage prefs while preserving theme", async () => {
+    const prevGetEl = global.document.getElementById;
+    const prevFetch = global.fetch;
+    const listeners = {};
+    const makeEl = (id) => ({
+      id,
+      textContent: "",
+      value: "",
+      classList: { add() {}, remove() {}, toggle() {} },
+      setAttribute() {},
+      addEventListener(ev, fn) { listeners[`${id}:${ev}`] = fn; },
+    });
+    try {
+      localStorage.clear();
+      global.document.getElementById = (id) => makeEl(id);
+      global.fetch = async (url) => {
+        if (String(url).includes("/api/auth/status")) {
+          return { ok: true, json: async () => ({ auth_enabled: true, authenticated: true, user: { id: "u-logout", email: "u@example.com" } }) };
+        }
+        return { ok: true, json: async () => ({}) };
+      };
+      const { initAuth } = await load("auth.js");
+      let cleared = 0;
+      await initAuth(async () => {}, { onSessionCleared: () => { cleared++; } });
+      writePref(PREF_KEYS.month, "2026-05");
+      writePref(PREF_KEYS.activeCard, "7");
+      localStorage.setItem(PREF_KEYS.theme, "dark");
+
+      await listeners["logoutBtn:click"]();
+
+      assert.strictEqual(cleared, 1);
+      assert.strictEqual(state.auth.user, null);
+      assert.strictEqual(localStorage.getItem(`${PREF_KEYS.month}::u-logout`), null);
+      assert.strictEqual(localStorage.getItem(`${PREF_KEYS.activeCard}::u-logout`), null);
+      assert.strictEqual(localStorage.getItem(PREF_KEYS.theme), "dark");
+    } finally {
+      localStorage.clear();
+      global.document.getElementById = prevGetEl;
+      global.fetch = prevFetch;
+    }
+  });
+});

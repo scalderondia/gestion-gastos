@@ -124,21 +124,21 @@ export function renderNetWorthHistory(history) {
   wrap.innerHTML = `
     <div class="nw-history-header">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span style="font-weight:700;font-size:13px;color:#0f172a;">Evolución Mensual (${items.length})</span>
+        <span style="font-weight:700;font-size:13px;color:var(--text);">Evolución Mensual (${items.length})</span>
         <span class="pill" style="background:${momBg};color:${momColor};font-weight:600;">${esc(momLabel)}</span>
         ${periodLabel ? `<span class="card-sub">${esc(periodLabel)}</span>` : ""}
       </div>
     </div>
     ${items.length >= 1 ? `
       <svg class="nw-history-svg" viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;max-height:160px;">
-        <line x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${w - padR}" y2="${zeroY.toFixed(1)}" stroke="#e2e8f0" stroke-dasharray="3 3" />
-        <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" font-size="10" fill="#64748b">${Math.round(maxV / 1000)}k</text>
-        <text x="${padL - 6}" y="${padT + ch}" text-anchor="end" font-size="10" fill="#64748b">${Math.round(minV / 1000)}k</text>
+        <line x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${w - padR}" y2="${zeroY.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="3 3" />
+        <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" font-size="10" fill="var(--chart-label)">${Math.round(maxV / 1000)}k</text>
+        <text x="${padL - 6}" y="${padT + ch}" text-anchor="end" font-size="10" fill="var(--chart-label)">${Math.round(minV / 1000)}k</text>
         ${pts.length > 1 ? `<path d="${lineD}" fill="none" stroke="#0284c7" stroke-width="2.5" />` : ""}
         ${pts.map((p) => `
           <g class="nw-pt" data-m="${p.item.month}" data-nw="${p.item.net_worth}" data-assets="${p.item.total_assets}" data-liab="${p.item.total_liabilities}" data-ef="${p.item.emergency_months}" style="cursor:pointer;">
-            <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="#0284c7" stroke="#ffffff" stroke-width="1.5" />
-            <text x="${p.x.toFixed(1)}" y="${h - 6}" text-anchor="middle" font-size="10" fill="#475569">${fmtMonth(p.item.month).slice(0, 3)} ${p.item.month.slice(2, 4)}</text>
+            <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="#0284c7" stroke="var(--chart-stroke-contrast)" stroke-width="1.5" />
+            <text x="${p.x.toFixed(1)}" y="${h - 6}" text-anchor="middle" font-size="10" fill="var(--chart-label-strong)">${fmtMonth(p.item.month).slice(0, 3)} ${p.item.month.slice(2, 4)}</text>
           </g>
         `).join("")}
       </svg>

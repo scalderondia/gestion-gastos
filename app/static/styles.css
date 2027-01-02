@@ -3972,7 +3972,7 @@ select.input {
 [data-theme="dark"] .upload-detail-tx-list,
 [data-theme="dark"] .cat-manager-card,
 [data-theme="dark"] .auth-tabs,
-[data-theme="dark"] .table thead th {
+[data-theme="dark"] .data-table thead th {
   background: var(--surface-subtle);
   border-color: var(--border);
   color: var(--text);
@@ -3983,16 +3983,33 @@ select.input {
   color: var(--text);
 }
 
-[data-theme="dark"] .table tbody tr:hover,
+[data-theme="dark"] .data-table tbody tr:hover td,
 [data-theme="dark"] .top-item:hover {
   background: var(--surface-hover);
 }
 
-[data-theme="dark"] .table td,
-[data-theme="dark"] .table th,
+[data-theme="dark"] .data-table td,
+[data-theme="dark"] .data-table th,
 [data-theme="dark"] .modal-header,
 [data-theme="dark"] .modal-footer {
   border-color: var(--border);
+}
+
+[data-theme="dark"] #tab-transactions .data-table th,
+[data-theme="dark"] #tab-transactions .data-table th:last-child,
+[data-theme="dark"] #tab-transactions .data-table td:last-child {
+  background: var(--card);
+}
+
+[data-theme="dark"] #tab-transactions .data-table tr:hover td:last-child,
+[data-theme="dark"] #tab-transactions .data-table tr.row-ignored td:last-child,
+[data-theme="dark"] .data-table tr.row-ignored td {
+  background: var(--surface-subtle);
+}
+
+[data-theme="dark"] .data-table tr.row-uncat td,
+[data-theme="dark"] #tab-transactions .data-table tr.row-uncat td:last-child {
+  background: var(--warn-bg);
 }
 
 [data-theme="dark"] .pill-ok,
