@@ -1821,3 +1821,88 @@ def test_billed_unpaid_1c_respects_payments_and_older_cycles(client: TestClient)
     assert by[ids["S"]]["used_limit"] == 7000
     assert by[ids["T"]]["billed_unpaid_1c"] == 9000
     assert by[ids["T"]]["used_limit"] == 10000
+
+
+def test_billed_unpaid_1c_multi_cycle_paid_in_full_fifo(client: TestClient):
+    """Multi-cycle paid-in-full history must not produce phantom billed_unpaid_1c debt."""
+    from app.db import get_conn
+    from app.projections import build_installment_projections
+
+    def _ins(conn, key, cycle, tx_type, amount, cid):
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                dedup_key, purchase_date, purchase_month, billing_cycle, account_type, tx_type,
+                description_raw, description_clean, monto, cuotas_pendientes, valor_cuota,
+                credit_card_id, categorized_by
+            ) VALUES (?, ?, ?, ?, 'credit_cmr', ?, 'x', 'x', ?, 0, ?, ?, 'uncategorized')
+            """,
+            (key, f"{cycle}-05", cycle, cycle, tx_type, amount, amount, cid),
+        )
+
+    with get_conn() as conn:
+        full_id = conn.execute(
+            "INSERT INTO credit_cards (name, bank, last4, credit_limit, is_active) "
+            "VALUES ('Full','F','5555',1000000,1)"
+        ).lastrowid
+        # 4 consecutive cycles, each paid in full in the following cycle.
+        _ins(conn, "f1", "2026-09", "gasto", 100000, full_id)
+        _ins(conn, "f2", "2026-10", "pago_tarjeta", -100000, full_id)
+        _ins(conn, "f3", "2026-10", "gasto", 100000, full_id)
+        _ins(conn, "f4", "2026-11", "pago_tarjeta", -100000, full_id)
+        _ins(conn, "f5", "2026-11", "gasto", 100000, full_id)
+        _ins(conn, "f6", "2026-12", "pago_tarjeta", -100000, full_id)
+        _ins(conn, "f7", "2026-12", "gasto", 50000, full_id)
+
+        # Overpayment in 2026-11 settles 2026-10, but must not settle 2026-11 itself.
+        same_id = conn.execute(
+            "INSERT INTO credit_cards (name, bank, last4, credit_limit, is_active) "
+            "VALUES ('Same','F','6666',1000000,1)"
+        ).lastrowid
+        _ins(conn, "s_oct", "2026-10", "gasto", 100000, same_id)
+        _ins(conn, "s_nov_pay", "2026-11", "pago_tarjeta", -150000, same_id)
+        _ins(conn, "s_nov_chg", "2026-11", "gasto", 100000, same_id)
+
+        proj = build_installment_projections(conn, reference_cycle="2026-12", months_ahead=2, scenario="plan")
+
+    by = {c["credit_card_id"]: c for c in proj["by_card"]}
+    assert by[full_id]["billed_unpaid_1c"] == 0
+    assert by[full_id]["used_limit"] == 50000
+    assert by[same_id]["billed_unpaid_1c"] == 100000
+    assert by[same_id]["used_limit"] == 100000
+
+
+def test_export_transactions_csv_handles_null_and_set_third_party(client: TestClient):
+    """CSV export avoids duplicate third_party_name column and maps None to empty string."""
+    r1 = client.post(
+        "/api/transactions/manual",
+        json={
+            "account_type": "debit_checking",
+            "purchase_date": "2026-11-10",
+            "billing_cycle": "2026-11",
+            "description": "Sin tercero",
+            "monto": 1000,
+            "tx_type": "gasto",
+        },
+    )
+    assert r1.status_code == 200
+    r2 = client.post(
+        "/api/transactions/manual",
+        json={
+            "account_type": "debit_checking",
+            "purchase_date": "2026-11-11",
+            "billing_cycle": "2026-11",
+            "description": "Con tercero",
+            "monto": 2000,
+            "tx_type": "terceros",
+            "third_party_name": "Ana",
+        },
+    )
+    assert r2.status_code == 200
+
+    res = client.get("/api/export/transactions.csv?month=2026-11")
+    assert res.status_code == 200
+    text = res.content.decode("utf-8-sig")
+    assert "Sin tercero" in text
+    assert "Con tercero" in text
+    assert ";Ana;" in text

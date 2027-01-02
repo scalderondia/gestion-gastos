@@ -1151,7 +1151,7 @@ def export_transactions_csv(
         rows = conn.execute(
             f"""
             SELECT t.*, COALESCE(c.name, '') AS category_name,
-                   COALESCE(s.name, '') AS subcategory_name, COALESCE(t.third_party_name, '') AS third_party_name
+                   COALESCE(s.name, '') AS subcategory_name
             FROM transactions t
             LEFT JOIN categories c ON c.id = t.category_id
             LEFT JOIN subcategories s ON s.id = t.subcategory_id
@@ -1178,7 +1178,7 @@ def export_transactions_csv(
             for v in (
                 r["purchase_date"], r["billing_cycle"], r["account_type"], r["description_clean"],
                 r["titular_adicional"], r["tx_type"], r["category_name"], r["subcategory_name"],
-                r["third_party_name"], r["cuotas_pendientes"], r["valor_cuota"], r["monto"],
+                r["third_party_name"] or "", r["cuotas_pendientes"], r["valor_cuota"], r["monto"],
                 "" if r["saldo"] is None else r["saldo"],
             )
         ])

@@ -937,13 +937,22 @@ def compute_credit_cards_usage(
         for cyc in cycles:
             c1, ep = _card_cycle_1c_ep(cid, cyc)
             owed.append((cyc, max(0, c1 - ep)))
+        rem_pay = dict(pay_by_cycle)
+        pay_cycles = sorted(rem_pay)
         total = 0
-        for i, (cyc, amount) in enumerate(owed):
-            # pago_tarjeta rows posted after the cycle closes (strictly later cycles).
-            later_pool = sum(v for k, v in pay_by_cycle.items() if k > cyc)
-            consumed = sum(owed[j][1] for j in range(i))  # FIFO: older cycles absorb first
-            available = max(0, later_pool - consumed)
-            total += max(0, amount - available)
+        for cyc, amount in owed:
+            # pago_tarjeta rows posted after the cycle closes (strictly later cycles),
+            # consumed FIFO across older owed cycles first.
+            rem_owed = amount
+            for k in pay_cycles:
+                if rem_owed <= 0:
+                    break
+                if k <= cyc or rem_pay[k] <= 0:
+                    continue
+                used = min(rem_owed, rem_pay[k])
+                rem_pay[k] -= used
+                rem_owed -= used
+            total += rem_owed
         return total
 
     def _card_current_cycle_1c_parts(cid: int | None) -> tuple[int, int, int, str | None]:
