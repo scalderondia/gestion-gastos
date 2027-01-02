@@ -611,6 +611,49 @@ class AIQueryResponse(BaseModel):
     error_code: str | None = None
 
 
+class DashboardBriefRequest(BaseModel):
+    month: str | None = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    account_type: AccountFilter = "all"
+    titular_adicional: Literal["all", "Titular", "Adicional"] = "all"
+    credit_card_id: int | None = Field(default=None, ge=1)
+    bank_account_id: int | None = Field(default=None, ge=1)
+    force_refresh: bool = False
+
+
+class DashboardBriefRealVsNoise(BaseModel):
+    own_spent: int = 0
+    third_party_total: int = 0
+    adicional_spent: int = 0
+    payments_total: int = 0
+    summary_note: str = ""
+
+
+class DashboardBriefAnomaly(BaseModel):
+    description: str
+    amount: int
+    date: str
+    reason: str
+    explanation: str
+
+
+class DashboardBriefPayload(BaseModel):
+    headline: str
+    findings: list[str] = Field(default_factory=list)
+    real_vs_noise: DashboardBriefRealVsNoise
+    anomalies: list[DashboardBriefAnomaly] = Field(default_factory=list)
+
+
+class DashboardBriefResponse(BaseModel):
+    headline: str
+    findings: list[str] = Field(default_factory=list)
+    real_vs_noise: DashboardBriefRealVsNoise
+    anomalies: list[DashboardBriefAnomaly] = Field(default_factory=list)
+    cached: bool = False
+    generated_at: str
+    source: Literal["agy", "fallback"]
+    fingerprint: str
+
+
 
 
 

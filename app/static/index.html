@@ -169,6 +169,21 @@
 
           <div class="kpi-grid" id="kpiGrid"></div>
 
+          <div class="card card-compact ai-brief-card" id="aiBriefCard">
+            <div class="ai-brief-header">
+              <div>
+                <h3 class="ai-brief-title">Briefing Ejecutivo del Mes</h3>
+                <p class="card-sub" id="aiBriefSub">Resumen ejecutivo, separación gasto real vs. ruido y anomalías detectadas</p>
+              </div>
+              <div class="ai-brief-actions">
+                <button type="button" class="btn btn-primary btn-sm" id="aiBriefAnalyzeBtn">Analizar este mes</button>
+                <button type="button" class="btn btn-secondary btn-sm hidden" id="aiBriefRegenerateBtn">Regenerar</button>
+              </div>
+            </div>
+            <div id="aiBriefMeta" class="ai-brief-meta hidden"></div>
+            <div id="aiBriefBody" class="ai-brief-body hidden"></div>
+          </div>
+
           <div class="card card-compact hidden" id="dashCreditCardsCard">
             <div class="card-header" style="margin-bottom:10px;align-items:center;gap:8px;">
               <div>

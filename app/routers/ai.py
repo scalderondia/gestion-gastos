@@ -8,12 +8,19 @@ from app.ai_service import (
     AgyTimeoutError,
     AgyUnavailableError,
     compute_data_fingerprint,
+    generate_dashboard_brief,
     get_agy_status,
     query_with_cache,
 )
 from app.auth import require_auth
 from app.db_runtime import get_tenant_user_id, runtime_conn
-from app.schemas import AIQueryRequest, AIQueryResponse, AIStatusOut
+from app.schemas import (
+    AIQueryRequest,
+    AIQueryResponse,
+    AIStatusOut,
+    DashboardBriefRequest,
+    DashboardBriefResponse,
+)
 
 router = APIRouter(prefix="/api/ai", tags=["ai"], dependencies=[Depends(require_auth)])
 
@@ -51,6 +58,32 @@ def ai_query(
             )
         except AgyUnavailableError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except AgyTimeoutError as exc:
+            raise HTTPException(status_code=504, detail=str(exc)) from exc
+        except AgyExecutionError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/dashboard-brief", response_model=DashboardBriefResponse)
+def ai_dashboard_brief(
+    payload: DashboardBriefRequest,
+    user_id: str | None = Depends(get_tenant_user_id),
+) -> dict:
+    """Genera un briefing mensual ejecutivo con anomalías detectadas en Resumen."""
+    with runtime_conn(user_id) as conn:
+        try:
+            return generate_dashboard_brief(
+                conn,
+                month=payload.month,
+                account_type=payload.account_type,
+                titular_adicional=payload.titular_adicional,
+                credit_card_id=payload.credit_card_id,
+                bank_account_id=payload.bank_account_id,
+                user_id=user_id,
+                force_refresh=payload.force_refresh,
+            )
         except AgyTimeoutError as exc:
             raise HTTPException(status_code=504, detail=str(exc)) from exc
         except AgyExecutionError as exc:
