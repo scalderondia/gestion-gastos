@@ -541,7 +541,6 @@ def run_agy(
 
     cmd = [
         resolved,
-        "--print",
         "--disable-slash-commands",
         "--sandbox",
         "--output-format",
@@ -553,7 +552,7 @@ def run_agy(
         cmd.extend(["--model", effective_model])
     if effective_effort:
         cmd.extend(["--effort", effective_effort])
-    cmd.extend(["--", prompt])
+    cmd.append(f"--print={prompt}")
 
     try:
         proc = subprocess.run(
