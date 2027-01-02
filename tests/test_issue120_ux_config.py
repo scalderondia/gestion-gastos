@@ -30,7 +30,7 @@ def _create_manual_tx(client: TestClient, **overrides) -> dict:
     payload.update(overrides)
     res = client.post("/api/transactions/manual", json=payload)
     assert res.status_code == 200, res.text
-    return res.json()["transaction"]
+    return res.json()
 
 
 def test_manual_reconciliation_and_rejected_flows(client: TestClient):
