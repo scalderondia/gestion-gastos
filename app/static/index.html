@@ -451,6 +451,7 @@
             </label>
           </div>
           <div class="filter-group tx-toolbar-actions">
+            <button type="button" class="btn btn-primary hidden" id="aiSuggestCatBtn">✨ Sugerir categorías <span id="aiSuggestCatCount" class="badge">0</span></button>
             <button class="btn btn-secondary" id="openReconcileBtn">⇄ Conciliar <span id="reconcilePendingBadge" class="badge hidden">0</span></button>
             <button class="btn btn-secondary" id="openManualTxBtn">+ Gasto manual</button>
             <button class="btn btn-secondary" id="exportCsvBtn" title="Descargar movimientos filtrados en CSV compatible con Excel">Exportar CSV</button>
@@ -1778,6 +1779,38 @@
           <button type="button" class="btn btn-primary btn-sm" id="runReconcileScanBtn">Buscar coincidencias</button>
         </div>
         <div id="reconcileList" class="rec-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="aiSuggestCatModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="aiSuggestCatModalTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <div>
+          <h3 id="aiSuggestCatModalTitle">✨ Sugerencias de Categorización y Reglas</h3>
+          <div id="aiSuggestCatMeta" class="ai-suggest-meta"></div>
+        </div>
+        <div class="ai-suggest-header-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="aiSuggestCatRegenBtn">Regenerar</button>
+          <button type="button" class="icon-btn" id="closeAiSuggestCatModal" aria-label="Cerrar">✕</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div id="aiSuggestCatToolbar" class="ai-suggest-toolbar hidden">
+          <label class="checkbox-label">
+            <input type="checkbox" id="aiSuggestCatSelectAll" />
+            Seleccionar todas
+          </label>
+          <span id="aiSuggestCatSummary" class="card-sub" style="margin:0;"></span>
+        </div>
+        <div id="aiSuggestCatBody" class="ai-suggest-body"></div>
+      </div>
+      <div class="modal-footer ai-suggest-footer">
+        <span id="aiSuggestCatSelectedCount" class="card-sub" style="margin:0;">0 seleccionadas</span>
+        <div class="ai-suggest-footer-actions">
+          <button type="button" class="btn btn-secondary" id="cancelAiSuggestCatModal">Cerrar</button>
+          <button type="button" class="btn btn-primary" id="aiSuggestCatApproveBtn" disabled>Aprobar seleccionadas</button>
+        </div>
       </div>
     </div>
   </div>

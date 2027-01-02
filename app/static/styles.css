@@ -4421,3 +4421,249 @@ select.input {
 [data-theme="dark"] .ai-brief-explanation {
   background: var(--input-bg);
 }
+
+/* AI Suggest Categories Modal */
+.ai-suggest-meta {
+  font-size: 12px;
+  color: var(--muted, #64748b);
+  margin-top: 2px;
+}
+
+.ai-suggest-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-suggest-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--surface-alt, #f8fafc);
+  border: 1px solid var(--border, #e2e8f0);
+}
+
+.ai-suggest-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ai-suggest-card {
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+  padding: 12px;
+  background: var(--card-bg, #ffffff);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-suggest-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ai-suggest-card-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ai-suggest-desc {
+  font-weight: 700;
+  font-size: 13.5px;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.ai-suggest-submeta {
+  font-size: 11.5px;
+  color: var(--muted, #64748b);
+  margin-top: 2px;
+}
+
+.ai-suggest-amount-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ai-suggest-amount {
+  font-weight: 700;
+  font-size: 13.5px;
+}
+
+.ai-suggest-conf {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.ai-suggest-conf.is-high {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.ai-suggest-conf.is-mid {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.ai-suggest-conf.is-low {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.ai-suggest-reason {
+  font-size: 12px;
+  color: var(--muted, #475569);
+  background: var(--surface-alt, #f8fafc);
+  border-radius: 8px;
+  padding: 6px 9px;
+}
+
+.ai-suggest-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ai-suggest-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ai-suggest-field label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted, #64748b);
+}
+
+.ai-suggest-rule-box {
+  border-top: 1px dashed var(--border, #e2e8f0);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-suggest-rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-suggest-rule-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ai-suggest-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ai-suggest-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ai-suggest-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-suggest-empty,
+.ai-suggest-error,
+.ai-suggest-loading {
+  text-align: center;
+  padding: 20px 12px;
+  font-size: 13px;
+  color: var(--muted, #64748b);
+}
+
+.ai-suggest-error {
+  color: #be123c;
+  background: #fff1f2;
+  border-radius: 10px;
+}
+
+@media (max-width: 720px) {
+  .ai-suggest-grid {
+    grid-template-columns: 1fr;
+  }
+  .ai-suggest-rule-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ai-suggest-card-top {
+    flex-direction: column;
+  }
+  .ai-suggest-amount-wrap {
+    flex-direction: row;
+    align-items: center;
+  }
+  .ai-suggest-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .ai-suggest-footer-actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}
+
+[data-theme="dark"] .ai-suggest-card {
+  background: var(--card-bg);
+  border-color: var(--border);
+}
+
+[data-theme="dark"] .ai-suggest-toolbar,
+[data-theme="dark"] .ai-suggest-reason {
+  background: var(--input-bg);
+  border-color: var(--border);
+}
+
+[data-theme="dark"] .ai-suggest-conf.is-high {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+[data-theme="dark"] .ai-suggest-conf.is-mid {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+
+[data-theme="dark"] .ai-suggest-conf.is-low {
+  background: rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .ai-suggest-error {
+  background: rgba(225, 29, 72, 0.16);
+  color: #fda4af;
+}

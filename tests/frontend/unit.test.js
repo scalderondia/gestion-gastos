@@ -2397,3 +2397,71 @@ test.describe("Issue #154 - Bank Account Modal CSS class", () => {
     );
   });
 });
+
+test.describe("Issue #168 - AI category suggestions helpers", () => {
+  test("buildSuggestionPatchPayload builds PATCH payload with and without rule", async () => {
+    const { buildSuggestionPatchPayload } = await load("transactions.js");
+
+    const withRule = buildSuggestionPatchPayload(
+      {
+        transaction_id: 10,
+        tx_type: "gasto",
+        category_id: 3,
+        subcategory_id: 7,
+        suggested_rule: {
+          pattern: "JUMBO",
+          match_type: "contains",
+          titular_filter: "all",
+          priority: 35,
+          already_exists: false,
+        },
+      },
+      { createRule: true }
+    );
+    assert.deepStrictEqual(withRule, {
+      tx_type: "gasto",
+      category_id: 3,
+      clear_category: false,
+      subcategory_id: 7,
+      clear_subcategory: false,
+      third_party_name: null,
+      save_rule: true,
+      rule_pattern: "JUMBO",
+      rule_match_type: "contains",
+      rule_titular_filter: "all",
+      rule_priority: 35,
+      apply_rule_to_existing: true,
+    });
+
+    const withoutRule = buildSuggestionPatchPayload(
+      { transaction_id: 11, tx_type: "gasto", category_id: 3, subcategory_id: 7 },
+      { createRule: false }
+    );
+    assert.strictEqual(withoutRule.save_rule, false);
+    assert.strictEqual(withoutRule.rule_pattern, undefined);
+
+    const terceros = buildSuggestionPatchPayload(
+      { transaction_id: 12, tx_type: "gasto", category_id: 3, subcategory_id: 7 },
+      { txType: "terceros", thirdPartyName: "  Hermano  ", createRule: false }
+    );
+    assert.strictEqual(terceros.tx_type, "terceros");
+    assert.strictEqual(terceros.category_id, null);
+    assert.strictEqual(terceros.clear_category, true);
+    assert.strictEqual(terceros.subcategory_id, null);
+    assert.strictEqual(terceros.clear_subcategory, true);
+    assert.strictEqual(terceros.third_party_name, "Hermano");
+  });
+
+  test("formatConfidenceBadge classifies confidence levels", async () => {
+    const { formatConfidenceBadge } = await load("transactions.js");
+    assert.deepStrictEqual(formatConfidenceBadge(0.9), { label: "Alta · 90%", level: "high", pct: 90 });
+    assert.deepStrictEqual(formatConfidenceBadge(0.6), { label: "Media · 60%", level: "mid", pct: 60 });
+    assert.deepStrictEqual(formatConfidenceBadge(0.25), { label: "Baja · 25%", level: "low", pct: 25 });
+    assert.deepStrictEqual(formatConfidenceBadge(1.5), { label: "Alta · 100%", level: "high", pct: 100 });
+  });
+
+  test("MODAL_IDS includes aiSuggestCatModal", async () => {
+    const { MODAL_IDS } = await load("navigation.js");
+    assert.ok(MODAL_IDS.includes("aiSuggestCatModal"));
+  });
+});

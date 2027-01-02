@@ -223,12 +223,23 @@ export function renderBankAccountsBreakdown(accounts, selectedBankAccountId, acc
 }
 
 export function updateUncategorizedBadge(count) {
+  const safeCount = Math.max(0, Number(count) || 0);
   const b = document.getElementById("uncategorizedBadge");
-  if (count > 0) {
-    b.textContent = count;
-    b.classList.remove("hidden");
-  } else {
-    b.classList.add("hidden");
+  if (b) {
+    if (safeCount > 0) {
+      b.textContent = safeCount;
+      b.classList.remove("hidden");
+    } else {
+      b.classList.add("hidden");
+    }
+  }
+  const suggestBtn = document.getElementById("aiSuggestCatBtn");
+  const suggestCount = document.getElementById("aiSuggestCatCount");
+  if (suggestBtn) {
+    suggestBtn.classList.toggle("hidden", safeCount <= 0);
+  }
+  if (suggestCount) {
+    suggestCount.textContent = String(safeCount);
   }
 }
 
