@@ -1068,7 +1068,7 @@ def build_dashboard_brief_context(
                 cp = int(r["cuotas_pendientes"] or 0)
             except (TypeError, ValueError):
                 cp = 0
-            if cp > 1:
+            if cp > 0:
                 installments_spent += vc
             else:
                 one_cuota_spent += vc
@@ -1082,7 +1082,6 @@ def build_dashboard_brief_context(
             cur_cat_totals[str(r["category_name"])] += vc
 
     budget_used_pct = round((budgeted_spent / total_budget) * 100, 1) if total_budget > 0 else None
-    own_spent_vs_budget_pct = round((own_spent / total_budget) * 100, 1) if total_budget > 0 else None
     gasto_dates.sort()
     cycle_date_range = (
         {"min_purchase_date": gasto_dates[0], "max_purchase_date": gasto_dates[-1]}
@@ -1196,7 +1195,6 @@ def build_dashboard_brief_context(
             "income_total": income_total,
             "total_budget": total_budget,
             "budget_used_pct": budget_used_pct,
-            "own_spent_vs_budget_pct": own_spent_vs_budget_pct,
             "titular_spent": titular_spent,
             "adicional_spent": adicional_spent,
             "third_party_total": third_party_total,
@@ -1234,7 +1232,10 @@ def _build_fallback_dashboard_brief(context: Mapping[str, Any]) -> DashboardBrie
 
     headline_parts = [f"Gasto propio en {month}: {_fmt_clp(own_spent)}"]
     if budget_pct is not None:
-        headline_parts.append(f"({budget_pct}% del presupuesto)")
+        if unbudgeted_spent > 0:
+            headline_parts.append(f"({budget_pct}% del ppto. en categorías presupuestadas)")
+        else:
+            headline_parts.append(f"({budget_pct}% del presupuesto)")
     if delta_pct is not None:
         sign = "+" if delta_pct > 0 else ""
         headline_parts.append(f"· {sign}{delta_pct}% vs. promedio 3M")
