@@ -219,9 +219,11 @@ def reconcile_transactions(
             if src_amt != tgt_amt:
                 continue
             date_diff = abs((_to_date(tgt["purchase_date"]) - src_date).days)
-            if date_diff > 4:
+            if date_diff > 7:
                 continue
             has_kw = _has_card_payment_signal(src, tgt, cards_by_id)
+            if date_diff > 4 and not has_kw:
+                continue
             if has_kw and date_diff <= 1:
                 conf = 98
                 reason = f"exact_amount+{date_diff}d+payment_kw"
