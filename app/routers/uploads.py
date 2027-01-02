@@ -52,6 +52,24 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["uploads"], dependencies=[Depends(require_auth)])
 
 
+async def _read_upload_bounded(file: UploadFile, max_bytes: int) -> bytes:
+    """Read an upload in chunks, aborting with 413 once max_bytes is exceeded."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"El archivo excede el tamaño máximo permitido ({max_bytes // (1024 * 1024)} MB).",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def _validate_pdf_or_raise(content: bytes) -> None:
     try:
         validate_pdf_bytes(content, max_bytes=get_max_pdf_bytes())
@@ -529,7 +547,7 @@ async def upload_pdf(
     if not lower_name or not (lower_name.endswith(".pdf") or lower_name.endswith(".csv")):
         raise HTTPException(status_code=400, detail="El archivo debe ser un PDF (.pdf) o CSV (.csv).")
 
-    content = await file.read()
+    content = await _read_upload_bounded(file, get_max_pdf_bytes())
     if lower_name.endswith(".pdf"):
         _validate_pdf_or_raise(content)
     else:
@@ -1712,7 +1730,7 @@ async def upload_debit_pdf(
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="El archivo debe ser un PDF (.pdf).")
 
-    content = await file.read()
+    content = await _read_upload_bounded(file, get_max_pdf_bytes())
     _validate_pdf_or_raise(content)
     try:
         statement = parse_falabella_debit_pdf(content, password=password)
@@ -1801,7 +1819,7 @@ async def upload_receipt(
     if not is_r2_enabled():
         raise HTTPException(status_code=503, detail="Almacenamiento R2 no configurado.")
 
-    content = await file.read()
+    content = await _read_upload_bounded(file, get_max_receipt_bytes())
     filename = file.filename or "receipt"
     try:
         mime_type = validate_receipt_bytes(
