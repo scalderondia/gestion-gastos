@@ -2571,4 +2571,26 @@ test.describe("Issue #121 - UX Polish helpers", () => {
       global.document.getElementById = prevGetEl;
     }
   });
+
+  test("api() attaches err.status on non-ok HTTP responses (e.g. 402 Pro gate)", async () => {
+    const prevFetch = global.fetch;
+    global.fetch = async () => ({
+      ok: false,
+      status: 402,
+      json: async () => ({ detail: "Requiere plan Pro" }),
+    });
+    try {
+      const { api } = await import(pathToFileURL(path.join(jsDir, "utils.js")).href);
+      await assert.rejects(
+        () => api("/api/ai/dashboard-brief"),
+        (err) => {
+          assert.equal(err.status, 402);
+          assert.equal(err.message, "Requiere plan Pro");
+          return true;
+        },
+      );
+    } finally {
+      global.fetch = prevFetch;
+    }
+  });
 });

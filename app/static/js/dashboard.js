@@ -1254,9 +1254,8 @@ export async function loadDashboardBrief({ forceRefresh = false } = {}) {
     bodyEl.innerHTML = isProGate
       ? `<div class="ai-brief-error">${esc(msg)} <button type="button" class="btn btn-secondary btn-sm btn-go-billing">Ver planes en Configuración →</button></div>`
       : `<div class="ai-brief-error">${esc(msg)}</div>`;
-    bodyEl.querySelector(".btn-go-billing")?.addEventListener("click", async () => {
-      const nav = await import("./navigation.js");
-      nav.switchTab("settings");
+    bodyEl.querySelector(".btn-go-billing")?.addEventListener("click", () => {
+      switchTab("settings");
     });
     bodyEl.classList.remove("hidden");
     toast(msg, true);
