@@ -156,6 +156,70 @@ export function resetSessionState() {
   state.openModal = null;
 }
 
+const SESSION_DOM_CLEAR_IDS = [
+  "kpiGrid",
+  "dashCreditCardsGrid",
+  "dashBankAccountsGrid",
+  "budgetBarsContainer",
+  "pendingPayableList",
+  "pendingReceivableList",
+  "aiBriefMeta",
+  "aiBriefBody",
+  "historyMonthsBar",
+  "categoryAvgFilterBar",
+  "categoryAvgSummary",
+  "categoryAvgContainer",
+  "categoryMatrixContainer",
+  "txTableBody",
+  "projCreditCardsBreakdown",
+  "projChartContainer",
+  "fixedExpensesList",
+  "fixedIncomesList",
+  "projMonthsCards",
+  "projMonthDetail",
+  "activePlansBody",
+  "netWorthHistorySection",
+  "rulesTableBody",
+  "uploadsHistoryBody",
+  "categoriesManagerList",
+  "creditCardsTableBody",
+  "bankAccountsTableBody",
+];
+
+const SESSION_DOM_HIDE_IDS = [
+  "dashCreditCardsCard",
+  "dashBankAccountsCard",
+  "pendingListsWrap",
+  "aiBriefMeta",
+  "aiBriefBody",
+  "txBulkBar",
+  "txMonthsScopeBadge",
+  "projMonthDetail",
+  "activePlansPersonChip",
+  "billingSettingsCard",
+];
+
+export function clearSessionDOM() {
+  for (const id of SESSION_DOM_CLEAR_IDS) {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = "";
+  }
+  for (const id of SESSION_DOM_HIDE_IDS) {
+    const el = document.getElementById(id);
+    if (el) el.classList?.add("hidden");
+  }
+  const txSummary = document.getElementById("txSummaryLine");
+  if (txSummary) txSummary.textContent = "0 movimientos";
+  const rulesCount = document.getElementById("rulesCountLine");
+  if (rulesCount) rulesCount.textContent = "0 reglas";
+  const txSearch = document.getElementById("txSearchInput");
+  if (txSearch) txSearch.value = "";
+  const payTotal = document.getElementById("pendingPayableTotal");
+  if (payTotal) payTotal.textContent = "$0";
+  const recTotal = document.getElementById("pendingReceivableTotal");
+  if (recTotal) recTotal.textContent = "$0";
+}
+
 export const state = {
   tab: "dashboard",
   auth: {
