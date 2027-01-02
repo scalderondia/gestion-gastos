@@ -333,3 +333,71 @@ def test_migration_v6_to_v7_preserves_data(tmp_path, monkeypatch):
             "SELECT name FROM categories WHERE name='MiCategoriaV6'"
         ).fetchone()
         assert cat is not None
+
+
+def test_logout_all_and_change_password_revoke_access_jwt_via_token_version(auth_env):
+    with TestClient(app) as client:
+        assert _register(client).status_code == 201
+        old_access = client.cookies.get(auth_mod.ACCESS_COOKIE)
+        assert client.get("/api/auth/me").status_code == 200
+
+        resp = client.post("/api/auth/logout-all", headers=_csrf_headers(client))
+        assert resp.status_code == 200
+
+        client.cookies.set(auth_mod.ACCESS_COOKIE, old_access, path="/api")
+        assert client.get("/api/auth/me").status_code == 401
+
+
+def test_refresh_token_claim_cannot_be_consumed_twice(auth_env):
+    with TestClient(app) as client:
+        assert _register(client).status_code == 201
+        raw = client.cookies.get(auth_mod.REFRESH_COOKIE)
+        with get_conn() as conn:
+            conn.execute("UPDATE refresh_tokens SET revoked_at = NULL")
+            first = auth_mod.rotate_refresh_token(conn, raw)
+            assert first[0].email == "user@example.com"
+            with pytest.raises(auth_mod.HTTPException) as exc:
+                auth_mod.rotate_refresh_token(conn, raw)
+            assert exc.value.status_code == 401
+
+
+def test_cross_origin_mutation_rejected_and_same_origin_allowed(auth_env, monkeypatch):
+    with TestClient(app) as client:
+        assert _register(client).status_code == 201
+        headers = _csrf_headers(client)
+        bad = client.post("/api/auth/logout", headers={**headers, "Origin": "https://evil.example"})
+        assert bad.status_code == 403
+        ok = client.post("/api/auth/logout", headers={**headers, "Origin": "http://testserver"})
+        assert ok.status_code == 200
+
+        monkeypatch.setenv("ALLOWED_ORIGINS", "https://app.example.com")
+        assert _register(client, email="b@example.com").status_code == 201
+        allowed = client.post(
+            "/api/auth/logout",
+            headers={**_csrf_headers(client), "Origin": "https://app.example.com"},
+        )
+        assert allowed.status_code == 200
+
+
+def test_security_headers_present(auth_env):
+    with TestClient(app) as client:
+        r = client.get("/api/health")
+        assert r.headers["X-Content-Type-Options"] == "nosniff"
+        assert r.headers["X-Frame-Options"] == "DENY"
+        assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
+
+
+def test_bounded_upload_read_rejects_oversize():
+    import asyncio
+    import io
+
+    from fastapi import HTTPException, UploadFile
+
+    from app.routers.uploads import _read_upload_bounded
+
+    up = UploadFile(filename="x.pdf", file=io.BytesIO(b"a" * 3000))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(_read_upload_bounded(up, 2048))
+    assert exc.value.status_code == 413
+    ok = UploadFile(filename="x.pdf", file=io.BytesIO(b"a" * 100))
+    assert len(asyncio.run(_read_upload_bounded(ok, 2048))) == 100

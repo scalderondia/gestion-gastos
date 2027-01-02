@@ -62,7 +62,7 @@ let fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeader
   formatCreditCardLabel, getSubcategories, buildMonthOptionsHtml,
   renderSubOptionsHtml, renderTxBudgetTagHtml, renderTxRowHtml,
   getMatrixSeriesContext, getDefaultActiveMatrixKeys, ensureActiveMatrixSeries,
-  renderMatrixLineChart, renderMatrixStackedChart, renderHistoryChart, computeMonthClosingCmr;
+  renderMatrixLineChart, renderMatrixStackedChart, renderHistoryChart, computeMonthClosingCmr, filterHistoryByMonths;
 
 test.before(async () => {
   ({ fmtCLP, fmtCurrency, fmtMonth, esc, safeColor, getCookie, buildRequestHeaders,
@@ -80,7 +80,7 @@ test.before(async () => {
   ({ shouldShowOnboarding, validateOnboardingStep, buildOnboardingPayload, formatWorkspaceSubtitle } =
     await load("onboarding.js"));
   ({ renderNetWorth, loadProjections } = await load("projections.js"));
-  ({ renderMonthHealthCard, renderHistoryChart, computeMonthClosingCmr, getClosingBillingLabel } = await load("history.js"));
+  ({ renderMonthHealthCard, renderHistoryChart, computeMonthClosingCmr, getClosingBillingLabel, filterHistoryByMonths } = await load("history.js"));
   ({ validateSplitParts, distributeEqualSplit, computeManualValorCuota, buildManualTransactionPayload, renderSubOptionsHtml, renderTxBudgetTagHtml, renderTxRowHtml, renderTxReconciliationBadgeHtml } = await load("transactions.js"));
   ({ renderReconciliationCardHtml, formatAccountLabel } = await load("reconciliations.js"));
   ({ formatWhatIfDelta, buildWhatIfSimulationPayload, summarizeNetWorthHistoryDelta } = await load("whatif.js"));
@@ -2259,4 +2259,14 @@ test.describe("Frontend Unit Tests - Issue #140 Card Filter Global Isolation", (
       state.txFilters.creditCardId = prevTxCard;
     }
   });
+});
+
+test("filterHistoryByMonths filtra barras por meses elegibles seleccionados", () => {
+  const hist = [
+    { month: "2026-01", own_spent: 100 },
+    { month: "2026-02", own_spent: 0 },
+    { month: "2026-03", own_spent: 300 },
+  ];
+  assert.deepStrictEqual(filterHistoryByMonths(hist, null).map((d) => d.month), ["2026-01", "2026-03"]);
+  assert.deepStrictEqual(filterHistoryByMonths(hist, ["2026-03"]).map((d) => d.month), ["2026-03"]);
 });
