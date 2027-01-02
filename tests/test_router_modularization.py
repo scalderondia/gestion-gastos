@@ -108,6 +108,7 @@ EXPECTED_ROUTES = {
     (("DELETE",), "/api/reconciliations/{rec_id}"),
     (("GET",), "/api/ai/status"),
     (("POST",), "/api/ai/query"),
+    (("POST",), "/api/ai/dashboard-brief"),
 }
 
 ROUTER_MODULES = [

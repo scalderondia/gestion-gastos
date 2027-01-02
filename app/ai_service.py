@@ -1,9 +1,10 @@
 """Base de integración con la CLI `agy`, paquetes de contexto compactos y caché LRU."""
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime, timezone
+from difflib import SequenceMatcher
 import hashlib
 import json
 import os
@@ -22,6 +23,11 @@ from app.analytics import compute_month_pacing, compute_net_worth
 from app.db import get_db_path
 from app.helpers import _read_workspace
 from app.projections import build_installment_projections, compute_credit_cards_usage
+from app.schemas import (
+    DashboardBriefAnomaly,
+    DashboardBriefPayload,
+    DashboardBriefRealVsNoise,
+)
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -689,3 +695,705 @@ def query_with_cache(
         "error": None,
         "error_code": None,
     }
+
+
+def _fmt_clp(amount: int) -> str:
+    sign = "-" if amount < 0 else ""
+    formatted = f"{abs(int(amount)):,}".replace(",", ".")
+    return f"{sign}${formatted}"
+
+
+def _normalize_merchant_name(desc: str | None) -> str:
+    cleaned = re.sub(r"[^A-Z0-9\s]", " ", (desc or "").upper())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def _build_scope_filters(
+    *,
+    account_type: str = "all",
+    titular_adicional: str = "all",
+    credit_card_id: int | None = None,
+    bank_account_id: int | None = None,
+) -> tuple[str, list[Any]]:
+    clauses = ["COALESCE(t.categorized_by, '') != 'split_parent'"]
+    params: list[Any] = []
+    if account_type and account_type != "all":
+        clauses.append("t.account_type = ?")
+        params.append(account_type)
+    if titular_adicional in ("Titular", "Adicional"):
+        clauses.append("t.titular_adicional = ?")
+        params.append(titular_adicional)
+    if credit_card_id is not None:
+        clauses.append("t.credit_card_id = ?")
+        params.append(credit_card_id)
+    if bank_account_id is not None:
+        clauses.append("t.bank_account_id = ?")
+        params.append(bank_account_id)
+    return " AND ".join(clauses), params
+
+
+def _descriptions_similar(desc_a: str, desc_b: str) -> bool:
+    norm_a = _normalize_merchant_name(desc_a)
+    norm_b = _normalize_merchant_name(desc_b)
+    if not norm_a or not norm_b:
+        return False
+    if norm_a == norm_b:
+        return True
+    if (len(norm_a) >= 5 and norm_a in norm_b) or (len(norm_b) >= 5 and norm_b in norm_a):
+        return True
+    return SequenceMatcher(None, norm_a, norm_b).ratio() >= 0.78
+
+
+def detect_month_anomalies(
+    conn: Any,
+    month: str,
+    *,
+    account_type: str = "all",
+    titular_adicional: str = "all",
+    credit_card_id: int | None = None,
+    bank_account_id: int | None = None,
+    max_items: int = 6,
+) -> list[dict[str, Any]]:
+    """Detecta anomalías deterministas del mes (duplicados, picos por categoría y comercios nuevos grandes)."""
+    scope_sql, scope_params = _build_scope_filters(
+        account_type=account_type,
+        titular_adicional=titular_adicional,
+        credit_card_id=credit_card_id,
+        bank_account_id=bank_account_id,
+    )
+
+    cur_rows = conn.execute(
+        f"""
+        SELECT
+            t.id,
+            t.purchase_date,
+            t.description_clean,
+            t.valor_cuota,
+            t.category_id,
+            COALESCE(c.name, 'Sin categorizar') AS category_name
+        FROM transactions t
+        LEFT JOIN categories c ON c.id = t.category_id
+        WHERE t.billing_cycle = ?
+          AND t.tx_type = 'gasto'
+          AND COALESCE(t.exclude_from_summary, FALSE) = FALSE
+          AND {scope_sql}
+        ORDER BY t.purchase_date DESC, t.valor_cuota DESC
+        """,
+        [month, *scope_params],
+    ).fetchall()
+
+    if not cur_rows:
+        return []
+
+    prev_months_rows = conn.execute(
+        f"""
+        SELECT DISTINCT t.billing_cycle AS m
+        FROM transactions t
+        WHERE t.billing_cycle < ?
+          AND t.tx_type = 'gasto'
+          AND COALESCE(t.exclude_from_summary, FALSE) = FALSE
+          AND {scope_sql}
+        ORDER BY m DESC
+        LIMIT 6
+        """,
+        [month, *scope_params],
+    ).fetchall()
+    prev_months = [str(r["m"]) for r in prev_months_rows if r["m"]]
+    prev_3m = prev_months[:3]
+
+    anomalies: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str, str]] = set()
+
+    def _add(description: str, amount: int, tx_date: str, reason: str, explanation: str) -> None:
+        key = (tx_date, _normalize_merchant_name(description), reason)
+        if key in seen_keys:
+            return
+        seen_keys.add(key)
+        anomalies.append(
+            {
+                "description": description,
+                "amount": int(amount),
+                "date": tx_date,
+                "reason": reason,
+                "explanation": explanation,
+            }
+        )
+
+    # 1. Posibles duplicados: misma fecha, mismo monto positivo y descripción similar.
+    by_date_amount: dict[tuple[str, int], list[Any]] = defaultdict(list)
+    for r in cur_rows:
+        amt = int(r["valor_cuota"] or 0)
+        if amt <= 0:
+            continue
+        by_date_amount[(str(r["purchase_date"]), amt)].append(r)
+
+    for (tx_date, amt), group in by_date_amount.items():
+        if len(group) < 2:
+            continue
+        matched_ids: set[int] = set()
+        for i in range(len(group)):
+            for j in range(i + 1, len(group)):
+                a, b = group[i], group[j]
+                if int(a["id"]) == int(b["id"]):
+                    continue
+                if _descriptions_similar(str(a["description_clean"] or ""), str(b["description_clean"] or "")):
+                    pair_key = int(b["id"])
+                    if pair_key in matched_ids:
+                        continue
+                    matched_ids.add(pair_key)
+                    desc_a = str(a["description_clean"] or "")
+                    desc_b = str(b["description_clean"] or "")
+                    _add(
+                        description=desc_b or desc_a,
+                        amount=amt,
+                        tx_date=tx_date,
+                        reason="posible_duplicado",
+                        explanation=(
+                            f"Se detectaron al menos 2 cargos por {_fmt_clp(amt)} el {tx_date} "
+                            f"con descripciones muy similares ('{desc_a}' y '{desc_b}') que no fueron "
+                            "bloqueados por la clave de deduplicación."
+                        ),
+                    )
+
+    if prev_months:
+        # 2. Monto inusual para la categoría respecto a los últimos 3 meses disponibles.
+        placeholders_3m = ",".join("?" for _ in prev_3m)
+        prev_cat_rows = conn.execute(
+            f"""
+            SELECT
+                t.billing_cycle AS m,
+                COALESCE(c.name, 'Sin categorizar') AS category_name,
+                SUM(t.valor_cuota) AS total
+            FROM transactions t
+            LEFT JOIN categories c ON c.id = t.category_id
+            WHERE t.billing_cycle IN ({placeholders_3m})
+              AND t.tx_type = 'gasto'
+              AND COALESCE(t.exclude_from_summary, FALSE) = FALSE
+              AND {scope_sql}
+            GROUP BY t.billing_cycle, COALESCE(c.name, 'Sin categorizar')
+            """,
+            [*prev_3m, *scope_params],
+        ).fetchall()
+
+        cat_hist: dict[str, list[int]] = defaultdict(list)
+        for pr in prev_cat_rows:
+            cat_hist[str(pr["category_name"])].append(int(pr["total"] or 0))
+
+        cur_cat_totals: dict[str, int] = defaultdict(int)
+        cur_cat_top_tx: dict[str, Any] = {}
+        for r in cur_rows:
+            cname = str(r["category_name"])
+            amt = int(r["valor_cuota"] or 0)
+            cur_cat_totals[cname] += amt
+            prev_top = cur_cat_top_tx.get(cname)
+            if prev_top is None or amt > int(prev_top["valor_cuota"] or 0):
+                cur_cat_top_tx[cname] = r
+
+        for cname, cur_tot in cur_cat_totals.items():
+            hist_vals = [v for v in cat_hist.get(cname, []) if v > 0]
+            if not hist_vals:
+                continue
+            avg_prev = round(sum(hist_vals) / len(hist_vals))
+            if avg_prev > 0 and cur_tot >= avg_prev * 1.6 and (cur_tot - avg_prev) >= 30000:
+                pct_over = round(((cur_tot - avg_prev) / avg_prev) * 100)
+                top_tx = cur_cat_top_tx[cname]
+                _add(
+                    description=f"{cname}: {top_tx['description_clean']}",
+                    amount=cur_tot,
+                    tx_date=str(top_tx["purchase_date"]),
+                    reason="monto_inusual_categoria",
+                    explanation=(
+                        f"La categoría '{cname}' suma {_fmt_clp(cur_tot)} este mes, un +{pct_over}% "
+                        f"sobre su promedio previo de {_fmt_clp(avg_prev)} ({len(hist_vals)} mes(es) "
+                        f"anteriores). El mayor movimiento fue '{top_tx['description_clean']}' "
+                        f"({_fmt_clp(int(top_tx['valor_cuota'] or 0))})."
+                    ),
+                )
+
+        # 3. Comercios nuevos grandes que no aparecieron en los últimos 6 meses.
+        placeholders_6m = ",".join("?" for _ in prev_months)
+        prev_desc_rows = conn.execute(
+            f"""
+            SELECT DISTINCT t.description_clean
+            FROM transactions t
+            WHERE t.billing_cycle IN ({placeholders_6m})
+              AND t.tx_type = 'gasto'
+              AND COALESCE(t.exclude_from_summary, FALSE) = FALSE
+              AND {scope_sql}
+            """,
+            [*prev_months, *scope_params],
+        ).fetchall()
+        known_merchants = {
+            _normalize_merchant_name(str(r["description_clean"] or ""))
+            for r in prev_desc_rows
+            if _normalize_merchant_name(str(r["description_clean"] or ""))
+        }
+
+        for r in cur_rows:
+            amt = int(r["valor_cuota"] or 0)
+            if amt < 40000:
+                continue
+            raw_desc = str(r["description_clean"] or "")
+            norm = _normalize_merchant_name(raw_desc)
+            if not norm or norm in known_merchants:
+                continue
+            if any(
+                norm == km or (len(norm) >= 6 and norm in km) or (len(km) >= 6 and km in norm)
+                for km in known_merchants
+            ):
+                continue
+            _add(
+                description=raw_desc,
+                amount=amt,
+                tx_date=str(r["purchase_date"]),
+                reason="comercio_nuevo_grande",
+                explanation=(
+                    f"'{raw_desc}' es un cargo de {_fmt_clp(amt)} en un comercio que no registró "
+                    f"movimientos en los últimos {len(prev_months)} meses analizados."
+                ),
+            )
+
+    anomalies.sort(key=lambda x: (0 if x["reason"] == "posible_duplicado" else 1, -x["amount"]))
+    return anomalies[:max_items]
+
+
+def build_dashboard_brief_context(
+    conn: Any,
+    *,
+    month: str | None = None,
+    account_type: str = "all",
+    titular_adicional: str = "all",
+    credit_card_id: int | None = None,
+    bank_account_id: int | None = None,
+) -> dict[str, Any]:
+    """Construye el contexto ejecutivo compacto para el briefing mensual y detección de anomalías."""
+    target_month = _resolve_target_month(conn, month)
+    workspace = _read_workspace(conn)
+    scope_sql, scope_params = _build_scope_filters(
+        account_type=account_type,
+        titular_adicional=titular_adicional,
+        credit_card_id=credit_card_id,
+        bank_account_id=bank_account_id,
+    )
+
+    cur_rows = conn.execute(
+        f"""
+        SELECT
+            t.id,
+            t.tx_type,
+            t.account_type,
+            t.titular_adicional,
+            t.valor_cuota,
+            t.exclude_from_summary,
+            t.category_id,
+            COALESCE(c.name, 'Sin categorizar') AS category_name
+        FROM transactions t
+        LEFT JOIN categories c ON c.id = t.category_id
+        WHERE t.billing_cycle = ?
+          AND {scope_sql}
+        """,
+        [target_month, *scope_params],
+    ).fetchall()
+
+    row_ids_in_scope = {int(r["id"]) for r in cur_rows}
+    dedup_payment_target_ids: set[int] = set()
+    if account_type == "all" and row_ids_in_scope:
+        confirmed_rec_rows = conn.execute(
+            """
+            SELECT source_tx_id, target_tx_id
+            FROM transaction_reconciliations
+            WHERE status = 'confirmed' AND kind = 'card_payment'
+            """
+        ).fetchall()
+        for rr in confirmed_rec_rows:
+            if int(rr["source_tx_id"]) in row_ids_in_scope and int(rr["target_tx_id"]) in row_ids_in_scope:
+                dedup_payment_target_ids.add(int(rr["target_tx_id"]))
+
+    own_spent = 0
+    third_party_total = 0
+    adicional_spent = 0
+    titular_spent = 0
+    payments_total = 0
+    income_total = 0
+    tx_count = 0
+    cur_cat_totals: dict[str, int] = defaultdict(int)
+
+    for r in cur_rows:
+        if r["exclude_from_summary"]:
+            continue
+        tx_type = str(r["tx_type"] or "")
+        vc = int(r["valor_cuota"] or 0)
+        if tx_type in ("pago_tarjeta", "pago_anticipado"):
+            if int(r["id"]) not in dedup_payment_target_ids:
+                payments_total += abs(vc)
+            continue
+        if tx_type == "terceros":
+            third_party_total += vc
+            continue
+        if tx_type == "ingreso":
+            income_total += abs(vc)
+            continue
+        if tx_type == "gasto":
+            own_spent += vc
+            tx_count += 1
+            if str(r["titular_adicional"] or "") == "Adicional":
+                adicional_spent += vc
+            else:
+                titular_spent += vc
+            cur_cat_totals[str(r["category_name"])] += vc
+
+    # Presupuesto mensual comprometido (respetando overrides mensuales si existen).
+    categories = conn.execute("SELECT id, name, monthly_budget FROM categories").fetchall()
+    overrides = {
+        int(r["category_id"]): int(r["budget"])
+        for r in conn.execute(
+            "SELECT category_id, budget FROM monthly_category_budgets WHERE month = ?",
+            (target_month,),
+        ).fetchall()
+    }
+    total_budget = sum(overrides.get(int(c["id"]), int(c["monthly_budget"] or 0)) for c in categories)
+    budget_used_pct = round((own_spent / total_budget) * 100, 1) if total_budget > 0 else None
+
+    # Baseline: promedio de los últimos 3 meses disponibles anteriores al mes seleccionado.
+    prev_months_rows = conn.execute(
+        f"""
+        SELECT DISTINCT t.billing_cycle AS m
+        FROM transactions t
+        WHERE t.billing_cycle < ?
+          AND t.tx_type = 'gasto'
+          AND COALESCE(t.exclude_from_summary, FALSE) = FALSE
+          AND {scope_sql}
+        ORDER BY m DESC
+        LIMIT 3
+        """,
+        [target_month, *scope_params],
+    ).fetchall()
+    baseline_months = [str(r["m"]) for r in prev_months_rows if r["m"]]
+
+    avg_3m_own_spent = 0
+    prev_cat_avgs: dict[str, int] = {}
+    if baseline_months:
+        ph = ",".join("?" for _ in baseline_months)
+        hist_cat_rows = conn.execute(
+            f"""
+            SELECT
+                t.billing_cycle AS m,
+                COALESCE(c.name, 'Sin categorizar') AS category_name,
+                SUM(t.valor_cuota) AS total
+            FROM transactions t
+            LEFT JOIN categories c ON c.id = t.category_id
+            WHERE t.billing_cycle IN ({ph})
+              AND t.tx_type = 'gasto'
+              AND COALESCE(t.exclude_from_summary, FALSE) = FALSE
+              AND {scope_sql}
+            GROUP BY t.billing_cycle, COALESCE(c.name, 'Sin categorizar')
+            """,
+            [*baseline_months, *scope_params],
+        ).fetchall()
+
+        month_totals_prev: dict[str, int] = defaultdict(int)
+        cat_sums_prev: dict[str, int] = defaultdict(int)
+        for hr in hist_cat_rows:
+            val = int(hr["total"] or 0)
+            month_totals_prev[str(hr["m"])] += val
+            cat_sums_prev[str(hr["category_name"])] += val
+
+        n_prev = len(baseline_months)
+        avg_3m_own_spent = round(sum(month_totals_prev.values()) / n_prev)
+        for cname, s_val in cat_sums_prev.items():
+            prev_cat_avgs[cname] = round(s_val / n_prev)
+
+    delta_vs_avg_3m = (own_spent - avg_3m_own_spent) if baseline_months else None
+    delta_vs_avg_3m_pct = (
+        round(((own_spent - avg_3m_own_spent) / avg_3m_own_spent) * 100, 1)
+        if baseline_months and avg_3m_own_spent > 0
+        else None
+    )
+
+    all_cats = set(cur_cat_totals.keys()) | set(prev_cat_avgs.keys())
+    top_category_changes = []
+    for cname in all_cats:
+        cur_val = cur_cat_totals.get(cname, 0)
+        avg_val = prev_cat_avgs.get(cname, 0)
+        delta_val = cur_val - avg_val
+        if cur_val == 0 and avg_val == 0:
+            continue
+        top_category_changes.append(
+            {
+                "category": cname,
+                "current": cur_val,
+                "avg_3m": avg_val,
+                "delta": delta_val,
+            }
+        )
+    top_category_changes.sort(key=lambda x: (-abs(x["delta"]), -x["current"]))
+    top_category_changes = top_category_changes[:5]
+
+    anomalies = detect_month_anomalies(
+        conn,
+        target_month,
+        account_type=account_type,
+        titular_adicional=titular_adicional,
+        credit_card_id=credit_card_id,
+        bank_account_id=bank_account_id,
+    )
+
+    return {
+        "month": target_month,
+        "currency": workspace.get("default_currency", "CLP"),
+        "filters": {
+            "month": target_month,
+            "account_type": account_type or "all",
+            "titular_adicional": titular_adicional or "all",
+            "credit_card_id": credit_card_id,
+            "bank_account_id": bank_account_id,
+        },
+        "pacing": compute_month_pacing(target_month),
+        "summary": {
+            "own_spent": own_spent,
+            "tx_count": tx_count,
+            "income_total": income_total,
+            "total_budget": total_budget,
+            "budget_used_pct": budget_used_pct,
+            "titular_spent": titular_spent,
+            "adicional_spent": adicional_spent,
+            "third_party_total": third_party_total,
+            "payments_total": payments_total,
+        },
+        "comparison": {
+            "baseline_months": baseline_months,
+            "avg_3m_own_spent": avg_3m_own_spent if baseline_months else None,
+            "delta_vs_avg_3m": delta_vs_avg_3m,
+            "delta_vs_avg_3m_pct": delta_vs_avg_3m_pct,
+        },
+        "top_category_changes": top_category_changes,
+        "anomalies": anomalies,
+    }
+
+
+def _build_fallback_dashboard_brief(context: Mapping[str, Any]) -> DashboardBriefPayload:
+    summary = context["summary"]
+    comparison = context["comparison"]
+    top_changes = context["top_category_changes"]
+    anomalies_raw = context["anomalies"]
+    month = context["month"]
+
+    own_spent = int(summary["own_spent"])
+    budget_pct = summary["budget_used_pct"]
+    total_budget = int(summary["total_budget"])
+    third_party_total = int(summary["third_party_total"])
+    adicional_spent = int(summary["adicional_spent"])
+    payments_total = int(summary["payments_total"])
+    delta_pct = comparison["delta_vs_avg_3m_pct"]
+    avg_3m = comparison["avg_3m_own_spent"]
+    baseline_months = comparison["baseline_months"]
+
+    headline_parts = [f"Gasto propio en {month}: {_fmt_clp(own_spent)}"]
+    if budget_pct is not None:
+        headline_parts.append(f"({budget_pct}% del presupuesto)")
+    if delta_pct is not None:
+        sign = "+" if delta_pct > 0 else ""
+        headline_parts.append(f"· {sign}{delta_pct}% vs. promedio 3M")
+    headline = " ".join(headline_parts)
+
+    findings: list[str] = []
+    if baseline_months and avg_3m is not None:
+        delta_amt = int(comparison["delta_vs_avg_3m"] or 0)
+        direction = "por encima" if delta_amt > 0 else "por debajo" if delta_amt < 0 else "en línea con"
+        pct_txt = f" ({'+' if delta_pct and delta_pct > 0 else ''}{delta_pct}%)" if delta_pct is not None else ""
+        findings.append(
+            f"Tu gasto propio ({_fmt_clp(own_spent)}) está {direction} del promedio de los últimos "
+            f"{len(baseline_months)} mes(es) ({_fmt_clp(avg_3m)}){pct_txt}."
+        )
+    else:
+        findings.append(
+            f"Se registraron {summary['tx_count']} movimientos de gasto propio por {_fmt_clp(own_spent)} "
+            "(aún no hay meses previos para calcular promedio 3M)."
+        )
+
+    if total_budget > 0 and budget_pct is not None:
+        rem = total_budget - own_spent
+        rem_txt = f"quedan {_fmt_clp(rem)}" if rem >= 0 else f"excedido por {_fmt_clp(abs(rem))}"
+        findings.append(
+            f"Has comprometido el {budget_pct}% del presupuesto mensual ({_fmt_clp(total_budget)}); {rem_txt}."
+        )
+
+    if top_changes:
+        top = top_changes[0]
+        if baseline_months and top["avg_3m"] > 0:
+            sign = "+" if top["delta"] > 0 else ""
+            findings.append(
+                f"La categoría que más explica la variación es '{top['category']}' "
+                f"({_fmt_clp(top['current'])} vs. {_fmt_clp(top['avg_3m'])} promedio, {sign}{_fmt_clp(top['delta'])})."
+            )
+        else:
+            findings.append(
+                f"La mayor categoría de gasto este mes es '{top['category']}' con {_fmt_clp(top['current'])}."
+            )
+
+    if anomalies_raw:
+        findings.append(
+            f"Se detectaron {len(anomalies_raw)} anomalía(s) para revisar. Usa '¿Por qué me aparece esto?' en cada una."
+        )
+    else:
+        findings.append("No se detectaron duplicados, picos inusuales ni comercios nuevos grandes este mes.")
+
+    noise_parts = []
+    if third_party_total > 0:
+        noise_parts.append(f"terceros ({_fmt_clp(third_party_total)})")
+    if adicional_spent > 0:
+        noise_parts.append(f"adicional ({_fmt_clp(adicional_spent)})")
+    if payments_total > 0:
+        noise_parts.append(f"pagos de tarjeta ({_fmt_clp(payments_total)})")
+    summary_note = (
+        f"Se separaron {', '.join(noise_parts)} para no distorsionar tu gasto propio real."
+        if noise_parts
+        else "No se registraron movimientos de terceros, adicional ni pagos de tarjeta en este filtro."
+    )
+
+    return DashboardBriefPayload(
+        headline=headline,
+        findings=findings[:4],
+        real_vs_noise=DashboardBriefRealVsNoise(
+            own_spent=own_spent,
+            third_party_total=third_party_total,
+            adicional_spent=adicional_spent,
+            payments_total=payments_total,
+            summary_note=summary_note,
+        ),
+        anomalies=[DashboardBriefAnomaly(**a) for a in anomalies_raw],
+    )
+
+
+def _build_dashboard_brief_prompt(context: Mapping[str, Any]) -> str:
+    context_json = _canonical_json(context)
+    return (
+        "Eres un asistente financiero personal ejecutivo de solo lectura.\n"
+        "Analiza el siguiente contexto JSON de un mes financiero y responde EXCLUSIVAMENTE con un JSON válido "
+        "que cumpla exactamente este esquema:\n"
+        "{\n"
+        '  "headline": "Resumen corto de 1 línea en español",\n'
+        '  "findings": ["Hallazgo 1", "Hallazgo 2", "Hallazgo 3"],\n'
+        '  "real_vs_noise": {\n'
+        '    "own_spent": 0,\n'
+        '    "third_party_total": 0,\n'
+        '    "adicional_spent": 0,\n'
+        '    "payments_total": 0,\n'
+        '    "summary_note": "Nota breve separando gasto propio real vs ruido"\n'
+        "  },\n"
+        '  "anomalies": [\n'
+        "    {\n"
+        '      "description": "Texto",\n'
+        '      "amount": 0,\n'
+        '      "date": "YYYY-MM-DD",\n'
+        '      "reason": "posible_duplicado | monto_inusual_categoria | comercio_nuevo_grande",\n'
+        '      "explanation": "Explicación clara de por qué aparece esta alerta"\n'
+        "    }\n"
+        "  ]\n"
+        "}\n"
+        "Reglas:\n"
+        "- Usa únicamente los datos de CONTEXTO_JSON; no inventes montos ni transacciones.\n"
+        "- Entrega entre 3 y 4 hallazgos concisos en español.\n"
+        "- Conserva los montos exactos de summary para real_vs_noise.\n"
+        "- Para cada anomalía de CONTEXTO_JSON, mantén su description/amount/date/reason y mejora su explanation si aporta claridad.\n"
+        "- No incluyas texto fuera del JSON.\n\n"
+        f"CONTEXTO_JSON:\n{context_json}"
+    )
+
+
+def generate_dashboard_brief(
+    conn: Any,
+    *,
+    month: str | None = None,
+    account_type: str = "all",
+    titular_adicional: str = "all",
+    credit_card_id: int | None = None,
+    bank_account_id: int | None = None,
+    user_id: str | None = None,
+    force_refresh: bool = False,
+    cache: AICache | None = None,
+    timeout_seconds: int | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Genera el briefing ejecutivo mensual usando `agy` con caché por fingerprint y fallback determinista."""
+    cfg = get_agy_config()
+    effective_model = model if model is not None else cfg["model"]
+    active_cache = cache or _ai_cache
+
+    context = build_dashboard_brief_context(
+        conn,
+        month=month,
+        account_type=account_type,
+        titular_adicional=titular_adicional,
+        credit_card_id=credit_card_id,
+        bank_account_id=bank_account_id,
+    )
+    fingerprint = compute_data_fingerprint(conn, user_id=user_id)
+    fp_hash = fingerprint["hash"]
+    cache_key = build_cache_key(
+        section="dashboard_brief",
+        filters=context["filters"],
+        data_fingerprint=fingerprint,
+        user_id=user_id,
+        model=effective_model,
+    )
+
+    if not force_refresh:
+        hit, cached_entry = active_cache.get(cache_key)
+        if hit and isinstance(cached_entry, dict):
+            return {
+                **cached_entry,
+                "cached": True,
+            }
+
+    generated_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    prompt = _build_dashboard_brief_prompt(context)
+
+    try:
+        parsed = run_agy_structured(
+            prompt,
+            DashboardBriefPayload,
+            timeout_seconds=timeout_seconds,
+            model=effective_model,
+        )
+        source = "agy"
+    except (AgyUnavailableError, AgyOutputParseError):
+        parsed = _build_fallback_dashboard_brief(context)
+        source = "fallback"
+
+    # Garantiza que los totales de real_vs_noise sean los autoritativos de Python.
+    summary = context["summary"]
+    fallback_note = _build_fallback_dashboard_brief(context).real_vs_noise.summary_note
+    real_vs_noise = {
+        "own_spent": int(summary["own_spent"]),
+        "third_party_total": int(summary["third_party_total"]),
+        "adicional_spent": int(summary["adicional_spent"]),
+        "payments_total": int(summary["payments_total"]),
+        "summary_note": (parsed.real_vs_noise.summary_note or "").strip() or fallback_note,
+    }
+
+    findings = [str(f).strip() for f in (parsed.findings or []) if str(f).strip()][:4]
+    if not findings:
+        findings = _build_fallback_dashboard_brief(context).findings
+
+    anomalies_out = [
+        a.model_dump() for a in (parsed.anomalies or [])
+    ] if parsed.anomalies else list(context["anomalies"])
+
+    result = {
+        "headline": (parsed.headline or "").strip() or _build_fallback_dashboard_brief(context).headline,
+        "findings": findings,
+        "real_vs_noise": real_vs_noise,
+        "anomalies": anomalies_out,
+        "cached": False,
+        "generated_at": generated_at,
+        "source": source,
+        "fingerprint": fp_hash,
+    }
+
+    # Solo cacheamos respuestas exitosas de `agy` para no bloquear una recuperación cuando vuelva a estar disponible.
+    if source == "agy":
+        active_cache.set(cache_key, result)
+
+    return result

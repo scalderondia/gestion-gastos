@@ -89,6 +89,8 @@ export async function loadDashboard() {
   renderTotalSpentByCategory(data.by_category, data.kpis.own_spent);
   renderTopExpenses(data.top_expenses);
   renderIncomeSection(data.income_by_category, data.income_items, data.kpis.income_total);
+  bindDashboardBriefControls();
+  syncDashboardBriefForCurrentFilters(globalData.selected_month);
 
   const dashContent = document.getElementById("dashContent");
   dashContent.style.display = "flex";
@@ -98,6 +100,8 @@ export async function loadDashboard() {
   if (detGrid) detGrid.style.order = state.dash.accountType === "debit_checking" ? "-1" : "5";
   document.getElementById("monthClosingCard").style.order = "-2";
   document.getElementById("kpiGrid").style.order = "-1";
+  const aiBriefCard = document.getElementById("aiBriefCard");
+  if (aiBriefCard) aiBriefCard.style.order = "-1";
   const ccCard = document.getElementById("dashCreditCardsCard");
   if (ccCard) ccCard.style.order = "-1";
   const baCard = document.getElementById("dashBankAccountsCard");
@@ -970,6 +974,228 @@ export function renderIncomeSection(groups, items, totalIncome) {
     `
     )
     .join("");
+}
+
+/* ---------------- AI Dashboard Briefing ---------------- */
+
+const _ANOMALY_REASON_LABELS = {
+  posible_duplicado: { label: "Posible duplicado", cls: "pill-over" },
+  monto_inusual_categoria: { label: "Pico en categoría", cls: "pill-warn" },
+  comercio_nuevo_grande: { label: "Comercio nuevo", cls: "pill-info" },
+};
+
+let _briefControlsBound = false;
+let _lastBriefFilterKey = null;
+
+function _buildBriefFilterKey(overrideMonth = null) {
+  const m = overrideMonth || state.dash.data?.selected_month || state.dash.month || "";
+  const acct = state.dash.accountType || "all";
+  const tit = state.dash.titular || "all";
+  const cc = state.dash.creditCardId || "all";
+  const ba = state.dash.bankAccountId || "all";
+  return `${m}|${acct}|${tit}|${cc}|${ba}`;
+}
+
+export function bindDashboardBriefControls() {
+  if (_briefControlsBound) return;
+  const analyzeBtn = document.getElementById("aiBriefAnalyzeBtn");
+  const regenBtn = document.getElementById("aiBriefRegenerateBtn");
+  if (!analyzeBtn || typeof analyzeBtn.addEventListener !== "function") return;
+  _briefControlsBound = true;
+  analyzeBtn.addEventListener("click", () => loadDashboardBrief({ forceRefresh: false }));
+  if (regenBtn && typeof regenBtn.addEventListener === "function") {
+    regenBtn.addEventListener("click", () => loadDashboardBrief({ forceRefresh: true }));
+  }
+}
+
+export function syncDashboardBriefForCurrentFilters(selectedMonth = null) {
+  const key = _buildBriefFilterKey(selectedMonth);
+  if (_lastBriefFilterKey !== null && _lastBriefFilterKey !== key) {
+    resetDashboardBrief();
+  }
+  _lastBriefFilterKey = key;
+}
+
+export function resetDashboardBrief() {
+  const metaEl = document.getElementById("aiBriefMeta");
+  const bodyEl = document.getElementById("aiBriefBody");
+  const regenBtn = document.getElementById("aiBriefRegenerateBtn");
+  if (metaEl) {
+    metaEl.classList.add("hidden");
+    metaEl.innerHTML = "";
+  }
+  if (bodyEl) {
+    bodyEl.classList.add("hidden");
+    bodyEl.innerHTML = "";
+  }
+  if (regenBtn) regenBtn.classList.add("hidden");
+}
+
+function _formatBriefTime(isoStr) {
+  if (!isoStr) return "";
+  try {
+    const dt = new Date(isoStr);
+    if (Number.isNaN(dt.getTime())) return String(isoStr);
+    return dt.toLocaleString("es-CL", { dateStyle: "short", timeStyle: "short" });
+  } catch {
+    return String(isoStr);
+  }
+}
+
+export function renderDashboardBrief(brief) {
+  const metaEl = document.getElementById("aiBriefMeta");
+  const bodyEl = document.getElementById("aiBriefBody");
+  const regenBtn = document.getElementById("aiBriefRegenerateBtn");
+  if (!bodyEl) return;
+
+  const isAgy = brief?.source === "agy";
+  const sourceBadge = isAgy
+    ? `<span class="pill pill-ok">IA (agy)</span>`
+    : `<span class="pill pill-info">Análisis local</span>`;
+  const cacheBadge = brief?.cached ? `<span class="pill pill-info">Caché</span>` : "";
+  const timeText = brief?.generated_at ? `<span>Actualizado: ${esc(_formatBriefTime(brief.generated_at))}</span>` : "";
+
+  if (metaEl) {
+    metaEl.innerHTML = `${sourceBadge}${cacheBadge}${timeText}`;
+    metaEl.classList.remove("hidden");
+  }
+  if (regenBtn) regenBtn.classList.remove("hidden");
+
+  const findings = Array.isArray(brief?.findings) ? brief.findings : [];
+  const findingsHtml = findings.length > 0
+    ? `<ul class="ai-brief-findings">${findings.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>`
+    : `<p class="card-sub">Sin hallazgos adicionales.</p>`;
+
+  const rvn = brief?.real_vs_noise || {};
+  const rvnHtml = `
+    <div>
+      <div class="ai-brief-section-title">Gasto propio real vs. ruido</div>
+      <div class="ai-brief-rvn-grid">
+        <div class="ai-brief-rvn-item">
+          <span>Gasto propio</span>
+          <strong>${fmtCLP(rvn.own_spent || 0)}</strong>
+        </div>
+        <div class="ai-brief-rvn-item">
+          <span>Terceros</span>
+          <strong>${fmtCLP(rvn.third_party_total || 0)}</strong>
+        </div>
+        <div class="ai-brief-rvn-item">
+          <span>Adicional</span>
+          <strong>${fmtCLP(rvn.adicional_spent || 0)}</strong>
+        </div>
+        <div class="ai-brief-rvn-item">
+          <span>Pago tarjeta</span>
+          <strong>${fmtCLP(rvn.payments_total || 0)}</strong>
+        </div>
+      </div>
+      ${rvn.summary_note ? `<p class="ai-brief-rvn-note">${esc(rvn.summary_note)}</p>` : ""}
+    </div>
+  `;
+
+  const anomalies = Array.isArray(brief?.anomalies) ? brief.anomalies : [];
+  const anomaliesHtml = anomalies.length > 0
+    ? `
+      <div class="ai-brief-anomalies">
+        ${anomalies
+          .map((a, idx) => {
+            const meta = _ANOMALY_REASON_LABELS[a.reason] || { label: a.reason || "Alerta", cls: "pill-warn" };
+            const expId = `aiBriefExp-${idx}`;
+            return `
+              <div class="ai-brief-anomaly">
+                <div class="ai-brief-anomaly-top">
+                  <div class="ai-brief-anomaly-info">
+                    <div class="ai-brief-anomaly-title">${esc(a.description)}</div>
+                    <div class="ai-brief-anomaly-meta">
+                      <span>${esc(a.date)}</span>
+                      <span>·</span>
+                      <span class="pill ${meta.cls}">${esc(meta.label)}</span>
+                    </div>
+                  </div>
+                  <div class="ai-brief-anomaly-right">
+                    <span class="ai-brief-anomaly-amount">${fmtCLP(a.amount || 0)}</span>
+                    <button type="button" class="btn btn-secondary btn-sm ai-brief-why-btn" aria-expanded="false" aria-controls="${expId}" data-target="${expId}">
+                      ¿Por qué me aparece esto?
+                    </button>
+                  </div>
+                </div>
+                <div id="${expId}" class="ai-brief-explanation hidden">${esc(a.explanation || "Sin explicación adicional.")}</div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `
+    : `<div class="ai-brief-empty-anomalies">No se detectaron anomalías en este período con los filtros activos.</div>`;
+
+  bodyEl.innerHTML = `
+    <div class="ai-brief-headline">${esc(brief?.headline || "")}</div>
+    <div>
+      <div class="ai-brief-section-title">Hallazgos clave</div>
+      ${findingsHtml}
+    </div>
+    ${rvnHtml}
+    <div>
+      <div class="ai-brief-section-title">Anomalías y alertas (${anomalies.length})</div>
+      ${anomaliesHtml}
+    </div>
+  `;
+  bodyEl.classList.remove("hidden");
+
+  bodyEl.querySelectorAll(".ai-brief-why-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.target;
+      const expEl = document.getElementById(targetId);
+      if (!expEl) return;
+      const isHidden = expEl.classList.toggle("hidden");
+      btn.setAttribute("aria-expanded", isHidden ? "false" : "true");
+    });
+  });
+}
+
+export async function loadDashboardBrief({ forceRefresh = false } = {}) {
+  const analyzeBtn = document.getElementById("aiBriefAnalyzeBtn");
+  const regenBtn = document.getElementById("aiBriefRegenerateBtn");
+  const metaEl = document.getElementById("aiBriefMeta");
+  const bodyEl = document.getElementById("aiBriefBody");
+  if (!bodyEl) return;
+
+  const selectedMonth = state.dash.data?.selected_month || state.dash.month || null;
+  const payload = {
+    month: selectedMonth && selectedMonth !== "latest" ? selectedMonth : null,
+    account_type: state.dash.accountType || "all",
+    titular_adicional: state.dash.titular || "all",
+    credit_card_id: state.dash.creditCardId && state.dash.creditCardId !== "all" ? Number(state.dash.creditCardId) : null,
+    bank_account_id: state.dash.bankAccountId && state.dash.bankAccountId !== "all" ? Number(state.dash.bankAccountId) : null,
+    force_refresh: Boolean(forceRefresh),
+  };
+
+  const requestKey = _buildBriefFilterKey(selectedMonth);
+  _lastBriefFilterKey = requestKey;
+
+  if (analyzeBtn) analyzeBtn.disabled = true;
+  if (regenBtn) regenBtn.disabled = true;
+  if (metaEl) metaEl.classList.add("hidden");
+  bodyEl.innerHTML = `<div class="ai-brief-loading">${forceRefresh ? "Regenerando briefing del mes..." : "Analizando movimientos y anomalías del mes..."}</div>`;
+  bodyEl.classList.remove("hidden");
+
+  try {
+    const data = await api("/api/ai/dashboard-brief", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (_lastBriefFilterKey !== requestKey) return;
+    renderDashboardBrief(data);
+  } catch (err) {
+    if (_lastBriefFilterKey !== requestKey) return;
+    const msg = err?.message || "No se pudo generar el briefing del mes. Intenta nuevamente.";
+    bodyEl.innerHTML = `<div class="ai-brief-error">${esc(msg)}</div>`;
+    bodyEl.classList.remove("hidden");
+    toast(msg, true);
+  } finally {
+    if (analyzeBtn) analyzeBtn.disabled = false;
+    if (regenBtn) regenBtn.disabled = false;
+  }
 }
 
 /* ---------------- Transactions ---------------- */
