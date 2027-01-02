@@ -114,7 +114,7 @@ def login(body: AuthLoginRequest, request: Request, response: Response):
 
     with system_conn() as conn:
         row = conn.execute(
-            "SELECT id, email, password_hash, display_name, is_active FROM users WHERE email = ?",
+            "SELECT id, email, password_hash, display_name, is_active, token_version FROM users WHERE email = ?",
             (email,),
         ).fetchone()
         if not row:
@@ -133,8 +133,8 @@ def login(body: AuthLoginRequest, request: Request, response: Response):
             )
 
         family_id = str(uuid.uuid4())
-        access_token = create_access_token(row["id"], row["email"])
-        refresh_token, token_hash, expires_at = create_refresh_token(row["id"], family_id)
+        access_token = create_access_token(row["id"], row["email"], int(row["token_version"] or 0))
+        refresh_token, token_hash, expires_at = create_refresh_token(row["id"], family_id, int(row["token_version"] or 0))
         store_refresh_token(
             conn,
             row["id"],
@@ -244,10 +244,15 @@ def change_password(
             (new_hash, user.id),
         )
         revoke_all_user_tokens(conn, user.id)
+        new_tv = int(
+            conn.execute("SELECT token_version FROM users WHERE id = ?", (user.id,)).fetchone()[
+                "token_version"
+            ]
+        )
 
         family_id = str(uuid.uuid4())
-        access_token = create_access_token(user.id, user.email)
-        refresh_token, token_hash, expires_at = create_refresh_token(user.id, family_id)
+        access_token = create_access_token(user.id, user.email, new_tv)
+        refresh_token, token_hash, expires_at = create_refresh_token(user.id, family_id, new_tv)
         store_refresh_token(
             conn,
             user.id,
