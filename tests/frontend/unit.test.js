@@ -2334,6 +2334,7 @@ test.describe("Issue #115 - Dark Mode CSS/SVG & Session Clear", () => {
   test("logout clears user localStorage prefs while preserving theme", async () => {
     const prevGetEl = global.document.getElementById;
     const prevFetch = global.fetch;
+    const prevSetTimeout = global.setTimeout;
     const listeners = {};
     const makeEl = (id) => ({
       id,
@@ -2341,10 +2342,12 @@ test.describe("Issue #115 - Dark Mode CSS/SVG & Session Clear", () => {
       value: "",
       classList: { add() {}, remove() {}, toggle() {} },
       setAttribute() {},
+      appendChild() {},
       addEventListener(ev, fn) { listeners[`${id}:${ev}`] = fn; },
     });
     try {
       localStorage.clear();
+      global.setTimeout = () => 0;
       global.document.getElementById = (id) => makeEl(id);
       global.fetch = async (url) => {
         if (String(url).includes("/api/auth/status")) {
@@ -2370,6 +2373,7 @@ test.describe("Issue #115 - Dark Mode CSS/SVG & Session Clear", () => {
       localStorage.clear();
       global.document.getElementById = prevGetEl;
       global.fetch = prevFetch;
+      global.setTimeout = prevSetTimeout;
     }
   });
 });
